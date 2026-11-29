@@ -1,0 +1,151 @@
+#!/bin/sh
+# The single gate: says whether the tree is in a good state. Exit status 0
+# only if every stage that ran passed. One summary line per stage; the full
+# output of each stage is kept in build/check/logs/<stage>.log.
+#
+#   1. build     clean build, warnings as errors (g++)
+#   2. test      the Qt Test binaries and the display-less smoke run
+#   3. sanitize  clean build and the same tests under AddressSanitizer and
+#                UndefinedBehaviorSanitizer (separate build directory)
+#   4. fuzz      the byte reader's libFuzzer harness for FUZZ_SECONDS seconds
+#                (default 20), when clang and libFuzzer are available
+#
+#   bin/check
+#   FUZZ_SECONDS=300 bin/check
+set -u
+
+ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
+CHECK="$ROOT/build/check"
+LOGS="$CHECK/logs"
+FUZZ_SECONDS="${FUZZ_SECONDS:-20}"
+mkdir -p "$LOGS"
+
+failures=0
+summary=""
+
+# Records one stage's result and, on failure, shows the end of its log so
+# the reason is on screen without opening the file.
+report() {
+    stage="$1" result="$2" detail="$3"
+    line="$(printf '%-9s %-5s %s' "$stage" "$result" "$detail")"
+    summary="$summary$line
+"
+    echo "$line"
+    if [ "$result" = FAIL ]; then
+        failures=$((failures + 1))
+        echo "---- last lines of $LOGS/$stage.log ----"
+        tail -n 40 "$LOGS/$stage.log"
+        echo "----"
+    fi
+}
+
+# Runs a command with its output going to the stage's log; prints how long
+# it took on success.
+stage() {
+    name="$1"
+    shift
+    start="$(date +%s)"
+    if "$@" >"$LOGS/$name.log" 2>&1; then
+        elapsed=$(($(date +%s) - start))
+        return 0
+    fi
+    elapsed=$(($(date +%s) - start))
+    return 1
+}
+
+# Counts passed and failed test functions from the Qt Test "Totals" lines.
+totals() {
+    awk '/^Totals:/ { passed += $2; failed += $4; skipped += $6 }
+         END { printf "%d passed, %d failed, %d skipped", passed, failed, skipped }' "$1"
+}
+
+# Names the test binaries bin/test reported as failed. A binary that aborts
+# (as a sanitizer report does) prints no totals, so the counts alone would
+# hide it.
+failed_binaries() {
+    list="$(sed -n 's/^bin\/test: FAILED: *\(.*\) ([0-9]* test binaries ran)$/\1/p' "$1")"
+    echo "${list:-unknown, see the log}"
+}
+
+echo "bin/check: logs in $LOGS"
+
+# 1. A clean build, so no warning hides behind an object file from earlier.
+if stage build "$ROOT/bin/build" --clean --dir "$CHECK/build"; then
+    report build PASS "clean g++ build, -Werror (${elapsed}s)"
+    built=1
+else
+    report build FAIL "the build failed"
+    built=0
+fi
+
+# 2. The tests against that build.
+if [ "$built" = 1 ]; then
+    if stage test "$ROOT/bin/test" --dir "$CHECK/build"; then
+        report test PASS "$(totals "$LOGS/test.log"); smoke run passed (${elapsed}s)"
+    else
+        report test FAIL "$(totals "$LOGS/test.log"); failed: $(failed_binaries "$LOGS/test.log")"
+    fi
+else
+    report test SKIP "not run: the build failed"
+fi
+
+# 3. The same tests built with sanitizers. Any report aborts the process
+# (common.pri builds with -fno-sanitize-recover), and leaks count too.
+export ASAN_OPTIONS="detect_leaks=1:abort_on_error=1:strict_string_checks=1:detect_stack_use_after_return=1"
+export UBSAN_OPTIONS="print_stacktrace=1:halt_on_error=1"
+if stage sanitize "$ROOT/bin/test" --clean --dir "$CHECK/sanitize" CONFIG+=tavern_sanitize; then
+    report sanitize PASS "ASan+UBSan: $(totals "$LOGS/sanitize.log") (${elapsed}s)"
+else
+    report sanitize FAIL "ASan+UBSan: $(totals "$LOGS/sanitize.log"); failed: $(failed_binaries "$LOGS/sanitize.log")"
+fi
+
+# 4. The fuzzer needs clang's libFuzzer; probe for it with a tiny program
+# rather than guessing from the compiler's version.
+fuzz_probe() {
+    command -v clang++ >/dev/null 2>&1 || { echo "clang++ is not installed"; return 1; }
+    probe="$CHECK/fuzz-probe"
+    mkdir -p "$probe"
+    printf '%s\n' '#include <cstddef>' '#include <cstdint>' \
+        'extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t *, std::size_t) { return 0; }' \
+        >"$probe/probe.cpp"
+    if ! clang++ -fsanitize=fuzzer "$probe/probe.cpp" -o "$probe/probe" >"$probe/probe.log" 2>&1; then
+        echo "clang++ cannot link -fsanitize=fuzzer (libFuzzer missing; see $probe/probe.log)"
+        return 1
+    fi
+}
+
+fuzz_build_and_run() {
+    # The build directory mirrors the source path (tests/fuzz), so qmake takes
+    # $CHECK/fuzz as this build's root and keeps its own clang settings
+    # there, instead of reusing the g++ settings it cached in build/.
+    out="$CHECK/fuzz/tests/fuzz"
+    rm -rf -- "$CHECK/fuzz"
+    mkdir -p "$out" "$ROOT/build/fuzz-corpus/bytereader" "$ROOT/build/fuzz-crashes"
+    (cd "$out" && qmake6 -spec linux-clang "$ROOT/tests/fuzz/fuzz.pro" && make -j"$(nproc)") || return 1
+    # The corpus lives in build/ and grows across runs, so each run starts
+    # from everything earlier runs found. Inputs that crash go to
+    # build/fuzz-crashes (libFuzzer would otherwise write them to the current
+    # directory, which may be the source tree).
+    "$out/fuzz_bytereader" -max_total_time="$FUZZ_SECONDS" -timeout=10 -rss_limit_mb=2048 \
+        -print_final_stats=1 -artifact_prefix="$ROOT/build/fuzz-crashes/" "$ROOT/build/fuzz-corpus/bytereader"
+}
+
+if reason="$(fuzz_probe)"; then
+    if stage fuzz fuzz_build_and_run; then
+        runs="$(sed -n 's/^stat::number_of_executed_units: *//p' "$LOGS/fuzz.log" | tail -n 1)"
+        report fuzz PASS "${FUZZ_SECONDS}s, ${runs:-?} inputs, no crash or model mismatch (${elapsed}s)"
+    else
+        report fuzz FAIL "the fuzz build or run failed; inputs that crashed are in build/fuzz-crashes"
+    fi
+else
+    report fuzz SKIP "not run: $reason"
+fi
+
+echo
+echo "bin/check summary:"
+printf '%s' "$summary"
+if [ "$failures" -gt 0 ]; then
+    echo "bin/check: FAILED ($failures stage(s))"
+    exit 1
+fi
+echo "bin/check: OK"

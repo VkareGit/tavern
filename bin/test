@@ -1,0 +1,71 @@
+#!/bin/sh
+# Builds Tavern (bin/build, same arguments) and runs every Qt Test binary
+# offscreen, then checks that the tavern command itself runs with no display
+# at all.
+#
+#   bin/test
+#   bin/test --clean --dir build/x ARGS
+set -eu
+
+ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
+
+# Find the build directory the same way bin/build does.
+DIR="$ROOT/build"
+previous=""
+for argument in "$@"; do
+    if [ "$previous" = "--dir" ]; then
+        DIR="$argument"
+    fi
+    previous="$argument"
+done
+case "$DIR" in
+    /*) ;;
+    *) DIR="$PWD/$DIR" ;;
+esac
+
+"$ROOT/bin/build" "$@"
+
+# The project rule: nothing a test starts may open a window on the desktop.
+export QT_QPA_PLATFORM=offscreen
+
+binaries="$(find "$DIR/tests" -type f -name 'tst_*' -perm -u+x | sort)"
+if [ -z "$binaries" ]; then
+    echo "bin/test: no test binaries under $DIR/tests" >&2
+    exit 1
+fi
+
+count=0
+failed=""
+for binary in $binaries; do
+    count=$((count + 1))
+    if ! "$binary"; then
+        failed="$failed $(basename "$binary")"
+    fi
+done
+
+# The tavern command must not need a display: run it with every display
+# variable removed, not only with the offscreen platform.
+smoke() {
+    env -u DISPLAY -u WAYLAND_DISPLAY -u QT_QPA_PLATFORM "$DIR/tavern" "$@"
+}
+smoke_failed=""
+version="$(smoke --version)" || smoke_failed="--version exited with $?"
+case "$version" in
+    "tavern "[0-9]*) ;;
+    *) smoke_failed="${smoke_failed:-"--version printed '$version'"}" ;;
+esac
+if smoke no-such-command >/dev/null 2>&1; then
+    smoke_failed="${smoke_failed:-"an unknown command exited with 0"}"
+fi
+if [ -z "$smoke_failed" ]; then
+    echo "PASS   : tavern --version without a display: $version"
+else
+    echo "FAIL!  : tavern without a display: $smoke_failed"
+    failed="$failed cli-smoke"
+fi
+
+if [ -n "$failed" ]; then
+    echo "bin/test: FAILED:$failed ($count test binaries ran)"
+    exit 1
+fi
+echo "bin/test: $count test binaries and the display-less smoke run passed"

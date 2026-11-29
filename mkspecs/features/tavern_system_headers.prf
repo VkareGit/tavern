@@ -1,0 +1,15 @@
+# Passes Qt's include directories to the compiler as system headers
+# (-isystem), so warnings inside Qt's own headers are not reported. Without
+# this, -Werror and the stricter warnings the engine uses would fail the build
+# on code that is not ours, and a new Qt or compiler release could break the
+# build with no change on our side.
+#
+# qmake gives Qt's directories with -I; GCC and clang ignore the -I copy of a
+# directory that is also given with -isystem. common.pri puts this feature
+# first in CONFIG, and qmake loads CONFIG features last to first, so it runs
+# after qt.prf has filled INCLUDEPATH with every module the project uses.
+
+TAVERN_QT_HEADERS = $$re_escape($$[QT_INSTALL_HEADERS])
+for (directory, INCLUDEPATH) {
+    contains(directory, ^$${TAVERN_QT_HEADERS}.*): QMAKE_CXXFLAGS += -isystem $$directory
+}

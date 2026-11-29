@@ -1,0 +1,44 @@
+#!/bin/sh
+# Builds Tavern with qmake6 and make: the engine library, the tavern command
+# and the test binaries. Warnings are errors (common.pri).
+#
+#   bin/build                       build into build/, the binary is build/tavern
+#   bin/build --clean               start from an empty build directory
+#   bin/build --dir build/x ARGS    build elsewhere under build/, passing ARGS
+#                                   to qmake (bin/check uses CONFIG+=...)
+set -eu
+
+ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
+DIR="$ROOT/build"
+CLEAN=0
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --clean) CLEAN=1; shift ;;
+        --dir) DIR="$2"; shift 2 ;;
+        *) break ;;
+    esac
+done
+
+case "$DIR" in
+    /*) ;;
+    *) DIR="$PWD/$DIR" ;;
+esac
+
+# Every build stays under build/, which git ignores; this also keeps --clean
+# from ever removing anything outside it.
+case "$DIR/" in
+    "$ROOT/build/"*) ;;
+    *) echo "bin/build: the build directory must be under $ROOT/build, got $DIR" >&2; exit 1 ;;
+esac
+
+if [ "$CLEAN" = 1 ]; then
+    rm -rf -- "$DIR"
+fi
+mkdir -p "$DIR"
+cd "$DIR"
+
+qmake6 "$ROOT/tavern.pro" "$@"
+make -j"$(nproc)"
+
+echo "Built $DIR/tavern"
