@@ -53,6 +53,13 @@
 //    S/previous, S/next to G); an interruption between them is rolled back
 //    on the next run.
 // 6. The store is pruned to the new build's metadata: no game content stays.
+// 7. Still under the lock, whatever is left in S goes (S/next of an earlier
+//    transaction when the run found the directory up to date, S/previous,
+//    S/cache), then the lock is released, which removes S. Every run that
+//    ends with success leaves nothing beside G; a run that fails or is
+//    killed leaves only what the next one resumes from (S/next, the
+//    package in S/cache), and a killed one its lock file too, which the next
+//    run takes over.
 //
 // So at every moment G is either the old tree (with its state) or the new
 // tree (with its state), and on a first install G does not exist until the
@@ -155,8 +162,10 @@ struct InstallSettings {
     // command line turns TAVERN_CRASH_AT=<point> into SIGKILL). The points:
     // "staged" (every file but the fetched ones is in S/next), "placed"
     // (after each object from the store is moved in), "fetched", "carried",
-    // "player", "parts", "state-written", "between-renames" (only on a file
-    // system without RENAME_EXCHANGE), "exchanged", "cleaned".
+    // "player-downloaded" and "player-placed" (inside ensurePlayer, only
+    // when it downloads: ensureplayer.h), "player", "parts", "state-written",
+    // "between-renames" (only on a file system without RENAME_EXCHANGE),
+    // "exchanged", "cleaned".
     std::function<Status(QStringView point)> checkpoint;
 };
 

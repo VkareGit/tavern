@@ -15,13 +15,21 @@
 //   2. the same command again until it ends with status 0;
 //   3. an update to build 2, killed the same way, and run again until done.
 //
+// Each round also does both steps once more in a second directory, killed
+// at a named point of the transaction (TAVERN_CRASH_AT, drawn from the
+// points the run passes), so moments too short to be hit by a timer (the
+// player placed, its cache not yet deleted) are reached too.
+//
 // After every kill: the game directory is absent (only allowed before the
 // first install has finished), or `tavern verify --deep --no-repair` finds
 // it complete and names build 1 or build 2 (the previous or the new one),
-// and it holds no half-written file (*.tavern-part). After every finished
-// run: `tavern verify --deep --no-repair` is clean and names the expected
-// build, and nothing but the empty side directory is left (no lock, no
-// staged tree). It also counts what a kill cost: objects requested again
+// and it holds no half-written file (*.tavern-part) and no staging
+// directory of the player; beside it there is only what a resume uses (the
+// lock file, the staged tree, the player's package in the cache). After
+// every finished run: `tavern verify --deep --no-repair` is clean and names
+// the expected build, and nothing at all is left beside the game directory
+// (no side directory, no lock, no staged tree, no cache); a violation lists
+// what was found. It also counts what a kill cost: objects requested again
 // beyond what an uninterrupted run requests.
 //
 // The process is always started by QProcess (draft 20: no fork after the
@@ -41,6 +49,7 @@
 #include <QMap>
 #include <QProcess>
 #include <QRandomGenerator>
+#include <QRegularExpression>
 #include <QTextStream>
 #include <QTimer>
 
@@ -143,6 +152,30 @@ void serveSlowly(TestServer &server, const SyntheticBuild &build, int delayMs)
             server.route(it->path, Script{.body = build.whole.value(it->path), .headerDelayMs = delayMs});
     for (auto it = build.archives.cbegin(); it != build.archives.cend(); ++it)
         server.route(it.key(), Script{.body = it.value(), .headerDelayMs = delayMs});
+}
+
+// Everything in `parent` except the game directory `gameName`, with the
+// contents of directories, relative to `parent`.
+QStringList besideTheGame(const QString &parent, const QString &gameName)
+{
+    QStringList found;
+    const QDir games(parent);
+    const auto filter = QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot;
+    for (const QFileInfo &entry : games.entryInfoList(filter, QDir::Name)) {
+        if (entry.fileName() == gameName)
+            continue;
+        found.append(entry.fileName() + (entry.isDir() && !entry.isSymLink() ? QStringLiteral("/") : QString()));
+        if (!entry.isDir() || entry.isSymLink())
+            continue;
+        QDirIterator inside(entry.filePath(), filter, QDirIterator::Subdirectories);
+        while (inside.hasNext()) {
+            const QFileInfo file(inside.next());
+            found.append(games.relativeFilePath(file.filePath())
+                         + (file.isDir() && !file.isSymLink() ? QStringLiteral("/") : QStringLiteral(" (%1 bytes)").arg(file.size())));
+        }
+    }
+    found.sort();
+    return found;
 }
 
 QList<QByteArray> contentPaths(const SyntheticBuild &first, const SyntheticBuild &second)
@@ -299,10 +332,12 @@ private:
         QString game;
         QString side;
         QString store;
+        QString parent;
     };
     Paths pathsOf(const QString &root) const
     {
-        return Paths{root + QStringLiteral("/games/hs"), root + QStringLiteral("/games/.hs.tavern"), root + QStringLiteral("/store")};
+        return Paths{root + QStringLiteral("/games/hs"), root + QStringLiteral("/games/.hs.tavern"), root + QStringLiteral("/store"),
+                     root + QStringLiteral("/games")};
     }
     QStringList installArguments(const Paths &paths) const
     {
@@ -328,7 +363,12 @@ private:
         out << "  VIOLATION: " << text << '\n';
         out.flush();
     }
-    // A run interrupted at a random moment, then run again until done.
+    // The named points (installer.h) a first install or an update passes,
+    // one drawn at random; "placed" with a random visit.
+    QString randomPoint(bool update, int objects);
+    // A run interrupted at a random moment (or at `crashAt`, a
+    // TAVERN_CRASH_AT value, when it is not empty), then run again until
+    // done.
     struct Step {
         Run killed;
         int reruns = 0;
@@ -337,7 +377,7 @@ private:
         Run finished;
     };
     std::optional<Step> killAndFinish(const Paths &paths, qint64 durationMs, const QString &previous, const QString &next,
-                                      const QString &context);
+                                      const QString &context, const QString &crashAt = {});
 
     Options m_options;
     QRandomGenerator m_random;
@@ -379,6 +419,18 @@ KillTest::Verdict KillTest::verify(const Paths &paths) const
 
 QString KillTest::judgeAfterKill(const Paths &paths, const QString &previous, const QString &next, const QString &context)
 {
+    // Beside the game directory, only what a resume uses.
+    static const QRegularExpression allowed(QStringLiteral(
+        "^\\.hs\\.tavern/(lock \\(\\d+ bytes\\)|(next|previous)/.*|cache/|cache/unity-player/|cache/unity-player/[^/]+/"
+        "|cache/unity-player/[^/]+/[^/]+\\.pkg(\\.part)? \\(\\d+ bytes\\))?$"));
+    const QStringList beside = besideTheGame(paths.parent, QFileInfo(paths.game).fileName());
+    QStringList unexpected;
+    for (const QString &entry : beside)
+        if (!allowed.match(entry).hasMatch())
+            unexpected.append(entry);
+    if (!unexpected.isEmpty())
+        violation(QStringLiteral("%1: after the kill, beside the game directory: %2 (all: %3)")
+                      .arg(context, unexpected.join(QLatin1String(", ")), beside.join(QLatin1String(", "))));
     if (!QFileInfo(paths.game).exists()) {
         if (!previous.isEmpty())
             violation(QStringLiteral("%1: the game directory is gone though build %2 was installed").arg(context, previous));
@@ -387,6 +439,10 @@ QString KillTest::judgeAfterKill(const Paths &paths, const QString &previous, co
     QDirIterator parts(paths.game, {QStringLiteral("*.tavern-part")}, QDir::Files | QDir::Hidden, QDirIterator::Subdirectories);
     if (parts.hasNext())
         violation(QStringLiteral("%1: a half-written file in the game directory: %2").arg(context, parts.next()));
+    QDirIterator staging(paths.game, {QStringLiteral(".tavern-unity-staging-*")}, QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot,
+                         QDirIterator::Subdirectories);
+    if (staging.hasNext())
+        violation(QStringLiteral("%1: the player's staging directory is in the game directory: %2").arg(context, staging.next()));
     const Verdict verdict = verify(paths);
     if (!verdict.clean) {
         violation(QStringLiteral("%1: the game directory is not a complete build: %2").arg(context, verdict.why));
@@ -401,12 +457,19 @@ QString KillTest::judgeAfterKill(const Paths &paths, const QString &previous, co
 }
 
 std::optional<KillTest::Step> KillTest::killAndFinish(const Paths &paths, qint64 durationMs, const QString &previous, const QString &next,
-                                                      const QString &context)
+                                                      const QString &context, const QString &crashAt)
 {
     Step step;
     const int hitsBefore = contentHits();
-    const qint64 killAt = qint64(m_random.bounded(quint32(durationMs) + 1));
-    step.killed = runTavern(m_options.tavern, installArguments(paths), m_environment, killAt);
+    if (crashAt.isEmpty()) {
+        const qint64 killAt = qint64(m_random.bounded(quint32(durationMs) + 1));
+        step.killed = runTavern(m_options.tavern, installArguments(paths), m_environment, killAt);
+    } else {
+        QProcessEnvironment environment = m_environment;
+        environment.insert(QStringLiteral("TAVERN_CRASH_AT"), crashAt);
+        step.killed = runTavern(m_options.tavern, installArguments(paths), environment);
+        step.killed.killed = step.killed.crashed;
+    }
     step.state = judgeAfterKill(paths, previous, next, context);
     // The side directory must not be needed by anyone else: the lock of a
     // killed process is free (the kernel dropped its flock).
@@ -426,9 +489,29 @@ std::optional<KillTest::Step> KillTest::killAndFinish(const Paths &paths, qint64
     const Verdict verdict = verify(paths);
     if (!verdict.clean || verdict.version != next)
         violation(QStringLiteral("%1: after the rerun: %2 (build %3, expected %4)").arg(context, verdict.why, verdict.version, next));
-    if (QFileInfo::exists(paths.side))
-        violation(QStringLiteral("%1: %2 is left after a finished install").arg(context, paths.side));
+    const QStringList beside = besideTheGame(paths.parent, QFileInfo(paths.game).fileName());
+    if (!beside.isEmpty())
+        violation(QStringLiteral("%1: left beside the game directory after a finished install: %2").arg(context, beside.join(QLatin1String(", "))));
+    QDirIterator staging(paths.game, {QStringLiteral(".tavern-unity-staging-*")}, QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot,
+                         QDirIterator::Subdirectories);
+    if (staging.hasNext())
+        violation(QStringLiteral("%1: the player's staging directory is left in the game directory: %2").arg(context, staging.next()));
     return step;
+}
+
+QString KillTest::randomPoint(bool update, int objects)
+{
+    QStringList points{QStringLiteral("staged"), QStringLiteral("placed"), QStringLiteral("fetched"), QStringLiteral("carried"),
+                       QStringLiteral("player"), QStringLiteral("parts"), QStringLiteral("state-written"), QStringLiteral("exchanged"),
+                       QStringLiteral("cleaned")};
+    // ensurePlayer downloads only on a first install; an update carries
+    // the player and passes neither.
+    if (!update)
+        points << QStringLiteral("player-downloaded") << QStringLiteral("player-placed");
+    const QString point = points.at(qsizetype(m_random.bounded(quint32(points.size()))));
+    if (point == QLatin1String("placed"))
+        return point + QStringLiteral(":%1").arg(1 + m_random.bounded(quint32(std::max(1, objects))));
+    return point;
 }
 
 int KillTest::run()
@@ -484,59 +567,72 @@ int KillTest::run()
         << " ms, " << updateObjects << " objects\n";
     out.flush();
 
-    QMap<QString, int> phases, states;
+    QMap<QString, int> phases, states, points;
     int landed = 0, missed = 0, refetched = 0, maxRefetched = 0, takeovers = 0, resumed = 0, reruns = 0;
     const QString one = m_first.versionsName, two = m_second.versionsName;
     for (int round = 1; round <= m_options.rounds; ++round) {
-        const Paths paths = pathsOf(m_options.work + QStringLiteral("/round-%1").arg(round));
-        for (const bool update : {false, true}) {
-            serveSlowly(m_server, update ? m_second : m_first, m_options.delayMs);
-            const QString context = QStringLiteral("round %1 %2").arg(round).arg(update ? QStringLiteral("update") : QStringLiteral("first install"));
-            const auto step = killAndFinish(paths, update ? updateRun.elapsedMs : firstRun.elapsedMs, update ? one : QString(),
-                                            update ? two : one, context);
-            if (!step) {
-                out << "round " << round << ": stopped, the install could not be finished\n";
-                break;
+        for (const bool named : {false, true}) {
+            const Paths paths = pathsOf(m_options.work + QStringLiteral("/round-%1%2").arg(round).arg(named ? QStringLiteral("-points") : QString()));
+            for (const bool update : {false, true}) {
+                serveSlowly(m_server, update ? m_second : m_first, m_options.delayMs);
+                const QString crashAt = named ? randomPoint(update, update ? updateObjects : firstObjects) : QString();
+                const QString context = QStringLiteral("round %1 %2%3")
+                                            .arg(round)
+                                            .arg(update ? QStringLiteral("update") : QStringLiteral("first install"))
+                                            .arg(named ? QStringLiteral(" (at %1)").arg(crashAt) : QString());
+                const auto step = killAndFinish(paths, update ? updateRun.elapsedMs : firstRun.elapsedMs, update ? one : QString(),
+                                                update ? two : one, context, crashAt);
+                if (!step) {
+                    out << "round " << round << ": stopped, the install could not be finished\n";
+                    break;
+                }
+                const int extra = step->hits - (update ? updateObjects : firstObjects);
+                const QString phase = step->killed.killed ? step->killed.lastPhase : QStringLiteral("after the end");
+                if (step->killed.killed) {
+                    ++landed;
+                    if (named)
+                        ++points[crashAt.section(u':', 0, 0)];
+                    else
+                        ++phases[phase];
+                } else {
+                    ++missed;
+                }
+                ++states[step->state];
+                refetched += std::max(0, extra);
+                maxRefetched = std::max(maxRefetched, extra);
+                takeovers += int(step->finished.notes.count(QStringLiteral("lock-takeover")));
+                resumed += int(step->finished.notes.count(QStringLiteral("resumed")));
+                reruns += step->reruns;
+                out << QStringLiteral("round %1 %2: %3, killed %4 at %5 ms, after the kill %6, finished in %7 run(s), %8 objects (%9 again)%10\n")
+                           .arg(round, 2)
+                           .arg(update ? QStringLiteral("update       ") : QStringLiteral("first install"))
+                           .arg(step->killed.killed ? QStringLiteral("SIGKILL") : QStringLiteral("no kill (ended first)"))
+                           .arg(step->killed.killed ? (named ? QStringLiteral("at point %1").arg(crashAt) : QStringLiteral("in %1").arg(phase))
+                                                    : (named ? QStringLiteral("(point %1 not passed)").arg(crashAt) : QStringLiteral("-")))
+                           .arg(step->killed.elapsedMs)
+                           .arg(step->state)
+                           .arg(step->reruns)
+                           .arg(step->hits)
+                           .arg(std::max(0, extra))
+                           .arg(step->finished.notes.isEmpty() ? QString() : QStringLiteral(" [%1]").arg(step->finished.notes.join(QLatin1String(", "))));
+                out.flush();
             }
-            const int extra = step->hits - (update ? updateObjects : firstObjects);
-            const QString phase = step->killed.killed ? step->killed.lastPhase : QStringLiteral("after the end");
-            if (step->killed.killed) {
-                ++landed;
-                ++phases[phase];
-            } else {
-                ++missed;
-            }
-            ++states[step->state];
-            refetched += std::max(0, extra);
-            maxRefetched = std::max(maxRefetched, extra);
-            takeovers += int(step->finished.notes.count(QStringLiteral("lock-takeover")));
-            resumed += int(step->finished.notes.count(QStringLiteral("resumed")));
-            reruns += step->reruns;
-            out << QStringLiteral("round %1 %2: %3, killed %4 at %5 ms, after the kill %6, finished in %7 run(s), %8 objects (%9 again)%10\n")
-                       .arg(round, 2)
-                       .arg(update ? QStringLiteral("update       ") : QStringLiteral("first install"))
-                       .arg(step->killed.killed ? QStringLiteral("SIGKILL") : QStringLiteral("no kill (ended first)"))
-                       .arg(step->killed.killed ? QStringLiteral("in %1").arg(phase) : QStringLiteral("-"))
-                       .arg(step->killed.elapsedMs)
-                       .arg(step->state)
-                       .arg(step->reruns)
-                       .arg(step->hits)
-                       .arg(std::max(0, extra))
-                       .arg(step->finished.notes.isEmpty() ? QString() : QStringLiteral(" [%1]").arg(step->finished.notes.join(QLatin1String(", "))));
-            out.flush();
+            if (!m_options.keep)
+                QDir(QFileInfo(paths.parent).absolutePath()).removeRecursively();
         }
-        if (!m_options.keep)
-            QDir(m_options.work + QStringLiteral("/round-%1").arg(round)).removeRecursively();
     }
 
-    QStringList phaseList, stateList;
+    QStringList phaseList, stateList, pointList;
     for (auto it = phases.cbegin(); it != phases.cend(); ++it)
         phaseList.append(QStringLiteral("%1 %2").arg(it.key()).arg(it.value()));
+    for (auto it = points.cbegin(); it != points.cend(); ++it)
+        pointList.append(QStringLiteral("%1 %2").arg(it.key()).arg(it.value()));
     for (auto it = states.cbegin(); it != states.cend(); ++it)
         stateList.append(QStringLiteral("%1 %2").arg(it.key()).arg(it.value()));
     out << "\nsummary: seed " << m_options.seed << ", " << m_options.rounds << " rounds, " << (landed + missed) << " runs aimed at, "
         << landed << " kills landed, " << missed << " ended before the kill\n";
-    out << "  kills by phase: " << phaseList.join(QLatin1String(", ")) << '\n';
+    out << "  timed kills by phase: " << phaseList.join(QLatin1String(", ")) << '\n';
+    out << "  kills at a named point: " << pointList.join(QLatin1String(", ")) << '\n';
     out << "  game directory after the kill: " << stateList.join(QLatin1String(", ")) << '\n';
     out << "  runs to finish: " << reruns << ", resumed a staged tree: " << resumed << ", took over a dead lock: " << takeovers << '\n';
     out << "  objects requested again: " << refetched << " in all, at most " << maxRefetched << " after one kill\n";

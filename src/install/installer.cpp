@@ -414,6 +414,8 @@ Status Run::makeParts()
             userLog(line);
         say(InstallPhase::Player, line);
     };
+    // The player's own crash points, through the installer's.
+    unityOptions.checkpoint = [this](QStringView name) { return point(name); };
     unityOptions.progress = [this](qint64 done, qint64 total) {
         if (m_settings.onEvent) {
             InstallEvent event{InstallPhase::Player, {}, true};
@@ -429,6 +431,9 @@ Status Run::makeParts()
     m_report.unityVersion = player.report->version;
     m_report.unityBytesDownloaded = player.report->bytesDownloaded;
     m_unityVersion = player.report->version;
+    // The end of the run removes the cache again and fails if it cannot.
+    if (!player.report->cleanupWarning.isEmpty())
+        say(InstallPhase::Player, player.report->cleanupWarning);
     if (const Status stop = point(u"player"); !stop)
         return stop;
 
@@ -916,15 +921,24 @@ InstallOutcome Run::execute()
         return failed(pruned.error().within(QStringLiteral("store")));
     if (const auto usage = m_store->usage(); usage)
         m_report.storeContentBytes = usage->content.bytes + usage->temporary.bytes;
+    // --- nothing is left beside the game directory --------------------------------
+    // Still under the lock, so no other run can be using what goes. The
+    // switch removed the staged tree; an up-to-date run may find one of an
+    // earlier, interrupted transaction (another build, or a repair of this
+    // one), which no run needs now that the game directory is complete. The
+    // player's cache is empty after a successful ensurePlayer, unless an
+    // earlier run was killed between placing the player and clearing it.
+    for (const QString &leftover : {m_paths.next, m_paths.previous, m_paths.cache})
+        if (const Status removed = removeTree(leftover); !removed)
+            return failed(removed.error().within(QStringLiteral("Hearthstone %1 is in %2, but the cleanup beside it failed")
+                                                     .arg(m_report.version, m_paths.game)));
     m_report.elapsedMs = clock.elapsed();
     if (!m_report.upToDate)
         say(InstallPhase::Done, QStringLiteral("installed Hearthstone %1 in %2").arg(m_report.version, m_paths.game));
     m_store.reset();
-    lock.reset(); // also removes the side directory when it is empty
-    // Nothing is left beside the game directory but an empty side directory,
-    // which goes too.
-    QDir().rmdir(m_paths.cache);
-    QDir().rmdir(m_paths.side);
+    // The release unlinks the lock and removes the side directory, now
+    // empty; with lockHeld the caller's release does (tavern verify).
+    lock.reset();
     return InstallOutcome{m_report, {}, false, {}};
 }
 

@@ -34,8 +34,13 @@
 #include <QTextStream>
 #include <QTimer>
 
+#include <atomic>
+#include <chrono>
 #include <csignal>
+#include <mutex>
 #include <optional>
+#include <thread>
+#include <vector>
 
 #include <sys/stat.h>
 #include <unistd.h>
@@ -613,6 +618,59 @@ private slots:
             QVERIFY(!other.ok());
             QCOMPARE(other.failure().kind, kind);
         }
+    }
+
+    void theLockStaysExclusiveWhileItsDirectoryComesAndGoes()
+    {
+        // Every release unlinks the lock file and removes the side directory
+        // it lives in, while others are opening, locking and creating them
+        // again. flock(2) conflicts between open file descriptions, so
+        // threads of one process contend as processes would. The witness is
+        // a counter only a holder touches: two holders at once (each on its
+        // own inode of "the" lock) would show it above one.
+        QTemporaryDir root;
+        const QString game = root.filePath(QStringLiteral("games/hs"));
+        std::atomic<int> inside{0}, overlaps{0}, taken{0}, refused{0};
+        std::mutex unexpectedMutex;
+        QStringList unexpected;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(1500);
+        std::vector<std::thread> threads;
+        for (int t = 0; t < 6; ++t)
+            threads.emplace_back([&, t] {
+                while (std::chrono::steady_clock::now() < deadline) {
+                    auto lock = InstallLock::acquire(game, t % 2 ? LockPurpose::Install : LockPurpose::Repair, QStringLiteral("thread"));
+                    if (!lock.ok()) {
+                        if (lock.failure().kind == LaunchError::InstallRunning) {
+                            ++refused;
+                        } else {
+                            const std::lock_guard guard(unexpectedMutex);
+                            unexpected.append(lock.failure().message);
+                        }
+                        continue;
+                    }
+                    if (inside.fetch_add(1) != 0)
+                        ++overlaps;
+                    ++taken;
+                    // The holder's lock file is the one at the path.
+                    struct stat named{};
+                    if (::lstat(QFile::encodeName(lockPathOf(game)).constData(), &named) != 0) {
+                        const std::lock_guard guard(unexpectedMutex);
+                        unexpected.append(QStringLiteral("a holder's lock file has no name"));
+                    }
+                    std::this_thread::sleep_for(std::chrono::microseconds(50));
+                    inside.fetch_sub(1);
+                    std::optional<InstallLock> held = std::move(lock).value();
+                    held.reset();
+                }
+            });
+        for (std::thread &thread : threads)
+            thread.join();
+        QVERIFY2(unexpected.isEmpty(), qPrintable(unexpected.mid(0, 5).join(QLatin1String("; "))));
+        QCOMPARE(overlaps.load(), 0);
+        QVERIFY2(taken.load() > 100, qPrintable(QString::number(taken.load())));
+        QVERIFY(refused.load() > 0);
+        // The last release removed the file and the directory.
+        QVERIFY(!QFileInfo::exists(sideDirectoryOf(game)));
     }
 
     void aLockOfADeadProcessIsTakenOver()

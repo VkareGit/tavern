@@ -1076,6 +1076,41 @@ private slots:
         QVERIFY(!QFileInfo::exists(cache.filePath(QLatin1String(playerCacheDirName))));
     }
 
+    void ensureClearsTheCacheWhenThePlayerIsAlreadyInstalled()
+    {
+        // Stopped after the files and the marker are placed but before step
+        // 7 (as by a SIGKILL there), the complete package stays in the cache.
+        // The next call finds the player installed and must clear it then.
+        FakeUnity unity;
+        unity.publish(QStringLiteral("6000.3.11f1"), playerPackage(playerItems("A")));
+        QTemporaryDir game, cache;
+        QVERIFY(writeGameVersion(game.path(), "6000.3.11f1"));
+        EnsureOptions options = unity.options;
+        QStringList visited;
+        options.checkpoint = [&visited](QStringView point) -> Status {
+            visited.append(point.toString());
+            if (point == u"player-placed")
+                return makeError(ErrorKind::Io, QStringLiteral("stopped at player-placed"));
+            return {};
+        };
+        const EnsureOutcome stopped = ensurePlayer(game.path(), cache.path(), options);
+        QVERIFY(!stopped.ok());
+        QCOMPARE(visited, (QStringList{QStringLiteral("player-downloaded"), QStringLiteral("player-placed")}));
+        QVERIFY(readPlayerMarker(game.path()).ok());
+        QCOMPARE(treeOf(cache.path()).size(), 1);
+        const int packageHits = unity.server.hitCount(FakeUnity::packagePath(QStringLiteral("6000.3.11f1")));
+        const EnsureOutcome again = ensurePlayer(game.path(), cache.path(), unity.options);
+        QVERIFY2(again.ok(), qPrintable(again.error.message));
+        QCOMPARE(again.report->action, EnsureAction::AlreadyInstalled);
+        QVERIFY(again.report->cleanupWarning.isEmpty());
+        QCOMPARE(unity.server.hitCount(FakeUnity::packagePath(QStringLiteral("6000.3.11f1"))), packageHits);
+        QVERIFY(!QFileInfo::exists(cache.filePath(QLatin1String(playerCacheDirName))));
+        // A stale partial download of another version goes the same way.
+        QVERIFY(writeFile(cache.filePath(QStringLiteral("unity-player/2022.3.1f1/old.pkg.part")), "old"));
+        QVERIFY(ensurePlayer(game.path(), cache.path(), unity.options).ok());
+        QVERIFY(!QFileInfo::exists(cache.filePath(QLatin1String(playerCacheDirName))));
+    }
+
     void ensureReportsNetworkFailures()
     {
         FakeUnity unity;

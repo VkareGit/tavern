@@ -31,7 +31,10 @@
 //     An interruption in between leaves no marker, so the next call redoes
 //     the install instead of trusting a mixed set;
 //  7. deletes <cache>/unity-player entirely and the staging directory: after
-//     a success nothing but the six files and the marker remains.
+//     a success nothing but the six files and the marker remains. Step 2's
+//     AlreadyInstalled is a success too and deletes the cache as well: a
+//     process killed between step 6 and step 7 leaves a complete package
+//     there, and the next call finds the marker and stops at step 2.
 //
 // A new Unity version from Blizzard changes the version in the game files,
 // so step 2 fails on the version and steps 3 to 7 replace the player
@@ -82,6 +85,12 @@ struct EnsureOptions {
     // Package bytes on disk so far (resumed ones included) and the
     // package's size, as the download goes.
     std::function<void(qint64 done, qint64 total)> progress{};
+    // Failure injection, like the installer's (src/install/installer.h): an
+    // error stops the call at that point as a crash would. The points:
+    // "player-downloaded" (the package is complete in the cache),
+    // "player-placed" (the files and the marker are in place, the cache
+    // not yet deleted).
+    std::function<Status(QStringView point)> checkpoint{};
 };
 
 enum class EnsureAction : quint8 {

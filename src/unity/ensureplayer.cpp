@@ -44,6 +44,20 @@ void say(const EnsureOptions &options, const QString &line)
         options.log(line);
 }
 
+Status checkpointAt(const EnsureOptions &options, QStringView point)
+{
+    return options.checkpoint ? options.checkpoint(point) : Status{};
+}
+
+// Step 7: <cache>/unity-player and everything in it; a warning, or empty.
+QString removePlayerCache(const QString &cacheDir)
+{
+    const QString cache = QDir(cacheDir).filePath(QLatin1String(playerCacheDirName));
+    if (QFileInfo::exists(cache) && !QDir(cache).removeRecursively())
+        return QStringLiteral("could not remove %1").arg(cache);
+    return {};
+}
+
 EnsureOutcome failed(Error error, net::NetError network = net::NetError::None)
 {
     EnsureOutcome outcome;
@@ -485,6 +499,8 @@ EnsureOutcome ensurePlayer(const QString &gameDir, const QString &cacheDir, cons
             report.revision = installed->revision;
             report.files = installed->files;
             say(options, QStringLiteral("the installed player matches Unity %1, nothing to do").arg(*version));
+            // A call killed after its files were placed left the package.
+            report.cleanupWarning = removePlayerCache(cacheDir);
             return EnsureOutcome{std::move(report), {}, net::NetError::None};
         } else {
             say(options, QStringLiteral("the installed player has changed: %1; reinstalling").arg(matches.error().message));
@@ -521,6 +537,8 @@ EnsureOutcome ensurePlayer(const QString &gameDir, const QString &cacheDir, cons
     const auto download = obtainPackage(*package, cacheDir, options, report, network);
     if (!download)
         return failed(download.error(), network);
+    if (const Status stop = checkpointAt(options, u"player-downloaded"); !stop)
+        return failed(stop.error());
 
     // 5. Extract into staging on the game's file system.
     if (isCancelled(options.cancel))
@@ -538,11 +556,11 @@ EnsureOutcome ensurePlayer(const QString &gameDir, const QString &cacheDir, cons
     if (!installed)
         return failed(installed.error());
     report.files = std::move(*files);
+    if (const Status stop = checkpointAt(options, u"player-placed"); !stop)
+        return failed(stop.error());
 
     // 7. Nothing of the download is kept.
-    const QString cache = QDir(cacheDir).filePath(QLatin1String(playerCacheDirName));
-    if (QFileInfo::exists(cache) && !QDir(cache).removeRecursively())
-        report.cleanupWarning = QStringLiteral("could not remove %1").arg(cache);
+    report.cleanupWarning = removePlayerCache(cacheDir);
     say(options, QStringLiteral("Unity %1 player %2").arg(*version, nameOf(report.action)));
     return EnsureOutcome{std::move(report), {}, net::NetError::None};
 }
