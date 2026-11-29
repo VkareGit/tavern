@@ -1,0 +1,9 @@
+<RCC>
+    <qresource prefix="/tavern/login">
+        <file>qml/LoginView.qml</file>
+        <file>qml/LoginButton.qml</file>
+        <file>qml/LoginIcon.qml</file>
+        <file>i18n/en.json</file>
+        <file>i18n/pl.json</file>
+    </qresource>
+</RCC>

@@ -1,0 +1,165 @@
+#!/bin/sh
+# Builds and runs the login area's tests (src/login, tests/login) on their
+# own, so they can run before the area is wired into tavern.pro and next to
+# other builds. Nothing is shown on the desktop and no browser is
+# started: the offscreen platform with the software renderer, no display
+# variables, BROWSER=false, and the tests hand every http(s) address to a
+# recorder. Exit status 0 only if every step passes.
+#
+#   tests/login/run [--dir DIR] [--no-sanitize] [--real]
+#                   (default build/login; must be under build/)
+#
+#   1. normal build (warnings are errors) of src/game, src/login (both
+#      libraries) and tst_login; the tests run in a throwaway HOME/XDG tree
+#      under DIR/normal/root and save screenshots into DIR/screenshots
+#   2. the same tests with AddressSanitizer and UndefinedBehaviorSanitizer
+#      (our code; Qt WebEngine's own libraries are not instrumented)
+#   3. no fake token, in any spelling, in either run's output (the test
+#      binary, Qt WebEngine's processes and the helper that plays
+#      `tavern login --callback`)
+#   4. the command line's part (callbackchannel, callbackshape, loginpolicy)
+#      links without Qt WebEngine, and nothing in src/login starts a process
+#      with a token in its arguments
+#   --real adds the one check against the real login page: it is loaded
+#   offscreen and a screenshot is saved; nothing is typed.
+set -u
+
+ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
+DIR="$ROOT/build/login"
+SANITIZE=1
+REAL=0
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --dir) DIR="$2"; shift 2 ;;
+        --no-sanitize) SANITIZE=0; shift ;;
+        --real) REAL=1; shift ;;
+        *) echo "tests/login/run: unknown argument $1" >&2; exit 2 ;;
+    esac
+done
+case "$DIR" in
+    /*) ;;
+    *) DIR="$PWD/$DIR" ;;
+esac
+case "$DIR/" in
+    "$ROOT/build/"*) ;;
+    *) echo "tests/login/run: the build directory must be under $ROOT/build, got $DIR" >&2; exit 2 ;;
+esac
+mkdir -p "$DIR"
+failed=""
+
+unset DISPLAY WAYLAND_DISPLAY QT_QPA_PLATFORMTHEME QT_STYLE_OVERRIDE QT_IM_MODULE
+unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY all_proxy ALL_PROXY no_proxy NO_PROXY
+export QT_QPA_PLATFORM=offscreen
+export QT_QUICK_BACKEND=software
+export QT_FORCE_STDERR_LOGGING=1
+export BROWSER=false
+if [ "$REAL" = 1 ]; then
+    export TAVERN_LOGIN_REAL=1
+fi
+
+# Builds the libraries and the test binary into $1 (the layout game.pri and
+# login.pri expect: <root>/src/game, <root>/src/login,
+# <root>/src/login/callback, <root>/tests/login)
+# with qmake arguments $2...
+build() {
+    out="$1"
+    shift
+    mkdir -p "$out/src/game" "$out/src/login/callback" "$out/tests/login"
+    {
+        (cd "$out/src/game" && qmake6 "$ROOT/src/game/game.pro" "$@" && make -j"$(nproc)") &&
+            (cd "$out/src/login/callback" && qmake6 "$ROOT/src/login/callback/callback.pro" "$@" && make -j"$(nproc)") &&
+            (cd "$out/src/login" && qmake6 "$ROOT/src/login/login.pro" "$@" && make -j"$(nproc)") &&
+            (cd "$out/tests/login" && qmake6 "$ROOT/tests/login/login.pro" "$@" && make -j"$(nproc)")
+    } >"$out/build.log" 2>&1 || { tail -n 40 "$out/build.log"; return 1; }
+}
+
+# Runs tst_login in a fresh throwaway root under $1.
+run_tests() {
+    rm -rf -- "$1/root"
+    mkdir -p "$1/root"
+    TAVERN_LOGIN_TEST_ROOT="$1/root" timeout 900 "$1/tests/login/tst_login" >"$1/test.log" 2>&1
+    status=$?
+    grep -E '^(FAIL|XPASS|SKIP|Totals|QFATAL)|^   Loc|Sanitizer|runtime error|real login page host' "$1/test.log"
+    return $status
+}
+
+echo "== 1. build, test and screenshots"
+rm -rf -- "$DIR/screenshots"
+if build "$DIR/normal"; then
+    TAVERN_LOGIN_SCREENSHOTS="$DIR/screenshots" run_tests "$DIR/normal" || failed="$failed test"
+    shots="$(find "$DIR/screenshots" -name '*.png' 2>/dev/null | wc -l)"
+    echo "screenshots: $shots in $DIR/screenshots"
+    [ "$shots" -ge 12 ] || failed="$failed screenshots"
+else
+    failed="$failed build"
+fi
+
+if [ "$SANITIZE" = 1 ]; then
+    echo "== 2. test with ASan and UBSan"
+    # Leaks are not checked: Qt WebEngine (Chromium) and fontconfig keep
+    # process-lifetime allocations that LeakSanitizer reports as leaks and
+    # that are not ours. Every other ASan and UBSan finding aborts the run.
+    export ASAN_OPTIONS="detect_leaks=0:abort_on_error=1:strict_string_checks=1:detect_stack_use_after_return=1"
+    export UBSAN_OPTIONS="print_stacktrace=1:halt_on_error=1"
+    if build "$DIR/sanitize" CONFIG+=tavern_sanitize; then
+        TAVERN_LOGIN_REAL=0 run_tests "$DIR/sanitize" || failed="$failed sanitize"
+    else
+        failed="$failed sanitize-build"
+    fi
+    unset ASAN_OPTIONS UBSAN_OPTIONS
+fi
+
+echo "== 3. no token in any output"
+found=0
+for run in normal sanitize; do
+    log="$DIR/$run/test.log"
+    spellings="$DIR/$run/root/testtools/token-spellings.txt"
+    [ "$run" = sanitize ] && [ "$SANITIZE" = 0 ] && continue
+    if [ ! -s "$log" ] || [ ! -s "$spellings" ]; then
+        echo "no test output or token list for the $run run"
+        found=1
+        continue
+    fi
+    if grep -F -f "$spellings" "$log" >/dev/null; then
+        echo "a fake token appears in $log"
+        found=1
+    else
+        echo "output ($run): none of $(wc -l <"$spellings") token spellings appear in $(wc -l <"$log") lines"
+    fi
+done
+[ "$found" = 0 ] || failed="$failed leak"
+
+# The one file outside the tests' own that an https page creates: NSS's
+# shared certificate store (see cleanupTestCase). It must stay empty.
+for nssdb in "$DIR"/normal/root/home/.pki/nssdb; do
+    [ -d "$nssdb" ] || continue
+    if command -v sqlite3 >/dev/null 2>&1; then
+        certs="$(sqlite3 -readonly "$nssdb/cert9.db" 'select count(*) from nssPublic;' 2>&1)"
+        keys="$(sqlite3 -readonly "$nssdb/key4.db" 'select count(*) from nssPrivate;' 2>&1)"
+        echo "nss store ($nssdb): $certs certificates, $keys keys"
+        [ "$certs" = 0 ] && [ "$keys" = 0 ] || failed="$failed nssdb"
+    else
+        echo "nss store: sqlite3 is missing, its contents are not checked"
+    fi
+done
+
+echo "== 4. the command line's part and processes"
+if nm -C "$DIR/normal/src/login/callback/libtavernlogincallback.a" 2>/dev/null | grep -q 'QWebEngine\|QQuickWebEngine'; then
+    echo "libtavernlogincallback.a refers to Qt WebEngine"
+    failed="$failed callback-lib"
+else
+    echo "libtavernlogincallback.a: no Qt WebEngine symbol"
+fi
+if grep -nE 'QProcess::start(Detached)?\(|\bexec[lv]p?e?\b|\bsystem *\(|\bpopen *\(|posix_spawn|\bfork *\(' \
+    "$ROOT"/src/login/*.cpp | grep -v 'xdgMime'; then
+    echo "src/login starts a process other than xdg-mime"
+    failed="$failed process"
+else
+    echo "processes: src/login starts only xdg-mime (query/default, no address in its arguments)"
+fi
+
+if [ -n "$failed" ]; then
+    echo "tests/login/run: FAILED:$failed"
+    exit 1
+fi
+echo "tests/login/run: tests, screenshots, sanitizers, output and library checks passed"
