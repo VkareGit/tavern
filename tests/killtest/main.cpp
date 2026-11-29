@@ -25,7 +25,8 @@
 // it complete and names build 1 or build 2 (the previous or the new one),
 // and it holds no half-written file (*.tavern-part) and no staging
 // directory of the player; beside it there is only what a resume uses (the
-// lock file, the staged tree, the player's package in the cache). After
+// lock file, the transaction's record, the staged tree, a tree the
+// transaction set aside to delete, the player's package in the cache). After
 // every finished run: `tavern verify --deep --no-repair` is clean and names
 // the expected build, and nothing at all is left beside the game directory
 // (no side directory, no lock, no staged tree, no cache); a violation lists
@@ -421,7 +422,8 @@ QString KillTest::judgeAfterKill(const Paths &paths, const QString &previous, co
 {
     // Beside the game directory, only what a resume uses.
     static const QRegularExpression allowed(QStringLiteral(
-        "^\\.hs\\.tavern/(lock \\(\\d+ bytes\\)|(next|previous)/.*|cache/|cache/unity-player/|cache/unity-player/[^/]+/"
+        "^\\.hs\\.tavern/(lock \\(\\d+ bytes\\)|transaction\\.json(\\.tavern-part)? \\(\\d+ bytes\\)"
+        "|(next|previous|discard-[0-9a-f]+|incoming-[0-9a-f]+)/.*|cache/|cache/unity-player/|cache/unity-player/[^/]+/"
         "|cache/unity-player/[^/]+/[^/]+\\.pkg(\\.part)? \\(\\d+ bytes\\))?$"));
     const QStringList beside = besideTheGame(paths.parent, QFileInfo(paths.game).fileName());
     QStringList unexpected;

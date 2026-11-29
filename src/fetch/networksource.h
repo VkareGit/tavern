@@ -21,6 +21,23 @@
 //                           not match the real lengths (doc-2 fact 8)
 //   loose object, range     only the length; the caller decodes them
 //
+// Where trust starts (task 67, review draft 38). The versions table names
+// the build config and CDN config by their MD5; from there every byte is
+// proven by a hash chain (configs by their MD5, the encoding table and
+// install manifest by their encoding keys, every file by its content key).
+// So the two patch tables are the anchor, and they are fetched over HTTPS
+// with the certificate checked (Qt's default; no error is ignored) from
+// Blizzard's version service, https://{region}.version.battle.net/v2/products
+// /hsb/{versions,cdns}, which serves the same bytes as the plain-HTTP patch
+// service (measured 2026-11-29, recorded in card doc-2). There is no silent
+// fallback to http for them: the default list holds only https hosts, and
+// patchServiceAuthenticated() says false when a caller (a test, a mirror
+// given on the command line) names a plain-http one. Bulk data (configs,
+// indexes, archives) still comes over plain http from the CDN hosts the
+// authenticated cdns table names, because each byte of it is proven against
+// a key that came through the authenticated table. The hash chain is MD5
+// (Blizzard's choice): forging an object would need an MD5 second preimage.
+//
 // With a store, proven configs, the two BLTE metadata objects and the
 // archive indexes are kept in it and read from it next time instead of the
 // network (objectstore.h). The patch tables are never cached: they say
@@ -47,9 +64,20 @@
 
 namespace tavern {
 
+// https://{us,eu,kr}.version.battle.net/v2/products: Blizzard's version
+// service, the same tables as the plain-http patch service, over TLS
+// (us, eu, kr and tw answered with identical bytes; cn did not answer).
+QList<QUrl> defaultPatchService();
+// Whether every URL is https (the certificate is checked by the download
+// layer), so the build named by the versions table is Blizzard's.
+bool patchServiceAuthenticated(const QList<QUrl> &patchService);
+
 struct NetworkSourceOptions {
     // Base URLs of the patch service; a table is "{base}/{product}/{name}".
-    QList<QUrl> patchService{QUrl(QStringLiteral("http://us.patch.battle.net:1119"))};
+    // The default is Blizzard's version service over https
+    // (defaultPatchService); every host serves the same table, with a row
+    // per region.
+    QList<QUrl> patchService = defaultPatchService();
     QString product = QStringLiteral("hsb");
     // The cdns row to use.
     QString region;
@@ -61,6 +89,17 @@ struct NetworkSourceOptions {
     net::Settings settings;
     // The most bytes any one response kept in memory may have.
     qint64 maxObjectBytes = qint64(64) << 20;
+    // All archive indexes of a build together (task 67, review draft 50):
+    // their bytes and their entries. The recorded build has 97 indexes of
+    // 2.6 MB with 84 871 distinct entries; these limits are about 60 and 47
+    // times that. The indexes are read in batches of indexBatch, so at most
+    // one batch of raw bytes and one parsed index are held at once: for the
+    // recorded build the peak resident memory of locateArchives went from
+    // +106 MB (all bodies and parsed indexes at once) to +15 MB (measured
+    // 2026-11-29 with build/record-cache, VmHWM).
+    qint64 maxIndexBytesTotal = qint64(160) << 20;
+    qint64 maxIndexEntriesTotal = 4'000'000;
+    int indexBatch = 16;
 };
 
 class NetworkSource final : public TactSource {
@@ -84,6 +123,9 @@ public:
     // Requests that ended, successful or not, and how many of the objects
     // asked for came from the store; for tests and logs.
     qint64 networkRequests() const { return m_networkRequests; }
+    // The patch service URLs in use and whether all of them are https.
+    const QList<QUrl> &patchService() const { return m_options.patchService; }
+    bool patchAuthenticated() const { return patchServiceAuthenticated(m_options.patchService); }
     qint64 storeHits() const { return m_storeHits; }
 
 private:

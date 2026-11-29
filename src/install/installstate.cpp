@@ -5,6 +5,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QSet>
 
 #include "filetree.h"
 #include "installlayout.h"
@@ -62,6 +63,7 @@ QByteArray serializeState(const InstallState &state)
         {QStringLiteral("format"), stateFormat},
         {QStringLiteral("generation"), state.generation},
         {QStringLiteral("transaction"), state.transaction},
+        {QStringLiteral("installId"), state.installId},
         {QStringLiteral("product"), state.product},
         {QStringLiteral("region"), state.region},
         {QStringLiteral("locale"), state.locale},
@@ -85,9 +87,23 @@ Result<InstallState> parseState(QByteArrayView bytes)
     const QJsonObject root = document.object();
     if (root.value(QLatin1String("format")).toInt(-1) != stateFormat)
         return makeError(ErrorKind::Unsupported, QStringLiteral("install state: format is not %1").arg(stateFormat));
+    // Every field with its type: a lost or retyped one is damage, never a
+    // default.
+    for (const char *name : {"transaction", "product", "region", "locale", "version", "buildConfig", "cdnConfig", "unityVersion"})
+        if (!root.value(QLatin1String(name)).isString())
+            return malformed(QStringLiteral("the field '%1' is missing or not text").arg(QLatin1String(name)));
+    for (const char *name : {"generation", "buildId"})
+        if (!root.value(QLatin1String(name)).isDouble())
+            return malformed(QStringLiteral("the field '%1' is missing or not a number").arg(QLatin1String(name)));
+    for (const char *name : {"only", "files"})
+        if (!root.value(QLatin1String(name)).isArray())
+            return malformed(QStringLiteral("the field '%1' is missing or not a list").arg(QLatin1String(name)));
+    if (root.contains(QLatin1String("installId")) && !root.value(QLatin1String("installId")).isString())
+        return malformed(QStringLiteral("the field 'installId' is not text"));
     InstallState state;
     state.generation = root.value(QLatin1String("generation")).toInt(-1);
     state.transaction = root.value(QLatin1String("transaction")).toString();
+    state.installId = root.value(QLatin1String("installId")).toString();
     state.product = root.value(QLatin1String("product")).toString();
     state.region = root.value(QLatin1String("region")).toString();
     state.locale = root.value(QLatin1String("locale")).toString();
@@ -95,17 +111,22 @@ Result<InstallState> parseState(QByteArrayView bytes)
     const double buildId = root.value(QLatin1String("buildId")).toDouble(-1);
     const auto buildConfig = md5FromHex(root.value(QLatin1String("buildConfig")).toString());
     const auto cdnConfig = md5FromHex(root.value(QLatin1String("cdnConfig")).toString());
-    if (state.generation < 0 || buildId < 0 || buildId > 4294967295.0 || !buildConfig || !cdnConfig)
+    if (state.generation < 0 || buildId < 0 || buildId > 4294967295.0 || buildId != double(quint32(buildId)) || !buildConfig || !cdnConfig)
         return malformed(QStringLiteral("generation, build id or config keys missing"));
     state.buildId = quint32(buildId);
     state.buildConfig = *buildConfig;
     state.cdnConfig = *cdnConfig;
-    for (const QJsonValue &value : root.value(QLatin1String("only")).toArray())
+    for (const QJsonValue &value : root.value(QLatin1String("only")).toArray()) {
+        if (!value.isString())
+            return malformed(QStringLiteral("an 'only' entry is not text"));
         state.only.append(value.toString());
+    }
     state.unityVersion = root.value(QLatin1String("unityVersion")).toString();
+    QSet<QString> seen;
+    qsizetype blizzard = 0, player = 0, monoConfig = 0, record = 0;
     for (const QJsonValue &value : root.value(QLatin1String("files")).toArray()) {
         const QJsonArray row = value.toArray();
-        if (row.size() != 6)
+        if (!value.isArray() || row.size() != 6)
             return malformed(QStringLiteral("a file entry does not have six fields"));
         StateFile file;
         file.path = row.at(0).toString();
@@ -115,15 +136,27 @@ Result<InstallState> parseState(QByteArrayView bytes)
         file.mtimeNs = row.at(3).toString().toLongLong(&timeOk);
         const int mode = row.at(4).toInt(-1);
         const auto origin = originFromName(row.at(5).toString());
-        if (!isSafeRelativePath(file.path) || size < 0 || size > 9007199254740992.0 || !md5 || !timeOk || mode < 0
-            || mode > 07777 || !origin)
+        if (!row.at(0).isString() || !isSafeRelativePath(file.path) || !row.at(1).isDouble() || size < 0 || size > 9007199254740992.0
+            || size != double(quint64(size)) || !md5 || !timeOk || !row.at(4).isDouble() || mode < 0 || mode > 07777 || !origin)
             return malformed(QStringLiteral("a broken file entry '%1'").arg(file.path.left(200)));
+        if (seen.contains(file.path))
+            return malformed(QStringLiteral("the file '%1' is listed twice").arg(file.path.left(200)));
+        seen.insert(file.path);
         file.size = quint64(size);
         file.md5 = *md5;
         file.mode = quint32(mode);
         file.origin = *origin;
+        blizzard += file.origin == FileOrigin::Blizzard ? 1 : 0;
+        player += file.origin == FileOrigin::UnityPlayer ? 1 : 0;
+        monoConfig += file.origin == FileOrigin::MonoConfig ? 1 : 0;
+        record += file.origin == FileOrigin::StandInRecord ? 1 : 0;
         state.files.append(std::move(file));
     }
+    // What the kind of install implies.
+    if (blizzard == 0 && state.only.isEmpty())
+        return malformed(QStringLiteral("no file of the game is listed"));
+    if (!state.unityVersion.isEmpty() && (player != 5 || monoConfig != 1 || record != 1))
+        return malformed(QStringLiteral("it names Unity %1 but not the player's six files and the stand-in record").arg(state.unityVersion.left(40)));
     return state;
 }
 

@@ -38,6 +38,23 @@
 // manifest of 6.6 MB, 97 archive indexes). It never becomes a second copy of
 // the game.
 //
+// Recognising itself (task 67, review draft 34): <root>/tavern-store.json,
+// {"kind": "tavern-store", "format": 1}, says the directory is a store of
+// this format. open() writes, truncates, cleans or prunes nothing before it
+// has recognised the directory: a missing or empty directory becomes a new
+// store; a store from before the marker (only the names above, every entry
+// shaped like an object, a lock file holding a process number) is adopted
+// and marked; anything else, or a marker of another format, is refused and
+// left exactly as it was. "/", the home directory and every directory that
+// contains it are refused as roots, so a mistyped --store can never make
+// prune delete a user's files. Everything below the root is reached through
+// a handle on it (dirhandle.h): an area, tmp/ or the lock replaced by a
+// symbolic link is refused, never followed.
+//
+// Read-only (openReadOnly, for dry runs and status): the same recognition,
+// no lock, no marker, nothing created or cleaned; a store that is not there
+// reads as an empty one. put() and the other writes fail.
+//
 // One process at a time: open() takes <root>/lock and fails while another
 // process holds it. The lock is a flock(2) on that file, which the kernel
 // drops when its process ends in any way, so a process killed at any moment
@@ -97,9 +114,16 @@ public:
 
 private:
     friend class ObjectStore;
-    StoreWriter(QString temporary, QString final, Md5 key, std::optional<quint64> size, int fd);
+    StoreWriter(int rootFd, QString temporary, QString finalDirectory, QString finalName, QString finalPath, Md5 key,
+                std::optional<quint64> size, int fd);
 
+    // The store's root handle (borrowed), the temporary file's name in
+    // tmp/, the object's directory below the root and its name there, and
+    // its full path for messages.
+    int m_rootFd = -1;
     QString m_temporary;
+    QString m_finalDirectory;
+    QString m_finalName;
     QString m_final;
     Md5 m_key{};
     std::optional<quint64> m_size;
@@ -155,14 +179,18 @@ struct VerifyReport {
 class ObjectStore {
 public:
     // Opens (and creates) the store at `root`, takes its lock and clears
-    // tmp/ of writes a crashed process left behind.
+    // tmp/ of writes a crashed process left behind; refuses a directory it
+    // does not recognise (see above) and changes nothing in it.
     static Result<ObjectStore> open(const QString &root);
+    // Opens the store at `root` for reading only; see above.
+    static Result<ObjectStore> openReadOnly(const QString &root);
 
     ObjectStore(ObjectStore &&) noexcept;
     ObjectStore &operator=(ObjectStore &&) noexcept;
     ~ObjectStore();
 
     QString root() const { return m_root; }
+    bool writable() const { return !m_readOnly; }
     // Where the object `key` of `area` is (or would be).
     QString pathOf(StoreArea area, const Md5 &key) const;
     bool contains(StoreArea area, const Md5 &key) const;
@@ -181,6 +209,13 @@ public:
 
     // Deletes one object (an installer calls it once the object is placed).
     Status remove(StoreArea area, const Md5 &key);
+    // Moves the content object `key` out of the store to `name` in the
+    // directory `directory` (a handle; dirhandle.h) with mode `mode`: a
+    // rename where both are on one file system, else a copy and a delete.
+    // A name already there is replaced.
+    Status moveContent(const Md5 &key, int directory, const QByteArray &name, quint32 mode);
+    // The MD5 of a stored content object's bytes, read in pieces.
+    Result<Md5> hashContent(const Md5 &key) const;
 
     Result<StoreUsage> usage() const;
     // Deletes tmp/, stray files, every content object and the metadata
@@ -193,12 +228,33 @@ public:
 
 private:
     struct Lock;
-    ObjectStore(QString root, std::unique_ptr<Lock> lock);
-    Result<int> createTemporary(QString &path) const;
+    ObjectStore(QString root, int rootFd, std::unique_ptr<Lock> lock, bool readOnly);
+    static Result<ObjectStore> openWith(const QString &root, bool readOnly);
+    Result<int> createTemporary(QString &name) const;
+    // The object's file, opened below the root without following links;
+    // -1 (errno set) when it is not there.
+    int openObject(StoreArea area, const Md5 &key, int flags) const;
+    Status refuseReadOnly(const QString &what) const;
 
     QString m_root;
+    // -1 for a read-only store that does not exist.
+    int m_rootFd = -1;
     std::unique_ptr<Lock> m_lock;
+    bool m_readOnly = false;
 };
+
+// The name of the marker in a store's root.
+inline constexpr char storeMarkerName[] = "tavern-store.json";
+inline constexpr int storeFormat = 1;
+
+// "/", the home directory and the directories above it cannot hold a store
+// or a game: an Unsupported error naming the reason, or success. Paths are
+// compared after resolving links in the parts that exist.
+Status checkNotHomeOrRoot(const QString &path, const QString &role);
+// `path` with the links of its existing part resolved, the rest appended.
+QString resolvedPath(const QString &path);
+// Whether `inner` is `outer` or below it (both resolved).
+bool isSameOrInside(const QString &inner, const QString &outer);
 
 // The proof an object must pass to enter `area` under `key`: the MD5 of the
 // bytes for content and configs, a whole BLTE check against the encoding

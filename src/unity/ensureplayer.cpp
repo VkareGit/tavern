@@ -7,7 +7,6 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QRegularExpression>
-#include <QSaveFile>
 #include <QTemporaryDir>
 
 #include <cerrno>
@@ -18,6 +17,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "dirhandle.h"
 #include "downloader.h"
 #include "fetch.h"
 #include "monoconfig.h"
@@ -50,12 +50,53 @@ Status checkpointAt(const EnsureOptions &options, QStringView point)
 }
 
 // Step 7: <cache>/unity-player and everything in it; a warning, or empty.
+// Through a handle on the cache directory, which must be a real directory:
+// a link at the cache or anywhere in it is removed as a link, never
+// followed into the directory it names (task 67, review draft 36).
 QString removePlayerCache(const QString &cacheDir)
 {
-    const QString cache = QDir(cacheDir).filePath(QLatin1String(playerCacheDirName));
-    if (QFileInfo::exists(cache) && !QDir(cache).removeRecursively())
-        return QStringLiteral("could not remove %1").arg(cache);
+    struct stat status{};
+    if (::lstat(QFile::encodeName(cacheDir).constData(), &status) != 0)
+        return {};
+    if (!S_ISDIR(status.st_mode))
+        return QStringLiteral("%1 is not a directory; its player cache was left alone").arg(cacheDir);
+    auto cache = fs::openDirectory(cacheDir, true);
+    if (!cache)
+        return cache.error().message;
+    if (const Status removed = fs::removeAt(cache->get(), playerCacheDirName, QDir(cacheDir).filePath(QLatin1String(playerCacheDirName)));
+        !removed)
+        return QStringLiteral("could not remove the player cache: ") + removed.error().message;
     return {};
+}
+
+// Writes `bytes` to `name` in the directory `directory` (a handle) under a
+// temporary name, flushed and renamed over it: a link at `name` is
+// replaced, never written through (QSaveFile would follow it).
+Status writeAtomicallyAt(int directory, const QByteArray &name, const QByteArray &bytes, const QString &where)
+{
+    const QByteArray part = name + ".tavern-part";
+    ::unlinkat(directory, part.constData(), 0);
+    fs::Fd fd(::openat(directory, part.constData(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0644));
+    if (!fd.valid())
+        return fs::ioError(QStringLiteral("cannot create %1").arg(where), errno);
+    qsizetype done = 0;
+    while (done < bytes.size()) {
+        const ssize_t wrote = ::write(fd.get(), bytes.constData() + done, std::size_t(bytes.size() - done));
+        if (wrote < 0 && errno == EINTR)
+            continue;
+        if (wrote < 0) {
+            const int error = errno;
+            ::unlinkat(directory, part.constData(), 0);
+            return fs::ioError(QStringLiteral("cannot write %1").arg(where), error);
+        }
+        done += wrote;
+    }
+    if (::fsync(fd.get()) != 0 || ::renameat(directory, part.constData(), directory, name.constData()) != 0) {
+        const int error = errno;
+        ::unlinkat(directory, part.constData(), 0);
+        return fs::ioError(QStringLiteral("cannot write %1").arg(where), error);
+    }
+    return fs::syncHandle(directory, where);
 }
 
 EnsureOutcome failed(Error error, net::NetError network = net::NetError::None)
@@ -157,18 +198,6 @@ bool isPlayerTarget(const QString &path)
     return false;
 }
 
-Status syncDirectory(const QString &path)
-{
-    const int fd = ::open(QFile::encodeName(path).constData(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    if (fd < 0)
-        return ioError(path, QStringLiteral("cannot open the directory to sync it: ") + errnoText());
-    const int synced = ::fsync(fd);
-    ::close(fd);
-    if (synced != 0)
-        return ioError(path, QStringLiteral("cannot sync the directory: ") + errnoText());
-    return {};
-}
-
 // --- download ---------------------------------------------------------------
 
 QString packageFileName(const PlayerPackage &package)
@@ -196,8 +225,16 @@ Result<QString> obtainPackage(const PlayerPackage &package, const QString &cache
                               EnsureReport &report, net::NetError &network)
 {
     const QString dir = QDir(cacheDir).filePath(QLatin1String(playerCacheDirName) + QLatin1Char('/') + package.version);
-    if (!QDir().mkpath(dir))
-        return ioError(dir, QStringLiteral("cannot create the download directory"));
+    // The cache directory is made if missing, and everything below it
+    // through a handle on it: no link anywhere on the way (draft 36).
+    if (::mkdir(QFile::encodeName(cacheDir).constData(), 0755) != 0 && errno != EEXIST)
+        return ioError(cacheDir, QStringLiteral("cannot create the cache directory: ") + errnoText());
+    auto cache = fs::openDirectory(cacheDir, true);
+    if (!cache)
+        return cache.error();
+    if (const auto made = fs::makeDirectoriesBeneath(cache->get(), QLatin1String(playerCacheDirName) + QLatin1Char('/') + package.version, dir);
+        !made)
+        return made.error();
     const QString finalPath = dir + QLatin1Char('/') + packageFileName(package);
     const QString part = finalPath + QStringLiteral(".part");
 
@@ -298,40 +335,41 @@ Result<QString> obtainPackage(const PlayerPackage &package, const QString &cache
 Status installFiles(const QString &gameDir, const QString &stagingDir, const PlayerPackage &package,
                     const std::vector<ExtractedFile> &files)
 {
+    // Every target is reached through a handle on the game directory, so a
+    // link anywhere in a target's directories stops the install instead of
+    // redirecting it (draft 36).
+    auto game = fs::openDirectory(gameDir);
+    if (!game)
+        return game.error();
     const QString marker = QDir(gameDir).filePath(QLatin1String(playerMarkerName));
     // The marker goes first: from here until the new one is written, the
     // install is not trusted.
-    if (QFileInfo::exists(marker) && !QFile::remove(marker))
-        return ioError(marker, QStringLiteral("cannot remove the old marker"));
-    QStringList directories{gameDir};
+    if (::unlinkat(game->get(), playerMarkerName, 0) != 0 && errno != ENOENT)
+        return ioError(marker, QStringLiteral("cannot remove the old marker: ") + errnoText());
+    std::vector<fs::Fd> directories;
     for (const ExtractedFile &file : files) {
+        const auto [parent, name] = fs::splitLast(file.target);
         const QString target = QDir(gameDir).filePath(file.target);
-        const QString directory = QFileInfo(target).absolutePath();
-        if (!QDir().mkpath(directory))
-            return ioError(directory, QStringLiteral("cannot create the directory"));
-        const QFileInfo existing(target);
-        if (existing.isDir() && !existing.isSymLink())
+        auto directory = fs::makeDirectoriesBeneath(game->get(), parent, QDir(gameDir).filePath(parent));
+        if (!directory)
+            return directory.error();
+        struct stat existing{};
+        if (fs::statAt(directory->get(), name, existing) && S_ISDIR(existing.st_mode))
             return ioError(target, QStringLiteral("is a directory, the player file cannot replace it"));
         const QString staged = stagingDir + QLatin1Char('/') + file.target;
-        // rename(2) replaces the target in one step and never follows a
+        // renameat(2) replaces the target in one step and never follows a
         // symlink at the target name (it replaces the link itself).
-        if (::rename(QFile::encodeName(staged).constData(), QFile::encodeName(target).constData()) != 0)
+        if (::renameat(AT_FDCWD, QFile::encodeName(staged).constData(), directory->get(), name.constData()) != 0)
             return ioError(target, QStringLiteral("cannot move the new file into place: ") + errnoText());
-        if (!directories.contains(directory))
-            directories << directory;
+        directories.push_back(std::move(*directory));
     }
-    for (const QString &directory : directories) {
-        const Status synced = syncDirectory(directory);
-        if (!synced)
+    for (const fs::Fd &directory : directories)
+        if (const Status synced = fs::syncHandle(directory.get(), gameDir); !synced)
             return synced;
-    }
-    QSaveFile save(marker);
-    if (!save.open(QIODevice::WriteOnly))
-        return ioError(marker, save.errorString());
-    save.write(QJsonDocument(markerJson(package, files)).toJson());
-    if (!save.commit())
-        return ioError(marker, save.errorString());
-    return syncDirectory(gameDir);
+    if (const Status written = writeAtomicallyAt(game->get(), playerMarkerName, QJsonDocument(markerJson(package, files)).toJson(), marker);
+        !written)
+        return written;
+    return fs::syncHandle(game->get(), gameDir);
 }
 
 } // namespace
@@ -470,13 +508,10 @@ Status refreshPlayerMarker(const QString &gameDir, const QString &target)
     if (!found)
         return makeError(ErrorKind::NotFound, QStringLiteral("%1: no entry for %2").arg(path, target));
     root.insert(QStringLiteral("files"), files);
-    QSaveFile save(path);
-    if (!save.open(QIODevice::WriteOnly))
-        return ioError(path, save.errorString());
-    save.write(QJsonDocument(root).toJson());
-    if (!save.commit())
-        return ioError(path, save.errorString());
-    return syncDirectory(gameDir);
+    auto game = fs::openDirectory(gameDir);
+    if (!game)
+        return game.error();
+    return writeAtomicallyAt(game->get(), playerMarkerName, QJsonDocument(root).toJson(), path);
 }
 
 EnsureOutcome ensurePlayer(const QString &gameDir, const QString &cacheDir, const EnsureOptions &options)

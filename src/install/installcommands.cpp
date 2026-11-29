@@ -241,6 +241,7 @@ QJsonObject reportJson(const InstallReport &report)
         {QStringLiteral("upToDate"), report.upToDate},
         {QStringLiteral("firstInstall"), report.firstInstall},
         {QStringLiteral("dryRun"), report.dryRun},
+        {QStringLiteral("patchServiceAuthenticated"), report.patchServiceAuthenticated},
         {QStringLiteral("files"), double(report.files)},
         {QStringLiteral("bytes"), double(report.bytes)},
         {QStringLiteral("plan"), QJsonObject{{QStringLiteral("files"), double(report.planFiles)},
@@ -429,6 +430,9 @@ int runVerify(const CommandContext &context)
         problems.append(QJsonObject{{QStringLiteral("path"), problem.path},
                                     {QStringLiteral("problem"), problem.kind},
                                     {QStringLiteral("origin"), nameOf(problem.origin)}});
+    QJsonArray installProblems;
+    for (const InstallProblem &problem : report.installProblems)
+        installProblems.append(QJsonObject{{QStringLiteral("problem"), problem.kind}, {QStringLiteral("message"), problem.message}});
     QJsonObject json{{QStringLiteral("event"), QStringLiteral("result")},
                      {QStringLiteral("gameDir"), report.gameDir},
                      {QStringLiteral("version"), report.version},
@@ -439,6 +443,7 @@ int runVerify(const CommandContext &context)
                      {QStringLiteral("hashedBytes"), double(report.hashedBytes)},
                      {QStringLiteral("touched"), double(report.touched)},
                      {QStringLiteral("problems"), problems},
+                     {QStringLiteral("installProblems"), installProblems},
                      {QStringLiteral("adopted"), report.adopted},
                      {QStringLiteral("stateRefreshed"), report.stateRefreshed},
                      {QStringLiteral("checkMs"), double(report.checkMs)},
@@ -449,9 +454,11 @@ int runVerify(const CommandContext &context)
     QTextStream out(&text);
     out << "verified " << report.gameDir << " (Hearthstone " << report.version << "): " << report.checked << " files, " << report.fast
         << " unchanged by size and time, " << report.hashed << " hashed (" << humanBytes(double(report.hashedBytes)) << "), "
-        << report.problems.size() << " problems, " << report.checkMs << " ms\n";
+        << report.problems.size() + report.installProblems.size() << " problems, " << report.checkMs << " ms\n";
     for (const FileProblem &problem : report.problems)
         out << "  " << problem.kind << '\t' << nameOf(problem.origin) << '\t' << problem.path << '\n';
+    for (const InstallProblem &problem : report.installProblems)
+        out << "  " << problem.kind << '\t' << problem.message << '\n';
     if (report.repair) {
         out.flush();
         text += QStringLiteral("repaired:\n") + reportText(*report.repair);
@@ -459,12 +466,13 @@ int runVerify(const CommandContext &context)
     if (report.stateRefreshed)
         out << "  recorded the new times of " << report.touched << " files with unchanged bytes\n";
     out.flush();
-    const bool unrepaired = !report.problems.isEmpty() && !report.repair;
+    const qsizetype problemCount = report.problems.size() + report.installProblems.size();
+    const bool unrepaired = problemCount > 0 && !report.repair;
     if (unrepaired) {
         // The report goes to standard output; the status says a problem
         // remains.
         commandSucceeded(context, json, text);
-        context.err << (context.json ? QString() : QStringLiteral("tavern: %1 problems, not repaired (--no-repair)\n").arg(report.problems.size()));
+        context.err << (context.json ? QString() : QStringLiteral("tavern: %1 problems, not repaired (--no-repair)\n").arg(problemCount));
         context.err.flush();
         return 1;
     }
@@ -517,6 +525,8 @@ int runStatus(const CommandContext &context)
                      {QStringLiteral("tokenPresent"), report.tokenPresent},
                      {QStringLiteral("interruptedInstall"), report.interruptedInstall},
                      {QStringLiteral("updateAvailable"), report.updateAvailable()}};
+    if (!settings.offline)
+        json.insert(QStringLiteral("patchServiceAuthenticated"), report.patchServiceAuthenticated);
     QString text;
     QTextStream out(&text);
     out << report.gameDir << ": ";
@@ -556,6 +566,8 @@ int runStatus(const CommandContext &context)
     } else if (report.updateAvailable()) {
         out << "  update due: another region or language is asked for\n";
     }
+    if (!settings.offline && !report.patchServiceAuthenticated)
+        out << "  the patch service is plain http: the build it names is not proven to be Blizzard's\n";
     out.flush();
     return commandSucceeded(context, json, text);
 }

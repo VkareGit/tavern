@@ -13,8 +13,11 @@
 #include <QRandomGenerator>
 #include <QTemporaryDir>
 #include <QtTest>
+#include <QCryptographicHash>
+#include <QScopeGuard>
 
 #include <csignal>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -103,6 +106,13 @@ private slots:
     void pruneRefusesUnknownBuild();
     void verifyRemovesChangedObjects();
     void commandLine();
+    // Task 67 (review drafts 34, 36 and 45).
+    void aForeignDirectoryIsLeftUntouched();
+    void homeAndRootAreRefused();
+    void aLinkInPlaceOfAnAreaIsRefused();
+    void aMarkedStoreOpensAgain();
+    void anEarlierStoreIsRecognised();
+    void readOnlyOpeningWritesNothing();
 
 private:
     std::unique_ptr<QTemporaryDir> m_dir;
@@ -474,3 +484,182 @@ void TestStore::commandLine()
 
 QTEST_GUILESS_MAIN(TestStore)
 #include "tst_store.moc"
+
+namespace {
+
+// Every entry under `directory` with its type, size, mode, time and bytes,
+// so a comparison shows any change at all.
+QStringList snapshot(const QString &directory)
+{
+    QStringList lines;
+    QDirIterator it(directory, QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System, QDirIterator::Subdirectories);
+    while (it.hasNext()) {
+        it.next();
+        const QFileInfo info = it.fileInfo();
+        struct stat status{};
+        ::lstat(QFile::encodeName(info.filePath()).constData(), &status);
+        QString line = QStringLiteral("%1 %2 %3 %4.%5").arg(info.filePath()).arg(status.st_mode, 0, 8).arg(status.st_size)
+                           .arg(status.st_mtim.tv_sec).arg(status.st_mtim.tv_nsec);
+        if (info.isFile() && !info.isSymLink()) {
+            QFile file(info.filePath());
+            if (file.open(QIODevice::ReadOnly))
+                line += u' ' + QString::fromLatin1(QCryptographicHash::hash(file.readAll(), QCryptographicHash::Md5).toHex());
+        }
+        if (info.isSymLink())
+            line += QStringLiteral(" -> ") + info.symLinkTarget();
+        lines.append(line);
+    }
+    lines.sort();
+    return lines;
+}
+
+void writeFile(const QString &path, const QByteArray &bytes)
+{
+    QDir().mkpath(QFileInfo(path).absolutePath());
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    file.write(bytes);
+}
+
+} // namespace
+
+void TestStore::aForeignDirectoryIsLeftUntouched()
+{
+    // A directory of someone's own files, some of them with the names the
+    // store uses: opening it as a store must fail and change nothing.
+    const QString foreign = m_dir->filePath(QStringLiteral("documents"));
+    writeFile(foreign + QStringLiteral("/lock"), "the combination of my bike lock\n");
+    writeFile(foreign + QStringLiteral("/tmp/draft.txt"), "a draft I am still writing\n");
+    writeFile(foreign + QStringLiteral("/content/notes.txt"), "notes\n");
+    writeFile(foreign + QStringLiteral("/photo.jpg"), randomBytes(5000, 9));
+    const QStringList before = snapshot(foreign);
+    const auto store = ObjectStore::open(foreign);
+    QVERIFY2(!store, "a foreign directory was opened as a store");
+    QVERIFY2(store.error().message.contains(QLatin1String("not a Tavern store")), qPrintable(store.error().message));
+    QCOMPARE(snapshot(foreign), before);
+    // Nor does the command line touch it.
+    QCOMPARE(run({QStringLiteral("store"), QStringLiteral("prune"), QStringLiteral("--store"), foreign}).status, 1);
+    QCOMPARE(run({QStringLiteral("store"), QStringLiteral("verify"), QStringLiteral("--store"), foreign}).status, 1);
+    QCOMPARE(snapshot(foreign), before);
+}
+
+void TestStore::homeAndRootAreRefused()
+{
+    const QString home = m_dir->filePath(QStringLiteral("home"));
+    QVERIFY(QDir().mkpath(home));
+    const QByteArray savedHome = qgetenv("HOME");
+    qputenv("HOME", QFile::encodeName(home));
+    const auto restore = qScopeGuard([&savedHome] { qputenv("HOME", savedHome); });
+    for (const QString &root : {QStringLiteral("/"), home, m_dir->path(), home + QStringLiteral("/.")}) {
+        const auto store = ObjectStore::open(root);
+        QVERIFY2(!store, qPrintable(root));
+        QVERIFY2(store.error().message.contains(QLatin1String("cannot be the store")), qPrintable(store.error().message));
+    }
+    QCOMPARE(QDir(home).entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden).size(), 0);
+    // Below the home directory is fine (the default is ~/.cache/tavern/store).
+    VERIFY_OK(ObjectStore::open(home + QStringLiteral("/.cache/tavern/store")));
+}
+
+void TestStore::aLinkInPlaceOfAnAreaIsRefused()
+{
+    {
+        auto store = ObjectStore::open(root());
+        VERIFY_OK(store);
+    }
+    // tmp/ replaced by a link to a directory of other files: opening the
+    // store clears tmp/, which must never reach through the link.
+    const QString elsewhere = m_dir->filePath(QStringLiteral("elsewhere"));
+    writeFile(elsewhere + QStringLiteral("/precious.txt"), "keep me\n");
+    QVERIFY(QDir(root() + QStringLiteral("/tmp")).removeRecursively());
+    QVERIFY(QFile::link(elsewhere, root() + QStringLiteral("/tmp")));
+    const auto store = ObjectStore::open(root());
+    QVERIFY(!store);
+    QVERIFY(QFileInfo::exists(elsewhere + QStringLiteral("/precious.txt")));
+    // The same for an area.
+    QVERIFY(QFile::remove(root() + QStringLiteral("/tmp")));
+    QVERIFY(QDir(root() + QStringLiteral("/content")).removeRecursively());
+    QVERIFY(QFile::link(elsewhere, root() + QStringLiteral("/content")));
+    auto again = ObjectStore::open(root());
+    if (again) {
+        QVERIFY(!again->prune({}));
+    }
+    QVERIFY(QFileInfo::exists(elsewhere + QStringLiteral("/precious.txt")));
+}
+
+void TestStore::aMarkedStoreOpensAgain()
+{
+    {
+        auto store = ObjectStore::open(root());
+        VERIFY_OK(store);
+        VERIFY_OK(store->put(StoreArea::Content, md5Of("x"), "x"));
+    }
+    const QJsonObject marker = QJsonDocument::fromJson([this] {
+        QFile file(root() + QStringLiteral("/tavern-store.json"));
+        return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+    }()).object();
+    QCOMPARE(marker.value(QLatin1String("format")).toInt(), 1);
+    auto store = ObjectStore::open(root());
+    VERIFY_OK(store);
+    QVERIFY(store->contains(StoreArea::Content, md5Of("x")));
+    // A marker of a format this Tavern does not know: refused, untouched.
+    store = makeError(ErrorKind::Io, QString());
+    writeFile(root() + QStringLiteral("/tavern-store.json"), "{\"format\": 99, \"kind\": \"tavern-store\"}\n");
+    const QStringList before = snapshot(root());
+    QVERIFY(!ObjectStore::open(root()));
+    QCOMPARE(snapshot(root()), before);
+}
+
+void TestStore::anEarlierStoreIsRecognised()
+{
+    // What the store looked like before it carried a marker: only its own
+    // names, objects under their keys, a lock file with a process number.
+    const QByteArray config = recordedFile(QStringLiteral("db9bf1be15b694c65a3d16cf89c85b75.buildconfig"));
+    writeFile(root() + QStringLiteral("/lock"), "4242\n");
+    writeFile(root() + QStringLiteral("/config/") + toHex(buildConfigKey), config);
+    writeFile(root() + QStringLiteral("/content/") + toHex(md5Of("y")).left(2) + u'/' + toHex(md5Of("y")), "y");
+    writeFile(root() + QStringLiteral("/tmp/0123456789abcdef.part"), "half");
+    QVERIFY(QDir().mkpath(root() + QStringLiteral("/blte")));
+    QVERIFY(QDir().mkpath(root() + QStringLiteral("/index")));
+    auto store = ObjectStore::open(root());
+    VERIFY_OK(store);
+    QVERIFY(store->contains(StoreArea::Config, buildConfigKey));
+    QVERIFY(QFileInfo::exists(root() + QStringLiteral("/tavern-store.json")));
+    QCOMPARE(filesUnder(root() + QStringLiteral("/tmp")), 0);
+}
+
+void TestStore::readOnlyOpeningWritesNothing()
+{
+    // Nothing there: an empty store, and nothing is created.
+    {
+        auto store = ObjectStore::openReadOnly(root());
+        VERIFY_OK(store);
+        QVERIFY(!store->writable());
+        QVERIFY(!store->contains(StoreArea::Config, buildConfigKey));
+        QVERIFY(!store->put(StoreArea::Content, md5Of("z"), "z"));
+    }
+    QVERIFY(!QFileInfo::exists(root()));
+    {
+        auto store = ObjectStore::open(root());
+        VERIFY_OK(store);
+        VERIFY_OK(store->put(StoreArea::Config, buildConfigKey, recordedFile(QStringLiteral("db9bf1be15b694c65a3d16cf89c85b75.buildconfig"))));
+    }
+    writeFile(root() + QStringLiteral("/tmp/0123456789abcdef.part"), "a write another process is making");
+    const QStringList before = snapshot(root());
+    {
+        // While a writer holds the store, too.
+        auto writer = ObjectStore::open(root());
+        VERIFY_OK(writer);
+        writeFile(root() + QStringLiteral("/tmp/fedcba9876543210.part"), "in flight");
+        const QStringList during = snapshot(root());
+        auto store = ObjectStore::openReadOnly(root());
+        VERIFY_OK(store);
+        QVERIFY(store->contains(StoreArea::Config, buildConfigKey));
+        VERIFY_OK(store->read(StoreArea::Config, buildConfigKey));
+        QCOMPARE(snapshot(root()), during);
+    }
+    Q_UNUSED(before);
+    // A foreign directory is refused read-only as well.
+    const QString foreign = m_dir->filePath(QStringLiteral("documents"));
+    writeFile(foreign + QStringLiteral("/photo.jpg"), "jpeg");
+    QVERIFY(!ObjectStore::openReadOnly(foreign));
+}

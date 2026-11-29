@@ -29,8 +29,10 @@ GameStatusReport checkGameStatus(const StatusSettings &settings)
             report.stateError = state.error().message;
         else
             report.state = *state;
-        report.tokenPresent = game::tokenFilePresent(report.gameDir);
     }
+    // The token lives beside the directory (src/game/tokenplace.h), so a
+    // login made before the first install counts too.
+    report.tokenPresent = game::tokenFilePresent(report.gameDir);
     report.interruptedInstall = QFileInfo(sideDirectory(report.gameDir) + QStringLiteral("/next")).isDir();
     report.lock = launch::currentLockHolder(report.gameDir);
     report.region = !settings.region.isEmpty() ? settings.region : report.state ? report.state->region : QStringLiteral("eu");
@@ -41,6 +43,7 @@ GameStatusReport checkGameStatus(const StatusSettings &settings)
     NetworkSourceOptions options = settings.network;
     options.region = report.region;
     NetworkSource source(options);
+    report.patchServiceAuthenticated = source.patchAuthenticated();
     auto body = source.patchTable(u"versions");
     if (!body) {
         report.versionError = body.error().within(QStringLiteral("versions"));

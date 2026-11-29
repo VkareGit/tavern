@@ -11,6 +11,7 @@ HEADERS += \
     $$PWD/canceltoken.h \
     $$PWD/cdnurl.h \
     $$PWD/commandline.h \
+    $$PWD/dirhandle.h \
     $$PWD/encodingtable.h \
     $$PWD/installlayout.h \
     $$PWD/installmanifest.h \

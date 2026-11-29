@@ -1111,6 +1111,34 @@ private slots:
         QVERIFY(!QFileInfo::exists(cache.filePath(QLatin1String(playerCacheDirName))));
     }
 
+    void theCacheIsNeverEmptiedThroughALink()
+    {
+        // Task 67, review draft 36: a link where the player's cache (or the
+        // cache directory itself) should be is removed as a link; the
+        // directory it names is not emptied, and no download goes there.
+        FakeUnity unity;
+        unity.publish(QStringLiteral("6000.3.11f1"), playerPackage(playerItems("A")));
+        QTemporaryDir game, cache, elsewhere;
+        QVERIFY(writeGameVersion(game.path(), "6000.3.11f1"));
+        QVERIFY(ensurePlayer(game.path(), cache.path(), unity.options).ok());
+        QVERIFY(writeFile(elsewhere.filePath(QStringLiteral("6000.3.11f1/keep.pkg")), "keep me"));
+        QVERIFY(QFile::link(elsewhere.path(), cache.filePath(QLatin1String(playerCacheDirName))));
+        const EnsureOutcome again = ensurePlayer(game.path(), cache.path(), unity.options);
+        QVERIFY2(again.ok(), qPrintable(again.error.message));
+        QCOMPARE(again.report->action, EnsureAction::AlreadyInstalled);
+        QVERIFY2(QFileInfo::exists(elsewhere.filePath(QStringLiteral("6000.3.11f1/keep.pkg"))), "the cache was emptied through a link");
+        QVERIFY(!QFileInfo::exists(cache.filePath(QLatin1String(playerCacheDirName))));
+        // The cache directory itself a link: the download refuses it.
+        QTemporaryDir parent;
+        const QString linked = parent.filePath(QStringLiteral("cache"));
+        QVERIFY(QFile::link(elsewhere.path(), linked));
+        QVERIFY(QFile::remove(game.filePath(QLatin1String(playerMarkerName))));
+        const EnsureOutcome refused = ensurePlayer(game.path(), linked, unity.options);
+        QVERIFY(!refused.ok());
+        QVERIFY2(!QFileInfo::exists(elsewhere.filePath(QLatin1String(playerCacheDirName))), "the download went through the link");
+        QVERIFY(QFileInfo::exists(elsewhere.filePath(QStringLiteral("6000.3.11f1/keep.pkg"))));
+    }
+
     void ensureReportsNetworkFailures()
     {
         FakeUnity unity;

@@ -324,7 +324,8 @@ int runStore(const Invocation &invocation)
         list->append(*key);
     }
     const QString root = options.value(QStringLiteral("--store"), defaultStoreRoot());
-    auto store = ObjectStore::open(root);
+    // status only reads: no lock, nothing created or cleaned.
+    auto store = action == QLatin1String("status") ? ObjectStore::openReadOnly(root) : ObjectStore::open(root);
     if (!store)
         return fail(invocation, store.error().message);
 

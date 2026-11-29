@@ -66,6 +66,10 @@ struct GameStatusReport {
     // the check failed (versionError says why).
     std::optional<VersionRecord> available;
     std::optional<Error> versionError;
+    // Whether the version check went only to https hosts (networksource.h,
+    // task 67): false when a plain-http patch service was given, so the
+    // build it names is not proven to be Blizzard's.
+    bool patchServiceAuthenticated = false;
 
     bool installed() const { return state.has_value(); }
     // Known to be due: the check succeeded and names another build, or the

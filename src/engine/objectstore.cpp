@@ -1,9 +1,10 @@
 #include "objectstore.h"
 
 #include <QDir>
-#include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QRandomGenerator>
 
 #include <cerrno>
@@ -14,14 +15,17 @@
 #include <unistd.h>
 
 #include "archiveindex.h"
+#include "dirhandle.h"
 #include "tactconfig.h"
 
 namespace tavern {
 
 namespace {
 
-constexpr QLatin1StringView temporaryDirectory("tmp");
+constexpr char temporaryDirectory[] = "tmp";
+constexpr char lockName[] = "lock";
 constexpr StoreArea allAreas[] = {StoreArea::Content, StoreArea::Config, StoreArea::Encoded, StoreArea::Index};
+constexpr qint64 maxMarkerBytes = 4096;
 
 Error fileError(const QString &message)
 {
@@ -38,49 +42,26 @@ QString errnoText()
     return QString::fromLocal8Bit(std::strerror(errno));
 }
 
-// Flushes a directory's entries (a new name, a rename) to the disk.
-Status syncDirectory(const QString &path)
+QByteArray areaName(StoreArea area)
 {
-    const int fd = ::open(QFile::encodeName(path).constData(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    if (fd < 0)
-        return fileError(QStringLiteral("cannot open the directory %1: %2").arg(path, errnoText()));
-    const int synced = ::fsync(fd);
-    const QString why = synced != 0 ? errnoText() : QString();
-    ::close(fd);
-    if (synced != 0)
-        return fileError(QStringLiteral("cannot flush the directory %1: %2").arg(path, why));
-    return {};
+    return QByteArray(storeAreaName(area).data(), storeAreaName(area).size());
 }
 
-// Creates `path` if it is missing, and flushes its parent so the new
-// directory survives a crash together with what is renamed into it.
-Status ensureDirectory(const QString &path)
+bool isLowerHex(QByteArrayView text)
 {
-    const QFileInfo info(path);
-    if (info.isDir() && !info.isSymLink())
-        return {};
-    if (info.exists() || info.isSymLink())
-        return fileError(QStringLiteral("%1 is in the way of a store directory").arg(path));
-    if (::mkdir(QFile::encodeName(path).constData(), 0755) != 0 && errno != EEXIST)
-        return fileError(QStringLiteral("cannot create %1: %2").arg(path, errnoText()));
-    return syncDirectory(QFileInfo(path).absolutePath());
-}
-
-bool isLowerHex(QStringView text)
-{
-    for (const QChar c : text)
-        if (!((c >= u'0' && c <= u'9') || (c >= u'a' && c <= u'f')))
+    for (const char c : text)
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')))
             return false;
     return true;
 }
 
 // The key an object's file name stands for in `area`, or nullopt when the
 // name is not an object's name there.
-std::optional<Md5> keyOfName(StoreArea area, QStringView directory, QStringView name)
+std::optional<Md5> keyOfName(StoreArea area, QByteArrayView directory, QByteArrayView name)
 {
-    QStringView hex = name;
+    QByteArrayView hex = name;
     if (area == StoreArea::Index) {
-        if (!name.endsWith(u".index"))
+        if (!name.endsWith(".index"))
             return std::nullopt;
         hex = name.chopped(6);
     }
@@ -88,7 +69,7 @@ std::optional<Md5> keyOfName(StoreArea area, QStringView directory, QStringView 
         return std::nullopt;
     if (area == StoreArea::Content && directory != hex.first(2))
         return std::nullopt;
-    return md5FromHex(hex);
+    return md5FromHex(QString::fromLatin1(hex));
 }
 
 Md5 digestToMd5(const QByteArray &digest)
@@ -116,47 +97,74 @@ StoreAreaUsage &usageOf(StoreUsage &usage, StoreArea area)
     return usage.strays;
 }
 
+// The object's directory below the root and its name there.
+std::pair<QString, QString> placeOf(StoreArea area, const Md5 &key)
+{
+    const QString hex = toHex(key);
+    const QString base = storeAreaName(area);
+    switch (area) {
+    case StoreArea::Content: return {base + u'/' + QStringView(hex).first(2), hex};
+    case StoreArea::Index: return {base, hex + QLatin1String(".index")};
+    case StoreArea::Config:
+    case StoreArea::Encoded: break;
+    }
+    return {base, hex};
+}
+
 struct Found {
     StoreArea area = StoreArea::Content;
     // nullopt for a stray: something in an area that is not an object.
     std::optional<Md5> key;
-    QString path;
+    // Below the root.
+    QString directory;
+    QByteArray name;
     qint64 size = 0;
-    bool directory = false;
 };
 
-// Everything under the four areas, object or not. Symbolic links are never
-// followed and never count as objects.
-QList<Found> scan(const QString &root)
+// Everything under the four areas, object or not, through handles: a link
+// is never followed and never counts as an object.
+Result<QList<Found>> scan(int root)
 {
     QList<Found> found;
     for (const StoreArea area : allAreas) {
-        const QString base = root + u'/' + storeAreaName(area);
-        const auto entries = QDir(base).entryInfoList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System);
-        for (const QFileInfo &entry : entries) {
-            if (area == StoreArea::Content && entry.isDir() && !entry.isSymLink() && entry.fileName().size() == 2
-                && isLowerHex(entry.fileName())) {
-                const auto inner = QDir(entry.filePath()).entryInfoList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System);
-                for (const QFileInfo &file : inner) {
-                    const bool regular = file.isFile() && !file.isSymLink();
-                    found.append(Found{area, regular ? keyOfName(area, entry.fileName(), file.fileName()) : std::nullopt,
-                                       file.filePath(), regular ? file.size() : 0, file.isDir() && !file.isSymLink()});
+        const QString base = storeAreaName(area);
+        struct stat there{};
+        if (!fs::statAt(root, QFile::encodeName(base), there) && errno == ENOENT)
+            continue;
+        auto areaFd = fs::openDirectoryBeneath(root, base, base);
+        if (!areaFd)
+            return areaFd.error();
+        const auto names = fs::namesIn(areaFd->get(), base);
+        if (!names)
+            return names.error();
+        for (const QByteArray &name : *names) {
+            struct stat status{};
+            if (!fs::statAt(areaFd->get(), name, status))
+                continue;
+            if (area == StoreArea::Content && S_ISDIR(status.st_mode) && name.size() == 2 && isLowerHex(name)) {
+                const QString inner = base + u'/' + QString::fromLatin1(name);
+                auto fan = fs::openDirectoryBeneath(root, inner, inner);
+                if (!fan)
+                    return fan.error();
+                const auto files = fs::namesIn(fan->get(), inner);
+                if (!files)
+                    return files.error();
+                for (const QByteArray &file : *files) {
+                    struct stat entry{};
+                    if (!fs::statAt(fan->get(), file, entry))
+                        continue;
+                    const bool regular = S_ISREG(entry.st_mode);
+                    found.append(Found{area, regular ? keyOfName(area, name, file) : std::nullopt, inner, file,
+                                       regular ? qint64(entry.st_size) : 0});
                 }
                 continue;
             }
-            const bool regular = entry.isFile() && !entry.isSymLink();
-            found.append(Found{area, regular && area != StoreArea::Content ? keyOfName(area, {}, entry.fileName()) : std::nullopt,
-                               entry.filePath(), regular ? entry.size() : 0, entry.isDir() && !entry.isSymLink()});
+            const bool regular = S_ISREG(status.st_mode);
+            found.append(Found{area, regular && area != StoreArea::Content ? keyOfName(area, {}, name) : std::nullopt, base, name,
+                               regular ? qint64(status.st_size) : 0});
         }
     }
     return found;
-}
-
-bool removePath(const QString &path, bool directory)
-{
-    if (directory)
-        return QDir(path).removeRecursively();
-    return QFile::remove(path);
 }
 
 // Writes all of `bytes` to `fd`, through short writes and signals.
@@ -175,6 +183,152 @@ bool writeAll(int fd, QByteArrayView bytes)
         left -= done;
     }
     return true;
+}
+
+// --- recognition ------------------------------------------------------------
+
+enum class Recognised : quint8 { Empty, Marked, Earlier };
+
+// A store from before the marker: only its own names at the top, each of
+// its type, and every entry below shaped like what the store writes there.
+bool looksLikeEarlierStore(int root, const QList<QByteArray> &names)
+{
+    for (const QByteArray &name : names) {
+        struct stat status{};
+        if (!fs::statAt(root, name, status))
+            return false;
+        if (name == lockName) {
+            if (!S_ISREG(status.st_mode) || status.st_size > 64)
+                return false;
+            fs::Fd lock(::openat(root, lockName, O_RDONLY | O_CLOEXEC | O_NOFOLLOW));
+            char text[65] = {};
+            const ssize_t got = lock.valid() ? ::read(lock.get(), text, 64) : -1;
+            if (got < 0)
+                return false;
+            for (ssize_t i = 0; i < got; ++i)
+                if (!((text[i] >= '0' && text[i] <= '9') || text[i] == '\n' || text[i] == '?'))
+                    return false;
+            continue;
+        }
+        if (!S_ISDIR(status.st_mode))
+            return false;
+        auto inner = fs::openDirectoryBeneath(root, QString::fromLatin1(name), QString::fromLatin1(name));
+        if (!inner)
+            return false;
+        const auto entries = fs::namesIn(inner->get(), QString::fromLatin1(name));
+        if (!entries)
+            return false;
+        std::optional<StoreArea> area;
+        for (const StoreArea candidate : allAreas)
+            if (name == areaName(candidate))
+                area = candidate;
+        if (!area && name != temporaryDirectory)
+            return false;
+        for (const QByteArray &entry : *entries) {
+            struct stat child{};
+            if (!fs::statAt(inner->get(), entry, child))
+                return false;
+            if (!area) {
+                // tmp/: only the store's own partial writes.
+                if (!S_ISREG(child.st_mode) || !entry.endsWith(".part") || entry.size() != 21 || !isLowerHex(entry.first(16)))
+                    return false;
+                continue;
+            }
+            if (*area == StoreArea::Content) {
+                if (!S_ISDIR(child.st_mode) || entry.size() != 2 || !isLowerHex(entry))
+                    return false;
+                auto fan = fs::openDirectoryBeneath(inner->get(), QString::fromLatin1(entry), QString::fromLatin1(entry));
+                if (!fan)
+                    return false;
+                const auto files = fs::namesIn(fan->get(), QString::fromLatin1(entry));
+                if (!files)
+                    return false;
+                for (const QByteArray &file : *files) {
+                    struct stat object{};
+                    if (!fs::statAt(fan->get(), file, object) || !S_ISREG(object.st_mode) || !keyOfName(*area, entry, file))
+                        return false;
+                }
+                continue;
+            }
+            if (!S_ISREG(child.st_mode) || !keyOfName(*area, {}, entry))
+                return false;
+        }
+    }
+    return true;
+}
+
+Result<Recognised> recognise(int root, const QString &path)
+{
+    struct stat status{};
+    if (fs::statAt(root, storeMarkerName, status)) {
+        if (!S_ISREG(status.st_mode) || status.st_size > maxMarkerBytes)
+            return makeError(ErrorKind::Unsupported, QStringLiteral("store: %1/%2 is not a store marker; the directory is left as it is")
+                                                         .arg(path, QLatin1String(storeMarkerName)));
+        fs::Fd marker(::openat(root, storeMarkerName, O_RDONLY | O_CLOEXEC | O_NOFOLLOW));
+        QByteArray bytes(maxMarkerBytes + 1, Qt::Uninitialized);
+        const ssize_t got = marker.valid() ? ::read(marker.get(), bytes.data(), std::size_t(bytes.size())) : -1;
+        if (got < 0)
+            return fileError(QStringLiteral("cannot read %1/%2: %3").arg(path, QLatin1String(storeMarkerName), errnoText()));
+        bytes.truncate(got);
+        const QJsonObject object = QJsonDocument::fromJson(bytes).object();
+        if (object.value(QLatin1String("kind")).toString() != QLatin1String("tavern-store"))
+            return makeError(ErrorKind::Unsupported, QStringLiteral("store: %1/%2 is not a store marker; the directory is left as it is")
+                                                         .arg(path, QLatin1String(storeMarkerName)));
+        const int format = object.value(QLatin1String("format")).toInt(-1);
+        if (format != storeFormat)
+            return makeError(ErrorKind::Unsupported, QStringLiteral("store: %1 is a store of format %2, this Tavern reads format %3; "
+                                                                    "it is left as it is")
+                                                         .arg(path)
+                                                         .arg(format)
+                                                         .arg(storeFormat));
+        return Recognised::Marked;
+    }
+    const auto names = fs::namesIn(root, path);
+    if (!names)
+        return names.error();
+    if (names->isEmpty())
+        return Recognised::Empty;
+    if (looksLikeEarlierStore(root, *names))
+        return Recognised::Earlier;
+    return makeError(ErrorKind::Unsupported,
+                     QStringLiteral("store: %1 is not a Tavern store (no %2, and it holds other files); nothing in it was changed. "
+                                    "Give an empty directory, or one Tavern made")
+                         .arg(path, QLatin1String(storeMarkerName)));
+}
+
+Status writeMarker(int root, const QString &path)
+{
+    const QByteArray bytes = QJsonDocument(QJsonObject{{QStringLiteral("kind"), QStringLiteral("tavern-store")},
+                                                       {QStringLiteral("format"), storeFormat}})
+                                 .toJson(QJsonDocument::Compact)
+                             + '\n';
+    const QByteArray part = QByteArray(storeMarkerName) + ".part";
+    ::unlinkat(root, part.constData(), 0);
+    fs::Fd fd(::openat(root, part.constData(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0644));
+    if (!fd.valid())
+        return fileError(QStringLiteral("cannot write the marker in %1: %2").arg(path, errnoText()));
+    if (!writeAll(fd.get(), bytes) || ::fsync(fd.get()) != 0) {
+        ::unlinkat(root, part.constData(), 0);
+        return fileError(QStringLiteral("cannot write the marker in %1: %2").arg(path, errnoText()));
+    }
+    fd.reset();
+    if (::renameat(root, part.constData(), root, storeMarkerName) != 0)
+        return fileError(QStringLiteral("cannot write the marker in %1: %2").arg(path, errnoText()));
+    return fs::syncHandle(root, path);
+}
+
+// A directory of the store below the root: made if missing, refused if a
+// link or anything but a directory stands there.
+Status ensureArea(int root, const QByteArray &name, const QString &path)
+{
+    if (::mkdirat(root, name.constData(), 0755) != 0 && errno != EEXIST)
+        return fileError(QStringLiteral("cannot create %1/%2: %3").arg(path, QString::fromLatin1(name), errnoText()));
+    struct stat status{};
+    if (!fs::statAt(root, name, status) || !S_ISDIR(status.st_mode))
+        return makeError(ErrorKind::Unsupported,
+                         QStringLiteral("store: %1/%2 is not a directory (a symbolic link or a file stands there); nothing was changed")
+                             .arg(path, QString::fromLatin1(name)));
+    return {};
 }
 
 } // namespace
@@ -198,10 +352,49 @@ QString defaultStoreRoot()
     return cache + QLatin1String("/tavern/store");
 }
 
+QString resolvedPath(const QString &path)
+{
+    QString existing = QDir::cleanPath(QDir(path).absolutePath());
+    QStringList rest;
+    while (!QFileInfo::exists(existing) && existing != QLatin1String("/")) {
+        rest.prepend(QFileInfo(existing).fileName());
+        existing = QFileInfo(existing).absolutePath();
+    }
+    QString canonical = QFileInfo(existing).canonicalFilePath();
+    if (canonical.isEmpty())
+        canonical = existing;
+    for (const QString &part : std::as_const(rest))
+        canonical = canonical == QLatin1String("/") ? u'/' + part : canonical + u'/' + part;
+    return canonical;
+}
+
+bool isSameOrInside(const QString &inner, const QString &outer)
+{
+    const QString a = resolvedPath(inner);
+    const QString b = resolvedPath(outer);
+    if (a == b)
+        return true;
+    return a.startsWith(b == QLatin1String("/") ? b : b + u'/');
+}
+
+Status checkNotHomeOrRoot(const QString &path, const QString &role)
+{
+    const QString resolved = resolvedPath(path);
+    if (resolved == QLatin1String("/"))
+        return makeError(ErrorKind::Unsupported, QStringLiteral("%1 cannot be the %2: it is the root of the file system").arg(path, role));
+    const QString home = QDir::homePath();
+    if (!home.isEmpty() && home != QLatin1String("/") && isSameOrInside(home, resolved))
+        return makeError(ErrorKind::Unsupported,
+                         QStringLiteral("%1 cannot be the %2: it is the home directory or holds it; give a directory of its own").arg(path, role));
+    return {};
+}
+
 // --- StoreWriter ----------------------------------------------------------
 
-StoreWriter::StoreWriter(QString temporary, QString final, Md5 key, std::optional<quint64> size, int fd)
-    : m_temporary(std::move(temporary)), m_final(std::move(final)), m_key(key), m_size(size), m_fd(fd)
+StoreWriter::StoreWriter(int rootFd, QString temporary, QString finalDirectory, QString finalName, QString finalPath, Md5 key,
+                         std::optional<quint64> size, int fd)
+    : m_rootFd(rootFd), m_temporary(std::move(temporary)), m_finalDirectory(std::move(finalDirectory)), m_finalName(std::move(finalName)),
+      m_final(std::move(finalPath)), m_key(key), m_size(size), m_fd(fd)
 {
 }
 
@@ -217,7 +410,8 @@ void StoreWriter::abort()
         m_fd = -1;
     }
     if (!m_done) {
-        ::unlink(QFile::encodeName(m_temporary).constData());
+        if (auto tmp = fs::openDirectoryBeneath(m_rootFd, QLatin1String(temporaryDirectory), QLatin1String(temporaryDirectory)))
+            ::unlinkat(tmp->get(), QFile::encodeName(m_temporary).constData(), 0);
         m_done = true;
     }
 }
@@ -233,7 +427,7 @@ Status StoreWriter::write(QByteArrayView bytes)
     if (!writeAll(m_fd, bytes)) {
         const QString why = errnoText();
         abort();
-        return fileError(QStringLiteral("cannot write %1: %2").arg(m_temporary, why));
+        return fileError(QStringLiteral("cannot write tmp/%1: %2").arg(m_temporary, why));
     }
     m_hash.addData(bytes);
     m_written += quint64(bytes.size());
@@ -259,19 +453,26 @@ Status StoreWriter::commit()
     if (::fsync(m_fd) != 0) {
         const QString why = errnoText();
         abort();
-        return fileError(QStringLiteral("cannot flush %1: %2").arg(m_temporary, why));
+        return fileError(QStringLiteral("cannot flush tmp/%1: %2").arg(m_temporary, why));
     }
     ::close(m_fd);
     m_fd = -1;
-    const QString directory = QFileInfo(m_final).absolutePath();
-    if (const Status made = ensureDirectory(directory); !made) {
+    auto tmp = fs::openDirectoryBeneath(m_rootFd, QLatin1String(temporaryDirectory), QLatin1String(temporaryDirectory));
+    if (!tmp) {
         abort();
-        return made;
+        return tmp.error().within(QStringLiteral("store"));
     }
-    if (::rename(QFile::encodeName(m_temporary).constData(), QFile::encodeName(m_final).constData()) != 0) {
+    // The fan-out directory of content/ is made here; it never follows a
+    // link (dirhandle.h).
+    auto directory = fs::makeDirectoriesBeneath(m_rootFd, m_finalDirectory, m_finalDirectory);
+    if (!directory) {
+        abort();
+        return directory.error().within(QStringLiteral("store"));
+    }
+    if (::renameat(tmp->get(), QFile::encodeName(m_temporary).constData(), directory->get(), QFile::encodeName(m_finalName).constData()) != 0) {
         const QString why = errnoText();
         abort();
-        return fileError(QStringLiteral("cannot rename %1 to %2: %3").arg(m_temporary, m_final, why));
+        return fileError(QStringLiteral("cannot rename tmp/%1 to %2: %3").arg(m_temporary, m_final, why));
     }
     m_done = true;
     // The rename itself reaches the disk with the next directory flush: here
@@ -279,7 +480,7 @@ Status StoreWriter::commit()
     // objects; until then a power cut can only lose the name, never leave a
     // name on a half file, because the data was flushed before the rename).
     if (m_syncDirectory)
-        return syncDirectory(directory);
+        return fs::syncHandle(directory->get(), m_final);
     return {};
 }
 
@@ -299,84 +500,185 @@ struct ObjectStore::Lock {
     }
 };
 
-ObjectStore::ObjectStore(QString root, std::unique_ptr<Lock> lock) : m_root(std::move(root)), m_lock(std::move(lock)) {}
-ObjectStore::ObjectStore(ObjectStore &&) noexcept = default;
-ObjectStore &ObjectStore::operator=(ObjectStore &&) noexcept = default;
-ObjectStore::~ObjectStore() = default;
+ObjectStore::ObjectStore(QString root, int rootFd, std::unique_ptr<Lock> lock, bool readOnly)
+    : m_root(std::move(root)), m_rootFd(rootFd), m_lock(std::move(lock)), m_readOnly(readOnly)
+{
+}
+
+ObjectStore::ObjectStore(ObjectStore &&other) noexcept
+    : m_root(std::move(other.m_root)), m_rootFd(std::exchange(other.m_rootFd, -1)), m_lock(std::move(other.m_lock)),
+      m_readOnly(other.m_readOnly)
+{
+}
+
+ObjectStore &ObjectStore::operator=(ObjectStore &&other) noexcept
+{
+    if (this != &other) {
+        if (m_rootFd >= 0)
+            ::close(m_rootFd);
+        m_root = std::move(other.m_root);
+        m_rootFd = std::exchange(other.m_rootFd, -1);
+        m_lock = std::move(other.m_lock);
+        m_readOnly = other.m_readOnly;
+    }
+    return *this;
+}
+
+ObjectStore::~ObjectStore()
+{
+    // The lock goes first, then the handle.
+    m_lock.reset();
+    if (m_rootFd >= 0)
+        ::close(m_rootFd);
+}
 
 Result<ObjectStore> ObjectStore::open(const QString &root)
 {
+    return openWith(root, false);
+}
+
+Result<ObjectStore> ObjectStore::openReadOnly(const QString &root)
+{
+    return openWith(root, true);
+}
+
+Result<ObjectStore> ObjectStore::openWith(const QString &root, bool readOnly)
+{
     if (root.isEmpty())
         return makeError(ErrorKind::Malformed, QStringLiteral("store: no directory given"));
-    const QString absolute = QDir(root).absolutePath();
-    if (!QDir().mkpath(absolute))
-        return fileError(QStringLiteral("cannot create %1").arg(absolute));
+    const QString absolute = QDir::cleanPath(QDir(root).absolutePath());
+    if (const Status allowed = checkNotHomeOrRoot(absolute, QStringLiteral("store")); !allowed)
+        return allowed.error();
+    const QFileInfo info(absolute);
+    if (!info.exists() && !info.isSymLink()) {
+        if (readOnly)
+            return ObjectStore(absolute, -1, nullptr, true);
+        // The parents are the user's choice; the store itself is new.
+        if (!QDir().mkpath(info.absolutePath()))
+            return fileError(QStringLiteral("cannot create %1").arg(info.absolutePath()));
+        if (::mkdir(QFile::encodeName(absolute).constData(), 0755) != 0 && errno != EEXIST)
+            return fileError(QStringLiteral("cannot create %1: %2").arg(absolute, errnoText()));
+    }
+    // The root as the user named it (a link there is their choice); every
+    // step below goes through this handle.
+    auto rootFd = fs::openDirectory(absolute);
+    if (!rootFd)
+        return rootFd.error().within(QStringLiteral("store"));
+    const auto recognised = recognise(rootFd->get(), absolute);
+    if (!recognised)
+        return recognised.error();
+    if (readOnly) {
+        const int fd = ::fcntl(rootFd->get(), F_DUPFD_CLOEXEC, 0);
+        if (fd < 0)
+            return fileError(QStringLiteral("cannot open %1: %2").arg(absolute, errnoText()));
+        return ObjectStore(absolute, fd, nullptr, true);
+    }
+
     // Held as long as the store is open, however long an install takes;
     // only the end of the owning process frees it.
     auto lock = std::make_unique<Lock>();
-    const QString lockPath = absolute + QLatin1String("/lock");
-    lock->fd = ::open(QFile::encodeName(lockPath).constData(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0644);
+    lock->fd = ::openat(rootFd->get(), lockName, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0644);
     if (lock->fd < 0)
-        return fileError(QStringLiteral("cannot open %1").arg(lockPath));
+        return fileError(QStringLiteral("cannot open %1/lock: %2").arg(absolute, errnoText()));
+    struct stat lockStatus{};
+    if (::fstat(lock->fd, &lockStatus) != 0 || !S_ISREG(lockStatus.st_mode))
+        return makeError(ErrorKind::Unsupported, QStringLiteral("store: %1/lock is not a regular file").arg(absolute));
     if (::flock(lock->fd, LOCK_EX | LOCK_NB) != 0) {
         const bool busy = errno == EWOULDBLOCK;
         char owner[32] = {};
         const ssize_t got = ::pread(lock->fd, owner, sizeof owner - 1, 0);
         const QByteArray pid = got > 0 ? QByteArray(owner, got).trimmed() : QByteArray("?");
         if (!busy)
-            return fileError(QStringLiteral("cannot lock %1").arg(lockPath));
+            return fileError(QStringLiteral("cannot lock %1/lock").arg(absolute));
         return makeError(ErrorKind::Ambiguous, QStringLiteral("store: %1 is in use by process %2").arg(absolute, QString::fromLatin1(pid)));
     }
     const QByteArray pid = QByteArray::number(qint64(::getpid())) + '\n';
     if (::ftruncate(lock->fd, 0) != 0 || ::pwrite(lock->fd, pid.constData(), std::size_t(pid.size()), 0) != pid.size())
-        return fileError(QStringLiteral("cannot write %1").arg(lockPath));
+        return fileError(QStringLiteral("cannot write %1/lock").arg(absolute));
+    if (*recognised != Recognised::Marked)
+        if (const Status marked = writeMarker(rootFd->get(), absolute); !marked)
+            return marked.error();
     for (const StoreArea area : allAreas)
-        if (const Status made = ensureDirectory(absolute + u'/' + storeAreaName(area)); !made)
+        if (const Status made = ensureArea(rootFd->get(), areaName(area), absolute); !made)
             return made.error();
-    const QString temporary = absolute + u'/' + temporaryDirectory;
-    // Whatever is in tmp/ was being written when its process ended.
-    if (QFileInfo(temporary).isDir() && !QFileInfo(temporary).isSymLink())
-        QDir(temporary).removeRecursively();
-    else
-        QFile::remove(temporary);
-    if (const Status made = ensureDirectory(temporary); !made)
+    if (const Status made = ensureArea(rootFd->get(), temporaryDirectory, absolute); !made)
         return made.error();
-    return ObjectStore(absolute, std::move(lock));
+    // Whatever is in tmp/ was being written when its process ended.
+    auto tmp = fs::openDirectoryBeneath(rootFd->get(), QLatin1String(temporaryDirectory), absolute + QLatin1String("/tmp"));
+    if (!tmp)
+        return tmp.error().within(QStringLiteral("store"));
+    if (const Status cleared = fs::removeContentsAt(tmp->get(), absolute + QLatin1String("/tmp")); !cleared)
+        return cleared.error().within(QStringLiteral("store"));
+    const int fd = ::fcntl(rootFd->get(), F_DUPFD_CLOEXEC, 0);
+    if (fd < 0)
+        return fileError(QStringLiteral("cannot open %1: %2").arg(absolute, errnoText()));
+    return ObjectStore(absolute, fd, std::move(lock), false);
+}
+
+Status ObjectStore::refuseReadOnly(const QString &what) const
+{
+    return makeError(ErrorKind::Unsupported, QStringLiteral("store: %1 is open read-only; cannot %2").arg(m_root, what));
 }
 
 QString ObjectStore::pathOf(StoreArea area, const Md5 &key) const
 {
-    const QString hex = toHex(key);
-    const QString base = m_root + u'/' + storeAreaName(area) + u'/';
-    switch (area) {
-    case StoreArea::Content: return base + QStringView(hex).first(2) + u'/' + hex;
-    case StoreArea::Index: return base + hex + QLatin1String(".index");
-    case StoreArea::Config:
-    case StoreArea::Encoded: break;
+    const auto [directory, name] = placeOf(area, key);
+    return m_root + u'/' + directory + u'/' + name;
+}
+
+int ObjectStore::openObject(StoreArea area, const Md5 &key, int flags) const
+{
+    if (m_rootFd < 0) {
+        errno = ENOENT;
+        return -1;
     }
-    return base + hex;
+    const auto [directory, name] = placeOf(area, key);
+    return fs::openBeneath(m_rootFd, QFile::encodeName(directory + u'/' + name), flags);
 }
 
 bool ObjectStore::contains(StoreArea area, const Md5 &key) const
 {
-    const QFileInfo info(pathOf(area, key));
-    return info.isFile() && !info.isSymLink();
+    const fs::Fd fd(openObject(area, key, O_PATH));
+    struct stat status{};
+    return fd.valid() && ::fstat(fd.get(), &status) == 0 && S_ISREG(status.st_mode);
 }
 
 Result<QByteArray> ObjectStore::read(StoreArea area, const Md5 &key, qint64 maxSize) const
 {
     const QString path = pathOf(area, key);
-    if (!contains(area, key))
+    const int fd = openObject(area, key, O_RDONLY);
+    if (fd < 0)
         return missing(QStringLiteral("%1 %2 is not in the store").arg(storeAreaName(area), toHex(key)));
-    QFile file(path);
-    if (!file.open(QIODevice::ReadOnly))
+    QFile file;
+    if (!file.open(fd, QIODevice::ReadOnly, QFileDevice::AutoCloseHandle)) {
+        ::close(fd);
         return fileError(QStringLiteral("cannot read %1: %2").arg(path, file.errorString()));
-    if (file.size() > maxSize)
+    }
+    struct stat status{};
+    if (::fstat(fd, &status) != 0 || !S_ISREG(status.st_mode))
+        return missing(QStringLiteral("%1 %2 is not in the store").arg(storeAreaName(area), toHex(key)));
+    if (status.st_size > maxSize)
         return makeError(ErrorKind::TooLarge, QStringLiteral("store: %1 is larger than %2 bytes").arg(path).arg(maxSize));
     QByteArray data = file.read(maxSize + 1);
     if (data.size() > maxSize)
         return makeError(ErrorKind::TooLarge, QStringLiteral("store: %1 is larger than %2 bytes").arg(path).arg(maxSize));
     return data;
+}
+
+Result<Md5> ObjectStore::hashContent(const Md5 &key) const
+{
+    const int fd = openObject(StoreArea::Content, key, O_RDONLY);
+    if (fd < 0)
+        return missing(QStringLiteral("content %1 is not in the store").arg(toHex(key)));
+    QFile file;
+    if (!file.open(fd, QIODevice::ReadOnly, QFileDevice::AutoCloseHandle)) {
+        ::close(fd);
+        return fileError(QStringLiteral("cannot read %1").arg(pathOf(StoreArea::Content, key)));
+    }
+    QCryptographicHash hash(QCryptographicHash::Md5);
+    if (!hash.addData(&file))
+        return fileError(QStringLiteral("cannot read %1").arg(pathOf(StoreArea::Content, key)));
+    return digestToMd5(hash.result());
 }
 
 Status proveObject(StoreArea area, const Md5 &key, QByteArrayView bytes)
@@ -408,23 +710,26 @@ Status proveObject(StoreArea area, const Md5 &key, QByteArrayView bytes)
     return makeError(ErrorKind::Unsupported, QStringLiteral("store: unknown area"));
 }
 
-Result<int> ObjectStore::createTemporary(QString &path) const
+Result<int> ObjectStore::createTemporary(QString &name) const
 {
+    auto tmp = fs::openDirectoryBeneath(m_rootFd, QLatin1String(temporaryDirectory), m_root + QLatin1String("/tmp"));
+    if (!tmp)
+        return tmp.error().within(QStringLiteral("store"));
     for (int tries = 0; tries < 16; ++tries) {
-        path = QStringLiteral("%1/%2/%3.part")
-                   .arg(m_root, temporaryDirectory)
-                   .arg(QRandomGenerator::global()->generate64(), 16, 16, QLatin1Char('0'));
-        const int fd = ::open(QFile::encodeName(path).constData(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+        name = QStringLiteral("%1.part").arg(QRandomGenerator::global()->generate64(), 16, 16, QLatin1Char('0'));
+        const int fd = ::openat(tmp->get(), QFile::encodeName(name).constData(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0644);
         if (fd >= 0)
             return fd;
         if (errno != EEXIST)
-            return fileError(QStringLiteral("cannot create %1: %2").arg(path, errnoText()));
+            return fileError(QStringLiteral("cannot create %1/tmp/%2: %3").arg(m_root, name, errnoText()));
     }
     return fileError(QStringLiteral("cannot find a free temporary name in %1/tmp").arg(m_root));
 }
 
 Status ObjectStore::put(StoreArea area, const Md5 &key, QByteArrayView bytes)
 {
+    if (m_readOnly)
+        return refuseReadOnly(QStringLiteral("store %1 %2").arg(storeAreaName(area), toHex(key)));
     if (const Status proven = proveObject(area, key, bytes); !proven)
         return proven;
     if (contains(area, key))
@@ -435,7 +740,8 @@ Status ObjectStore::put(StoreArea area, const Md5 &key, QByteArrayView bytes)
         return fd.error();
     // Already proven; the writer checks the MD5 again only for content and
     // configs, whose key is the MD5 of the bytes.
-    StoreWriter writer(temporary, pathOf(area, key), key, quint64(bytes.size()), *fd);
+    const auto [directory, name] = placeOf(area, key);
+    StoreWriter writer(m_rootFd, temporary, directory, name, pathOf(area, key), key, quint64(bytes.size()), *fd);
     writer.m_checkMd5 = area == StoreArea::Content || area == StoreArea::Config;
     writer.m_syncDirectory = true;
     if (const Status written = writer.write(bytes); !written)
@@ -445,55 +751,115 @@ Status ObjectStore::put(StoreArea area, const Md5 &key, QByteArrayView bytes)
 
 Result<std::unique_ptr<StoreWriter>> ObjectStore::beginContent(const Md5 &key, std::optional<quint64> size)
 {
+    if (m_readOnly)
+        return refuseReadOnly(QStringLiteral("store content %1").arg(toHex(key))).error();
     QString temporary;
     const auto fd = createTemporary(temporary);
     if (!fd)
         return fd.error();
-    return std::unique_ptr<StoreWriter>(new StoreWriter(temporary, pathOf(StoreArea::Content, key), key, size, *fd));
+    const auto [directory, name] = placeOf(StoreArea::Content, key);
+    return std::unique_ptr<StoreWriter>(new StoreWriter(m_rootFd, temporary, directory, name, pathOf(StoreArea::Content, key), key, size, *fd));
 }
 
 Status ObjectStore::sync()
 {
-    const int fd = ::open(QFile::encodeName(m_root).constData(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    if (fd < 0)
-        return fileError(QStringLiteral("cannot open %1: %2").arg(m_root, errnoText()));
-    const int synced = ::syncfs(fd);
-    const QString why = synced != 0 ? errnoText() : QString();
-    ::close(fd);
-    if (synced != 0)
-        return fileError(QStringLiteral("cannot flush %1: %2").arg(m_root, why));
+    if (m_readOnly)
+        return {};
+    if (::syncfs(m_rootFd) != 0)
+        return fileError(QStringLiteral("cannot flush %1: %2").arg(m_root, errnoText()));
     return {};
 }
 
 Status ObjectStore::remove(StoreArea area, const Md5 &key)
 {
-    const QString path = pathOf(area, key);
+    if (m_readOnly)
+        return refuseReadOnly(QStringLiteral("delete %1 %2").arg(storeAreaName(area), toHex(key)));
     if (!contains(area, key))
         return missing(QStringLiteral("%1 %2 is not in the store").arg(storeAreaName(area), toHex(key)));
-    if (!QFile::remove(path))
-        return fileError(QStringLiteral("cannot delete %1").arg(path));
+    const auto [directory, name] = placeOf(area, key);
+    auto parent = fs::openDirectoryBeneath(m_rootFd, directory, directory);
+    if (!parent)
+        return parent.error().within(QStringLiteral("store"));
+    if (::unlinkat(parent->get(), QFile::encodeName(name).constData(), 0) != 0)
+        return fileError(QStringLiteral("cannot delete %1: %2").arg(pathOf(area, key), errnoText()));
+    return {};
+}
+
+Status ObjectStore::moveContent(const Md5 &key, int directory, const QByteArray &name, quint32 mode)
+{
+    if (m_readOnly)
+        return refuseReadOnly(QStringLiteral("move content %1").arg(toHex(key)));
+    const auto [from, fromName] = placeOf(StoreArea::Content, key);
+    auto parent = fs::openDirectoryBeneath(m_rootFd, from, from);
+    if (!parent)
+        return parent.error().within(QStringLiteral("store"));
+    const QByteArray source = QFile::encodeName(fromName);
+    if (::renameat(parent->get(), source.constData(), directory, name.constData()) != 0) {
+        if (errno != EXDEV)
+            return fileError(QStringLiteral("cannot move %1 to %2: %3").arg(pathOf(StoreArea::Content, key), QFile::decodeName(name), errnoText()));
+        // Another file system: a copy under a temporary name, flushed and
+        // renamed into place, then the store's object goes.
+        const fs::Fd in(::openat(parent->get(), source.constData(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW));
+        if (!in.valid())
+            return fileError(QStringLiteral("cannot read %1: %2").arg(pathOf(StoreArea::Content, key), errnoText()));
+        const QByteArray part = name + ".tavern-part";
+        ::unlinkat(directory, part.constData(), 0);
+        fs::Fd out(::openat(directory, part.constData(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600));
+        if (!out.valid())
+            return fileError(QStringLiteral("cannot create %1: %2").arg(QFile::decodeName(part), errnoText()));
+        QByteArray buffer(1 << 20, Qt::Uninitialized);
+        for (;;) {
+            const ssize_t got = ::read(in.get(), buffer.data(), std::size_t(buffer.size()));
+            if (got < 0 && errno == EINTR)
+                continue;
+            if (got < 0 || (got > 0 && !writeAll(out.get(), QByteArrayView(buffer.constData(), got)))) {
+                ::unlinkat(directory, part.constData(), 0);
+                return fileError(QStringLiteral("cannot copy %1: %2").arg(pathOf(StoreArea::Content, key), errnoText()));
+            }
+            if (got == 0)
+                break;
+        }
+        if (::fsync(out.get()) != 0 || ::renameat(directory, part.constData(), directory, name.constData()) != 0) {
+            ::unlinkat(directory, part.constData(), 0);
+            return fileError(QStringLiteral("cannot place %1: %2").arg(QFile::decodeName(name), errnoText()));
+        }
+        ::unlinkat(parent->get(), source.constData(), 0);
+    }
+    const fs::Fd placed(::openat(directory, name.constData(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW));
+    if (!placed.valid() || ::fchmod(placed.get(), mode_t(mode)) != 0)
+        return fileError(QStringLiteral("cannot set the mode of %1: %2").arg(QFile::decodeName(name), errnoText()));
     return {};
 }
 
 Result<StoreUsage> ObjectStore::usage() const
 {
     StoreUsage usage;
-    for (const Found &found : scan(m_root)) {
-        if (found.key)
-            add(usageOf(usage, found.area), found.size);
+    if (m_rootFd < 0)
+        return usage;
+    const auto found = scan(m_rootFd);
+    if (!found)
+        return found.error();
+    for (const Found &entry : *found) {
+        if (entry.key)
+            add(usageOf(usage, entry.area), entry.size);
         else
-            add(usage.strays, found.size);
+            add(usage.strays, entry.size);
     }
-    QDirIterator temporary(m_root + u'/' + temporaryDirectory, QDir::Files | QDir::Hidden | QDir::System, QDirIterator::Subdirectories);
-    while (temporary.hasNext()) {
-        temporary.next();
-        add(usage.temporary, temporary.fileInfo().size());
+    if (auto tmp = fs::openDirectoryBeneath(m_rootFd, QLatin1String(temporaryDirectory), QLatin1String(temporaryDirectory))) {
+        if (const auto names = fs::namesIn(tmp->get(), QLatin1String(temporaryDirectory)))
+            for (const QByteArray &name : *names) {
+                struct stat status{};
+                if (fs::statAt(tmp->get(), name, status))
+                    add(usage.temporary, S_ISREG(status.st_mode) ? qint64(status.st_size) : 0);
+            }
     }
     return usage;
 }
 
 Result<PruneReport> ObjectStore::prune(const StoreKeep &keep)
 {
+    if (m_readOnly)
+        return refuseReadOnly(QStringLiteral("prune")).error();
     const bool keepAllMetadata = keep.buildConfigs.isEmpty() && keep.cdnConfigs.isEmpty();
     QSet<QString> keepConfig, keepEncoded, keepIndex;
     // Everything to keep is worked out before anything is deleted, so a
@@ -521,14 +887,17 @@ Result<PruneReport> ObjectStore::prune(const StoreKeep &keep)
         for (const Md5 &archive : config->archives)
             keepIndex.insert(toHex(archive));
     }
+    const auto found = scan(m_rootFd);
+    if (!found)
+        return found.error();
 
     PruneReport report;
     QList<QString> failed;
-    for (const Found &found : scan(m_root)) {
+    for (const Found &entry : *found) {
         bool kept = false;
-        if (found.key) {
-            const QString hex = toHex(*found.key);
-            switch (found.area) {
+        if (entry.key) {
+            const QString hex = toHex(*entry.key);
+            switch (entry.area) {
             case StoreArea::Content: kept = false; break;
             case StoreArea::Config: kept = keepAllMetadata || keepConfig.contains(hex); break;
             case StoreArea::Encoded: kept = keepAllMetadata || keepEncoded.contains(hex); break;
@@ -536,25 +905,34 @@ Result<PruneReport> ObjectStore::prune(const StoreKeep &keep)
             }
         }
         StoreUsage &side = kept ? report.kept : report.removed;
-        add(found.key ? usageOf(side, found.area) : side.strays, found.size);
-        if (!kept && !removePath(found.path, found.directory))
-            failed.append(found.path);
+        add(entry.key ? usageOf(side, entry.area) : side.strays, entry.size);
+        if (kept)
+            continue;
+        const QString where = m_root + u'/' + entry.directory + u'/' + QFile::decodeName(entry.name);
+        auto directory = fs::openDirectoryBeneath(m_rootFd, entry.directory, entry.directory);
+        if (!directory || !fs::removeAt(directory->get(), entry.name, where))
+            failed.append(where);
     }
     // The fan-out directories of content/ go too; they are made again on
     // the next write.
-    const auto fanOut = QDir(m_root + QLatin1String("/content")).entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot);
-    for (const QFileInfo &directory : fanOut)
-        QDir().rmdir(directory.filePath());
-    const QString temporary = m_root + u'/' + temporaryDirectory;
-    QDirIterator leftovers(temporary, QDir::Files | QDir::Hidden | QDir::System, QDirIterator::Subdirectories);
-    while (leftovers.hasNext()) {
-        leftovers.next();
-        add(report.removed.temporary, leftovers.fileInfo().size());
-    }
-    QDir(temporary).removeRecursively();
-    if (const Status made = ensureDirectory(temporary); !made)
-        return made.error();
-    if (const Status synced = syncDirectory(m_root + QLatin1String("/content")); !synced)
+    auto content = fs::openDirectoryBeneath(m_rootFd, QStringLiteral("content"), QStringLiteral("content"));
+    if (!content)
+        return content.error().within(QStringLiteral("store"));
+    if (const auto names = fs::namesIn(content->get(), QStringLiteral("content")))
+        for (const QByteArray &name : *names)
+            ::unlinkat(content->get(), name.constData(), AT_REMOVEDIR);
+    auto tmp = fs::openDirectoryBeneath(m_rootFd, QLatin1String(temporaryDirectory), QLatin1String(temporaryDirectory));
+    if (!tmp)
+        return tmp.error().within(QStringLiteral("store"));
+    if (const auto names = fs::namesIn(tmp->get(), QLatin1String(temporaryDirectory)))
+        for (const QByteArray &name : *names) {
+            struct stat status{};
+            if (fs::statAt(tmp->get(), name, status))
+                add(report.removed.temporary, S_ISREG(status.st_mode) ? qint64(status.st_size) : 0);
+        }
+    if (const Status cleared = fs::removeContentsAt(tmp->get(), m_root + QLatin1String("/tmp")); !cleared)
+        return cleared.error().within(QStringLiteral("store"));
+    if (const Status synced = fs::syncHandle(content->get(), m_root + QLatin1String("/content")); !synced)
         return synced.error();
     if (!failed.isEmpty())
         return fileError(QStringLiteral("prune could not delete %1 entries, the first %2").arg(failed.size()).arg(failed.front()));
@@ -563,26 +941,31 @@ Result<PruneReport> ObjectStore::prune(const StoreKeep &keep)
 
 Result<VerifyReport> ObjectStore::verify()
 {
+    if (m_readOnly)
+        return refuseReadOnly(QStringLiteral("verify (it deletes what fails)")).error();
     VerifyReport report;
-    for (const Found &found : scan(m_root)) {
-        if (!found.key)
+    const auto found = scan(m_rootFd);
+    if (!found)
+        return found.error();
+    for (const Found &entry : *found) {
+        if (!entry.key)
             continue;
         ++report.checked;
         bool good = false;
-        if (found.area == StoreArea::Content || found.area == StoreArea::Config) {
-            // Hashed in pieces: a content object may be hundreds of MB.
-            QFile file(found.path);
-            if (file.open(QIODevice::ReadOnly)) {
-                QCryptographicHash hash(QCryptographicHash::Md5);
-                good = hash.addData(&file) && digestToMd5(hash.result()) == *found.key;
-            }
+        if (entry.area == StoreArea::Content) {
+            const auto md5 = hashContent(*entry.key);
+            good = md5 && *md5 == *entry.key;
         } else {
-            const auto bytes = read(found.area, *found.key);
-            good = bytes && proveObject(found.area, *found.key, *bytes);
+            // Configs, BLTE objects and indexes are small enough to read
+            // whole (at most 64 MB).
+            const auto bytes = read(entry.area, *entry.key);
+            good = bytes && proveObject(entry.area, *entry.key, *bytes);
         }
         if (!good) {
-            QFile::remove(found.path);
-            report.removed.append(found.path);
+            const QString where = m_root + u'/' + entry.directory + u'/' + QFile::decodeName(entry.name);
+            if (auto directory = fs::openDirectoryBeneath(m_rootFd, entry.directory, entry.directory))
+                ::unlinkat(directory->get(), entry.name.constData(), 0);
+            report.removed.append(where);
         }
     }
     return report;

@@ -18,6 +18,8 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "dirhandle.h"
+
 namespace tavern::install {
 
 namespace {
@@ -318,16 +320,14 @@ Status removeTree(const QString &path)
     const FileStat stat = statPath(path);
     if (!stat.exists)
         return {};
-    if (!stat.directory) {
-        if (::unlink(native(path).constData()) != 0)
-            return ioError(QStringLiteral("cannot delete %1").arg(path), errno);
-        return {};
-    }
-    // QDir::removeRecursively removes a symbolic link as a link and never
-    // descends through it.
-    if (!QDir(path).removeRecursively())
-        return makeError(ErrorKind::Io, QStringLiteral("cannot delete the directory %1").arg(path));
-    return {};
+    // Through a handle on the parent: nothing below is reached through a
+    // link, and a mount point inside the tree stops the removal before
+    // anything on it is touched (dirhandle.h).
+    const QFileInfo info(QDir::cleanPath(path));
+    auto parent = fs::openDirectory(info.absolutePath());
+    if (!parent)
+        return parent.error();
+    return fs::removeAt(parent->get(), QFile::encodeName(info.fileName()), path);
 }
 
 Result<Md5> md5OfFile(const QString &path, const std::atomic<bool> *stop)

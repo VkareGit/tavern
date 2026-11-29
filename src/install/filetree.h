@@ -90,7 +90,8 @@ Status exchangeDirectories(const QString &a, const QString &b);
 // rename(2) that fails if `to` exists (renameat2 RENAME_NOREPLACE).
 Status renameNoReplace(const QString &from, const QString &to);
 
-// Deletes a tree without following symbolic links; an absent path is fine.
+// Deletes a tree without following symbolic links and without crossing
+// into another file system; an absent path is fine.
 Status removeTree(const QString &path);
 
 // The MD5 of a file's bytes, read in pieces.

@@ -24,6 +24,7 @@
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QtTest>
+#include <QScopeGuard>
 
 #include <csignal>
 #include <fcntl.h>
@@ -39,6 +40,7 @@
 #include "monoconfig.h"
 #include "preflight.h"
 #include "standins.h"
+#include "tokenplace.h"
 #include "syntheticbuild.h"
 #include "testpackages.h"
 #include "testserver.h"
@@ -601,6 +603,18 @@ private slots:
     void killedInThePlayerPhaseLeavesNothingOnceFinished();
     void finishedRunsClearWhatEarlierRunsLeft();
     void aGameLeftRunningKeepsTheInstallOut();
+    // Task 67, review drafts 34 to 46.
+    void aDryRunWritesNothing();
+    void recoveryLeavesForeignTreesAlone();
+    void linksInTheGameTreeAreNotFollowed();
+    void aLinkInPlaceOfTheCacheIsNotFollowed();
+    void verifyFindsWhatTheLaunchCheckFinds();
+    void aStateWithoutItsFileListIsDamage();
+    void adoptionKeepsModesAndRefusesOddEntries();
+    void resumeProvesWhatItReuses();
+    void storeAndGameMustBeApart();
+    void tokenChangesDuringAnUpdateAreKept();
+    void aLoginDuringTheFirstInstallIsKept();
 };
 
 void TestInstall::firstInstallMatchesTheManifest()
@@ -871,6 +885,10 @@ void TestInstall::updateFetchesOnlyTheDifference()
     QHash<QString, quint64> inodes;
     for (const QString &path : treeOf(game))
         inodes.insert(path, inodeOf(game + u'/' + path));
+    // The install made the token's link, so the token went beside the
+    // directory (tokenplace.h).
+    const quint64 tokenInode = inodeOf(game::tokenStorePath(game));
+    QVERIFY(tokenInode != 0);
 
     serveBuild(world.server, world.second);
     const ContentTraffic before = world.traffic();
@@ -900,17 +918,21 @@ void TestInstall::updateFetchesOnlyTheDifference()
     QCOMPARE(inodeOf(game + QStringLiteral("/Bin/UnityPlayer.so")), inodes.value(QStringLiteral("Bin/UnityPlayer.so")));
     QVERIFY(inodeOf(game + QStringLiteral("/Data/OSX/changed.unity3d")) != inodes.value(QStringLiteral("Data/OSX/changed.unity3d")));
     QVERIFY(!QFileInfo::exists(game + QStringLiteral("/Data/OSX/gone.unity3d")));
+    // The token is untouched beside the directory and the game reads it
+    // through the link.
     QCOMPARE(readFile(game + QStringLiteral("/token")), QByteArray("not a real token"));
-    QCOMPARE(inodeOf(game + QStringLiteral("/token")), inodes.value(QStringLiteral("token")));
+    QCOMPARE(inodeOf(game::tokenStorePath(game)), tokenInode);
+    QCOMPARE(QFile::symLinkTarget(game + QStringLiteral("/token")), QFileInfo(game::tokenStorePath(game)).absoluteFilePath());
     QCOMPARE(readFile(game + QStringLiteral("/Logs/hearthstone.log")), QByteArray("a log line\n"));
     QVERIFY(QFileInfo(game + QStringLiteral("/Cache/empty")).isDir());
     QVERIFY(readFile(game + QStringLiteral("/client.config")).endsWith("Localization.Locale=enUS\nAurora.Port=1119\n"));
-    // New inodes in the tree: the changed and added Blizzard files, and the
-    // files Tavern rewrote (state, client.config).
+    // New inodes in the tree: the changed and added Blizzard files, the
+    // files Tavern rewrote (state, client.config) and the token's link,
+    // made new in every tree.
     int newInodes = 0;
     for (const QString &path : treeOf(game))
         newInodes += inodes.value(path) != inodeOf(game + u'/' + path) ? 1 : 0;
-    QCOMPARE(newInodes, 5 + 2);
+    QCOMPARE(newInodes, 5 + 2 + 1);
     const auto state = readInstallState(game);
     QCOMPARE((*state)->generation, 2);
     QVERIFY(!QFileInfo::exists(world.side()));
@@ -1082,10 +1104,16 @@ void TestInstall::recoveryRolls()
     // game directory is missing and the old tree is in previous/.
     World world;
     VERIFY_INSTALLED(installGame(world.settings()));
-    QVERIFY(QDir().mkpath(world.side()));
-    QVERIFY(QDir().rename(world.game(), world.side() + QStringLiteral("/previous")));
     serveBuild(world.server, world.second);
     InstallSettings settings = world.settings();
+    settings.withoutExchange = true;
+    settings.checkpoint = [](QStringView name) -> Status {
+        return name == u"between-renames" ? Status(makeError(ErrorKind::Io, QStringLiteral("stop between the renames"))) : Status{};
+    };
+    QVERIFY(!installGame(settings).ok());
+    QVERIFY(!QFileInfo::exists(world.game()));
+    QVERIFY(QFileInfo::exists(world.side() + QStringLiteral("/previous/.tavern/install.json")));
+    settings.checkpoint = {};
     settings.dryRun = true;
     // A dry run writes nothing and recovers nothing.
     VERIFY_INSTALLED(installGame(settings));
@@ -1095,12 +1123,18 @@ void TestInstall::recoveryRolls()
 
     // A switch whose cleanup was interrupted: staging.json in the live tree
     // and the old tree still in next/.
-    QVERIFY(writeFile(world.game() + QStringLiteral("/.tavern/staging.json"), "{}"));
-    QVERIFY(writeFile(world.side() + QStringLiteral("/next/Data/OSX/old.unity3d"), "old tree"));
+    serveBuild(world.server, world.first);
+    settings = world.settings();
+    settings.checkpoint = [](QStringView name) -> Status {
+        return name == u"exchanged" ? Status(makeError(ErrorKind::Io, QStringLiteral("stop after the switch"))) : Status{};
+    };
+    QVERIFY(!installGame(settings).ok());
+    QVERIFY(QFileInfo::exists(world.game() + QStringLiteral("/.tavern/staging.json")));
+    QVERIFY(QFileInfo::exists(world.side() + QStringLiteral("/next/.tavern/install.json")));
     VERIFY_INSTALLED(installGame(world.settings()));
     QVERIFY(!QFileInfo::exists(world.game() + QStringLiteral("/.tavern/staging.json")));
     QVERIFY(!QFileInfo::exists(world.side()));
-    checkInstalledBuild(world, world.second);
+    checkInstalledBuild(world, world.first);
 }
 
 void TestInstall::fallbackSwitchRollsBack()
@@ -1406,6 +1440,21 @@ void TestInstall::finishedRunsClearWhatEarlierRunsLeft()
     World world;
     VERIFY_INSTALLED(installGame(world.settings()));
     const QString packageDir = world.side() + QStringLiteral("/cache/unity-player/") + QLatin1String(unityVersion);
+    // What an earlier run of transaction `transaction` left beside the
+    // game: its record first, as the installer writes it.
+    const auto recordOf = [&world](const QString &transaction) {
+        struct stat status{};
+        QVERIFY(::stat(QFile::encodeName(world.game()).constData(), &status) == 0);
+        const QJsonObject record{{QStringLiteral("format"), 1},
+                                 {QStringLiteral("kind"), QStringLiteral("tavern-transaction")},
+                                 {QStringLiteral("game"), QStringLiteral("hs")},
+                                 {QStringLiteral("installId"), QString()},
+                                 {QStringLiteral("transaction"), transaction},
+                                 {QStringLiteral("replaces"), QJsonObject{{QStringLiteral("device"), QString::number(status.st_dev)},
+                                                                          {QStringLiteral("inode"), QString::number(status.st_ino)}}}};
+        QVERIFY(writeFile(world.side() + QStringLiteral("/transaction.json"), QJsonDocument(record).toJson()));
+    };
+    recordOf(QStringLiteral("x"));
 
     // Already up to date, with a package an earlier run left in the cache
     // (complete and partial).
@@ -1418,6 +1467,7 @@ void TestInstall::finishedRunsClearWhatEarlierRunsLeft()
 
     // Already up to date, with the staged tree of an interrupted install of
     // another build: the directory is complete, nothing needs it.
+    recordOf(QStringLiteral("x"));
     QVERIFY(writeFile(world.side() + QStringLiteral("/next/.tavern/staging.json"),
                       R"({"buildConfig": "00000000000000000000000000000000", "region": "eu", "locale": "enUS", "only": [], "transaction": "x"})"));
     QVERIFY(writeFile(world.side() + QStringLiteral("/next/Data/OSX/staged.unity3d"), "staged"));
@@ -1427,14 +1477,17 @@ void TestInstall::finishedRunsClearWhatEarlierRunsLeft()
     VERIFY_NOTHING_BESIDE(world, "up to date, stale staged tree");
 
     // A run killed while it deleted the replaced tree after the switch: the
-    // marker in the game directory is gone, half of the old tree is left.
-    QVERIFY(writeFile(world.side() + QStringLiteral("/next/Data/OSX/old.unity3d"), "old tree"));
-    QVERIFY(writeFile(world.side() + QStringLiteral("/next/.tavern/install.json"), "{}"));
+    // marker in the game directory is gone, half of the old tree is left
+    // under the name the deletion gave it.
+    recordOf(QStringLiteral("x"));
+    QVERIFY(writeFile(world.side() + QStringLiteral("/discard-x/Data/OSX/old.unity3d"), "old tree"));
+    QVERIFY(writeFile(world.side() + QStringLiteral("/discard-x/.tavern/install.json"), "{}"));
     VERIFY_INSTALLED(installGame(world.settings()));
     VERIFY_NOTHING_BESIDE(world, "half-deleted old tree");
 
     // A repair (tavern verify), with a stale cache, which holds the lock for
     // the whole run and releases it after the repair's cleanup.
+    recordOf(QStringLiteral("y"));
     QVERIFY(writeFile(packageDir + QStringLiteral("/player.pkg"), world.package));
     QVERIFY(writeFile(world.game() + QStringLiteral("/Data/OSX/cards0.unity3d"), "damaged"));
     VerifySettings verify;
@@ -1446,6 +1499,7 @@ void TestInstall::finishedRunsClearWhatEarlierRunsLeft()
     VERIFY_NOTHING_BESIDE(world, "repair");
 
     // An update with a stale package of another Unity version in the cache.
+    recordOf(QStringLiteral("z"));
     QVERIFY(writeFile(world.side() + QStringLiteral("/cache/unity-player/2022.3.1f1/old.pkg.part"), "old"));
     serveBuild(world.server, world.second);
     VERIFY_INSTALLED(installGame(world.settings()));
@@ -1489,6 +1543,434 @@ void TestInstall::aGameLeftRunningKeepsTheInstallOut()
     VERIFY_INSTALLED(updated);
     checkInstalledBuild(world, world.second);
     VERIFY_NOTHING_BESIDE(world, "after the game ended");
+}
+
+namespace {
+
+// Every entry under `directory` with its type, mode, size, time, link
+// target and bytes, so a comparison shows any change at all.
+QStringList snapshotOf(const QString &directory)
+{
+    QStringList lines;
+    QDirIterator it(directory, QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System, QDirIterator::Subdirectories);
+    while (it.hasNext()) {
+        it.next();
+        const QFileInfo info = it.fileInfo();
+        struct stat status{};
+        ::lstat(QFile::encodeName(info.filePath()).constData(), &status);
+        QString line = QStringLiteral("%1 %2 %3 %4.%5").arg(info.filePath()).arg(status.st_mode, 0, 8).arg(status.st_size)
+                           .arg(status.st_mtim.tv_sec).arg(status.st_mtim.tv_nsec);
+        if (S_ISREG(status.st_mode))
+            line += u' ' + md5Hex(readFile(info.filePath()));
+        if (S_ISLNK(status.st_mode))
+            line += QStringLiteral(" -> ") + info.symLinkTarget();
+        lines.append(line);
+    }
+    lines.sort();
+    return lines;
+}
+
+} // namespace
+
+void TestInstall::aDryRunWritesNothing()
+{
+    // Draft 45: nothing at all, also in the store, on a first run and with
+    // an existing store and install.
+    World world;
+    InstallSettings settings = world.settings();
+    settings.dryRun = true;
+    VERIFY_INSTALLED(installGame(settings));
+    QVERIFY2(!QFileInfo::exists(world.store()), "a dry run created the store");
+    QVERIFY(!QFileInfo::exists(world.game()));
+    QVERIFY(!QFileInfo::exists(world.side()));
+    const CommandRun dry = runTavern(cliArguments(world) << QStringLiteral("--dry-run"));
+    QCOMPARE(dry.exitCode, 0);
+    QVERIFY2(!QFileInfo::exists(world.store()), "tavern install --dry-run created the store");
+
+    VERIFY_INSTALLED(installGame(world.settings()));
+    serveBuild(world.server, world.second);
+    const QStringList before = snapshotOf(world.root.path());
+    const InstallOutcome planned = installGame(settings);
+    VERIFY_INSTALLED(planned);
+    QCOMPARE(planned.report->version, world.second.versionsName);
+    QCOMPARE(snapshotOf(world.root.path()), before);
+    QCOMPARE(runTavern(cliArguments(world) << QStringLiteral("--dry-run")).exitCode, 0);
+    QCOMPARE(snapshotOf(world.root.path()), before);
+    // verify --no-repair of a directory without a state plans the current
+    // build; that too only reads.
+    QVERIFY(QFile::remove(world.game() + QStringLiteral("/.tavern/install.json")));
+    const QStringList unstated = snapshotOf(world.root.path());
+    VerifySettings check;
+    check.install = world.settings();
+    check.repair = false;
+    QVERIFY(verifyGame(check).ok());
+    QCOMPARE(snapshotOf(world.root.path()), unstated);
+}
+
+void TestInstall::recoveryLeavesForeignTreesAlone()
+{
+    // Draft 35: directories that only carry the names of Tavern's work, made
+    // by someone else, are neither deleted nor moved into place.
+    World world;
+    VERIFY_INSTALLED(installGame(world.settings()));
+    QVERIFY(writeFile(world.side() + QStringLiteral("/next/my-notes.txt"), "notes of mine"));
+    QVERIFY(writeFile(world.side() + QStringLiteral("/previous/photo.jpg"), randomBytes(4000, 77)));
+    const QStringList side = snapshotOf(world.side());
+    const QStringList game = snapshotOf(world.game());
+    const InstallOutcome refused = installGame(world.settings());
+    QVERIFY2(!refused.ok(), "the install went ahead over trees it did not make");
+    QVERIFY2(refused.error.message.contains(QLatin1String("next")), qPrintable(refused.error.message));
+    QCOMPARE(snapshotOf(world.side()), side);
+    QCOMPARE(snapshotOf(world.game()), game);
+    // verify finds the install sound and so has no reason to touch them.
+    VerifySettings verify;
+    verify.install = world.settings();
+    QVERIFY(verifyGame(verify).ok());
+    QCOMPARE(snapshotOf(world.side()), side);
+
+    // No game directory and a "previous" tree: it is not moved into place.
+    const QString away = world.root.filePath(QStringLiteral("away"));
+    QVERIFY(QDir().rename(world.game(), away));
+    QVERIFY(QDir(world.side() + QStringLiteral("/next")).removeRecursively());
+    const QStringList onlyPrevious = snapshotOf(world.side());
+    QVERIFY(!installGame(world.settings()).ok());
+    QVERIFY2(!QFileInfo::exists(world.game()), "a tree Tavern did not make became the game directory");
+    QCOMPARE(snapshotOf(world.side()), onlyPrevious);
+}
+
+void TestInstall::linksInTheGameTreeAreNotFollowed()
+{
+    // Draft 36: a symbolic link in the live tree where Tavern writes its
+    // own files. The stand-ins' directory points elsewhere; an update must
+    // not write through it.
+    World world;
+    VERIFY_INSTALLED(installGame(world.settings()));
+    const QString plugins = world.game() + QStringLiteral("/Bin/Hearthstone_Data/Plugins");
+    const QString elsewhere = world.root.filePath(QStringLiteral("elsewhere/plugins"));
+    QVERIFY(QDir().mkpath(elsewhere));
+    for (const QString &name : QDir(plugins).entryList(QDir::Files))
+        QVERIFY(QFile::copy(plugins + u'/' + name, elsewhere + u'/' + name));
+    // One library out of date there, so the stand-in installer would write.
+    QVERIFY(writeFile(elsewhere + QStringLiteral("/libSecurity.so"), "an old build of the library"));
+    QVERIFY(QDir(plugins).removeRecursively());
+    QVERIFY(QFile::link(elsewhere, plugins));
+    const QStringList outside = snapshotOf(elsewhere);
+    serveBuild(world.server, world.second);
+    const InstallOutcome outcome = installGame(world.settings());
+    QCOMPARE(snapshotOf(elsewhere), outside);
+    QVERIFY2(!outcome.ok(), "the update went ahead through a link where Tavern writes");
+    QVERIFY2(outcome.error.message.contains(QLatin1String("symbolic link")), qPrintable(outcome.error.message));
+    checkBlizzardFiles(world.game(), world.first);
+}
+
+void TestInstall::aLinkInPlaceOfTheCacheIsNotFollowed()
+{
+    // Draft 36: the Unity player's cache beside the game is a link to a real
+    // directory; the player's clean-up must not empty it.
+    World world;
+    VERIFY_INSTALLED(installGame(world.settings()));
+    const QString elsewhere = world.root.filePath(QStringLiteral("elsewhere"));
+    QVERIFY(writeFile(elsewhere + QStringLiteral("/unity-player/keep.txt"), "keep me"));
+    QVERIFY(QDir().mkpath(world.side()));
+    QVERIFY(QFile::link(elsewhere, world.side() + QStringLiteral("/cache")));
+    const QStringList outside = snapshotOf(elsewhere);
+    serveBuild(world.server, world.second);
+    const InstallOutcome outcome = installGame(world.settings());
+    QCOMPARE(snapshotOf(elsewhere), outside);
+    QVERIFY(QFileInfo::exists(elsewhere + QStringLiteral("/unity-player/keep.txt")));
+    QVERIFY2(!outcome.ok(), "the update went ahead with a link in the side directory");
+}
+
+void TestInstall::verifyFindsWhatTheLaunchCheckFinds()
+{
+    // Drafts 39 and 46: each damage below stops the game from starting; the
+    // launch check sees it, so verify must see it, repair it, and the
+    // installer must not call the directory up to date while it is there.
+    const QStringList damages{QStringLiteral("player-mode"), QStringLiteral("client-config"), QStringLiteral("player-marker"),
+                              QStringLiteral("stand-in-record")};
+    for (const QString &damage : damages) {
+        World world;
+        VERIFY_INSTALLED(installGame(world.settings()));
+        const QString game = world.game();
+        if (damage == QLatin1String("player-mode"))
+            QVERIFY(::chmod(QFile::encodeName(game + QStringLiteral("/Bin/Hearthstone.x86_64")).constData(), 0644) == 0);
+        else if (damage == QLatin1String("client-config"))
+            QVERIFY(QFile::remove(game + QStringLiteral("/client.config")));
+        else if (damage == QLatin1String("player-marker"))
+            QVERIFY(QFile::remove(game + u'/' + QLatin1String(unity::playerMarkerName)));
+        else
+            QVERIFY(QFile::remove(game + u'/' + QLatin1String(launch::standInMarkerName)));
+        QVERIFY2(!launch::checkLaunchable(game, launch::LaunchPurpose::SelfTest).launchable(), qPrintable(damage));
+
+        VerifySettings check;
+        check.install = world.settings();
+        check.deep = true;
+        check.repair = false;
+        const VerifyOutcome checked = verifyGame(check);
+        QVERIFY2(checked.ok(), qPrintable(checked.error.message));
+        QVERIFY2(!checked.report->problems.isEmpty() || !checked.report->installProblems.isEmpty(),
+                 qPrintable(damage + QStringLiteral(": verify found nothing")));
+        const CommandRun cli = runTavern(cliArguments(world, QStringLiteral("verify")) << QStringLiteral("--no-repair") << QStringLiteral("--json"));
+        QVERIFY2(cli.exitCode == 1, qPrintable(damage + QStringLiteral(": tavern verify --no-repair exited ") + QString::number(cli.exitCode)));
+
+        // An install of the same build is no "already up to date" now.
+        const InstallOutcome again = installGame(world.settings());
+        VERIFY_INSTALLED(again);
+        QVERIFY2(!again.report->upToDate, qPrintable(damage + QStringLiteral(": called up to date")));
+        QVERIFY2(launch::checkLaunchable(game, launch::LaunchPurpose::SelfTest).launchable(), qPrintable(damage));
+
+        // And verify's own repair does it too.
+        if (damage == QLatin1String("player-mode"))
+            QVERIFY(::chmod(QFile::encodeName(game + QStringLiteral("/Bin/Hearthstone.x86_64")).constData(), 0600) == 0);
+        else if (damage == QLatin1String("client-config"))
+            QVERIFY(QFile::remove(game + QStringLiteral("/client.config")));
+        else if (damage == QLatin1String("player-marker"))
+            QVERIFY(QFile::remove(game + u'/' + QLatin1String(unity::playerMarkerName)));
+        else
+            QVERIFY(QFile::remove(game + u'/' + QLatin1String(launch::standInMarkerName)));
+        check.repair = true;
+        const VerifyOutcome repaired = verifyGame(check);
+        QVERIFY2(repaired.ok(), qPrintable(repaired.error.message));
+        QVERIFY2(repaired.report->repair.has_value(), qPrintable(damage + QStringLiteral(": no repair")));
+        QVERIFY2(launch::checkLaunchable(game, launch::LaunchPurpose::SelfTest).launchable(), qPrintable(damage + QStringLiteral(" after verify")));
+    }
+}
+
+void TestInstall::aStateWithoutItsFileListIsDamage()
+{
+    World world;
+    VERIFY_INSTALLED(installGame(world.settings()));
+    const QString path = world.game() + QStringLiteral("/.tavern/install.json");
+    QJsonObject state = QJsonDocument::fromJson(readFile(path)).object();
+    state.remove(QStringLiteral("files"));
+    QVERIFY(writeFile(path, QJsonDocument(state).toJson(QJsonDocument::Compact)));
+    QVERIFY(!parseState(readFile(path)).ok());
+    VerifySettings check;
+    check.install = world.settings();
+    check.repair = false;
+    const VerifyOutcome checked = verifyGame(check);
+    QVERIFY(checked.ok());
+    QVERIFY2(!checked.report->problems.isEmpty() || !checked.report->installProblems.isEmpty(),
+             "a state without its files was reported as a sound install");
+    const CommandRun cli = runTavern(cliArguments(world, QStringLiteral("verify")) << QStringLiteral("--no-repair") << QStringLiteral("--json"));
+    QCOMPARE(cli.exitCode, 1);
+    // A repair writes a whole state again.
+    check.repair = true;
+    QVERIFY(verifyGame(check).ok());
+    const auto repaired = readInstallState(world.game());
+    QVERIFY(repaired && repaired->has_value());
+    QVERIFY((*repaired)->files.size() > 10);
+    checkInstalledBuild(world, world.first);
+}
+
+void TestInstall::adoptionKeepsModesAndRefusesOddEntries()
+{
+    // Draft 42: installing into a directory that already holds files of
+    // the user keeps their modes, and an entry the installer cannot carry
+    // (a FIFO) is refused before anything changes.
+    World world;
+    QVERIFY(writeFile(world.game() + QStringLiteral("/private/secret.txt"), "mine"));
+    QVERIFY(::chmod(QFile::encodeName(world.game() + QStringLiteral("/private")).constData(), 0700) == 0);
+    QVERIFY(::chmod(QFile::encodeName(world.game() + QStringLiteral("/private/secret.txt")).constData(), 0600) == 0);
+    QVERIFY(QDir().mkpath(world.game() + QStringLiteral("/Data")));
+    QVERIFY(::chmod(QFile::encodeName(world.game() + QStringLiteral("/Data")).constData(), 0750) == 0);
+    QVERIFY(::mkfifo(QFile::encodeName(world.game() + QStringLiteral("/private/pipe")).constData(), 0600) == 0);
+    const QStringList before = snapshotOf(world.game());
+    const InstallOutcome refused = installGame(world.settings());
+    QVERIFY2(!refused.ok(), "a FIFO in the tree was skipped silently");
+    QVERIFY2(refused.error.message.contains(QLatin1String("private/pipe")), qPrintable(refused.error.message));
+    QCOMPARE(snapshotOf(world.game()), before);
+    QVERIFY(!QFileInfo::exists(world.store() + QStringLiteral("/content")) || treeOf(world.store() + QStringLiteral("/content")).isEmpty());
+
+    QVERIFY(QFile::remove(world.game() + QStringLiteral("/private/pipe")));
+    VERIFY_INSTALLED(installGame(world.settings()));
+    QCOMPARE(modeOf(world.game() + QStringLiteral("/private")), 0700u);
+    QCOMPARE(modeOf(world.game() + QStringLiteral("/private/secret.txt")), 0600u);
+    QCOMPARE(modeOf(world.game() + QStringLiteral("/Data")), 0750u);
+    QCOMPARE(readFile(world.game() + QStringLiteral("/private/secret.txt")), QByteArray("mine"));
+}
+
+void TestInstall::resumeProvesWhatItReuses()
+{
+    // Draft 44: what an interrupted run left (a staged file, an object in
+    // the store) is used again only once its bytes are proven.
+    {
+        World world;
+        VERIFY_INSTALLED(installGame(world.settings()));
+        serveBuild(world.server, world.second);
+        InstallSettings settings = world.settings();
+        settings.checkpoint = [](QStringView name) -> Status {
+            return name == u"fetched" ? Status(makeError(ErrorKind::Io, QStringLiteral("stop after the download"))) : Status{};
+        };
+        QVERIFY(!installGame(settings).ok());
+        const QString staged = world.side() + QStringLiteral("/next/Data/OSX/new.unity3d");
+        QByteArray bytes = readFile(staged);
+        QVERIFY(!bytes.isEmpty());
+        bytes[100] = char(bytes.at(100) ^ 0x55);
+        QFile file(staged);
+        QVERIFY(file.open(QIODevice::ReadWrite));
+        QVERIFY(file.seek(100));
+        QCOMPARE(file.write(bytes.mid(100, 1)), qint64(1));
+        file.close();
+        VERIFY_INSTALLED(installGame(world.settings()));
+        checkBlizzardFiles(world.game(), world.second);
+    }
+    {
+        World world;
+        VERIFY_INSTALLED(installGame(world.settings()));
+        serveBuild(world.server, world.second);
+        InstallSettings settings = world.settings();
+        settings.checkpoint = [](QStringView name) -> Status {
+            return name == u"staged" ? Status(makeError(ErrorKind::Io, QStringLiteral("stop before the download"))) : Status{};
+        };
+        QVERIFY(!installGame(settings).ok());
+        // An object an earlier run stored, changed on disk since (same name,
+        // same size).
+        const QList<SyntheticObject> needed = neededNewObjects(world.second, world.first);
+        QVERIFY(!needed.isEmpty());
+        const SyntheticObject &object = needed.front();
+        const QString hex = toHex(object.contentKey);
+        const QString inStore = world.store() + QStringLiteral("/content/") + hex.left(2) + u'/' + hex;
+        QVERIFY(writeFile(inStore, QByteArray(qsizetype(object.contentSize), 'x')));
+        VERIFY_INSTALLED(installGame(world.settings()));
+        checkBlizzardFiles(world.game(), world.second);
+    }
+}
+
+void TestInstall::storeAndGameMustBeApart()
+{
+    // Draft 34: the store may not be the game directory, its parent or a
+    // directory holding them, nor lie inside the game directory; the game
+    // directory may not be the home directory or one above it.
+    World world;
+    const QByteArray savedHome = qgetenv("HOME");
+    const QString home = world.root.filePath(QStringLiteral("home"));
+    QVERIFY(QDir().mkpath(home));
+    qputenv("HOME", QFile::encodeName(home));
+    const auto restore = qScopeGuard([&savedHome] { qputenv("HOME", savedHome); });
+    QVERIFY(writeFile(home + QStringLiteral("/Documents/letter.txt"), "dear"));
+    const QStringList homeBefore = snapshotOf(home);
+    for (const QString &store : {world.game(), QFileInfo(world.game()).absolutePath(), world.root.path(),
+                                 world.game() + QStringLiteral("/store")}) {
+        InstallSettings settings = world.settings();
+        settings.storeRoot = store;
+        const InstallOutcome outcome = installGame(settings);
+        QVERIFY2(!outcome.ok(), qPrintable(QStringLiteral("store ") + store + QStringLiteral(" was accepted")));
+    }
+    for (const QString &game : {home, home + QStringLiteral("/.")}) {
+        InstallSettings settings = world.settings();
+        settings.gameDir = game;
+        const InstallOutcome outcome = installGame(settings);
+        QVERIFY2(!outcome.ok(), qPrintable(QStringLiteral("game directory ") + game + QStringLiteral(" was accepted")));
+    }
+    QCOMPARE(snapshotOf(home), homeBefore);
+}
+
+namespace {
+
+std::span<const unsigned char> bytesOf(const QByteArray &bytes)
+{
+    return {reinterpret_cast<const unsigned char *>(bytes.constData()), std::size_t(bytes.size())};
+}
+
+} // namespace
+
+void TestInstall::tokenChangesDuringAnUpdateAreKept()
+{
+    // Drafts 37 and 43: the user logs out, or logs in again, while an update
+    // is half done (stopped after the user's files were carried, or after
+    // the switch before its clean-up); the finished update keeps exactly
+    // the last decision. Login and logout go through the token's place
+    // (src/game/tokenplace.h), as the login code does.
+    const QByteArray first(48, 'A');
+    const QByteArray second(48, 'B');
+    for (const QString &stopAt : {QStringLiteral("carried"), QStringLiteral("exchanged")}) {
+        for (const QString &change : {QStringLiteral("logout"), QStringLiteral("login")}) {
+            const QString label = change + QStringLiteral(" at ") + stopAt;
+            World world;
+            VERIFY_INSTALLED(installGame(world.settings()));
+            const QString game = world.game();
+            QVERIFY(game::storeToken(game, bytesOf(first)).ok());
+            QCOMPARE(readFile(game + QStringLiteral("/token")), first);
+            serveBuild(world.server, world.second);
+            InstallSettings settings = world.settings();
+            settings.checkpoint = [stopAt](QStringView name) -> Status {
+                return name == stopAt ? Status(makeError(ErrorKind::Io, QStringLiteral("stop at ") + stopAt)) : Status{};
+            };
+            QVERIFY2(!installGame(settings).ok(), qPrintable(label));
+            if (change == QLatin1String("logout"))
+                QVERIFY(game::forgetToken(game).ok());
+            else
+                QVERIFY(game::storeToken(game, bytesOf(second)).ok());
+            const InstallOutcome finished = installGame(world.settings());
+            QVERIFY2(finished.ok(), qPrintable(label + QStringLiteral(": ") + finished.error.message));
+            checkInstalledBuild(world, world.second);
+            if (change == QLatin1String("logout")) {
+                QVERIFY2(!game::tokenStored(game), qPrintable(label + QStringLiteral(": the token came back")));
+                QVERIFY2(readFile(game + QStringLiteral("/token")).isEmpty(), qPrintable(label + QStringLiteral(": the game would read a token")));
+            } else {
+                QVERIFY2(readFile(game + QStringLiteral("/token")) == second, qPrintable(label + QStringLiteral(": the new login was lost")));
+            }
+            // Nothing but the token's own file is left beside the game.
+            QStringList beside = besideTheGame(world);
+            beside.removeAll(QStringLiteral(".hs.tavern-token (48 bytes)"));
+            beside.removeAll(QStringLiteral(".hs.tavern-token"));
+            QVERIFY2(beside.isEmpty(), qPrintable(label + QStringLiteral(": left beside the game directory: ") + beside.join(u',')));
+        }
+    }
+}
+
+void TestInstall::aLoginDuringTheFirstInstallIsKept()
+{
+    const QByteArray token(48, 'C');
+    {
+        // Through the token's place: the game directory is not made.
+        World world;
+        InstallSettings settings = world.settings();
+        settings.checkpoint = [&world, &token](QStringView name) -> Status {
+            if (name == u"staged") {
+                if (!game::storeToken(world.game(), bytesOf(token)).ok() || QFileInfo::exists(world.game()))
+                    return makeError(ErrorKind::Io, QStringLiteral("the login made the game directory"));
+            }
+            return {};
+        };
+        VERIFY_INSTALLED(installGame(settings));
+        QCOMPARE(readFile(world.game() + QStringLiteral("/token")), token);
+    }
+    {
+        // A login of the earlier rule makes the directory and a token file
+        // in it while the first install runs: the install takes it over.
+        World world;
+        InstallSettings settings = world.settings();
+        settings.checkpoint = [&world, &token](QStringView name) -> Status {
+            if (name == u"staged" && !writeFile(world.game() + QStringLiteral("/token"), token))
+                return makeError(ErrorKind::Io, QStringLiteral("cannot write the token"));
+            return {};
+        };
+        const InstallOutcome outcome = installGame(settings);
+        QVERIFY2(outcome.ok(), qPrintable(outcome.error.message));
+        QCOMPARE(readFile(world.game() + QStringLiteral("/token")), token);
+        checkInstalledBuild(world, world.first);
+    }
+    {
+        // Something else appeared there: the switch stops, nothing of it is
+        // touched, and once it is gone the next run finishes.
+        World world;
+        InstallSettings settings = world.settings();
+        settings.checkpoint = [&world](QStringView name) -> Status {
+            if (name == u"staged" && !writeFile(world.game() + QStringLiteral("/mine.txt"), "mine"))
+                return makeError(ErrorKind::Io, QStringLiteral("cannot write"));
+            return {};
+        };
+        const InstallOutcome outcome = installGame(settings);
+        QVERIFY(!outcome.ok());
+        QVERIFY2(outcome.error.message.contains(QLatin1String("mine.txt")), qPrintable(outcome.error.message));
+        QCOMPARE(readFile(world.game() + QStringLiteral("/mine.txt")), QByteArray("mine"));
+        QVERIFY(QFile::rename(world.game() + QStringLiteral("/mine.txt"), world.root.filePath(QStringLiteral("mine.txt"))));
+        QVERIFY(QDir().rmdir(world.game()));
+        VERIFY_INSTALLED(installGame(world.settings()));
+        checkInstalledBuild(world, world.first);
+    }
 }
 
 QTEST_GUILESS_MAIN(TestInstall)

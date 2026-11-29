@@ -22,6 +22,8 @@
 // Format (compact JSON, about 140 bytes per file, 0.8 MB for the game):
 //
 //   {"format": 1, "generation": 3, "transaction": "<hex>",
+//    "installId": "<hex>",             // the same for every transaction of
+//                                      // one game directory (task 67)
 //    "product": "hsb", "region": "eu", "locale": "enUS",
 //    "version": "37.0.2.256589.255790", "buildId": 256589,
 //    "buildConfig": "<hex>", "cdnConfig": "<hex>",
@@ -31,6 +33,12 @@
 //
 // The modification time is text because nanoseconds since 1970 do not fit
 // a JSON number's 53 bits.
+//
+// Parsing is strict (task 67, review draft 46): every field must be there
+// with its type, "files" too, no path may appear twice, and a state that
+// names a Unity version must list the player's six files and the stand-in
+// record. A state that breaks a rule is damage the caller reports, never an
+// install with nothing to check.
 
 #include <QList>
 #include <QString>
@@ -81,6 +89,8 @@ struct StateFile {
 struct InstallState {
     int generation = 0;
     QString transaction;
+    // Empty in states written before task 67.
+    QString installId;
     QString product;
     QString region;
     QString locale;

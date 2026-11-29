@@ -1,5 +1,7 @@
 #include "tactconfig.h"
 
+#include <QSet>
+
 #include "textfields.h"
 
 namespace tavern {
@@ -247,6 +249,15 @@ Result<CdnConfig> readCdnFields(const Fields &fields)
     TAVERN_TRY_ASSIGN(cdn.patchArchiveGroup, fields.optionalKey(QLatin1StringView("patch-archive-group")));
     TAVERN_TRY_ASSIGN(cdn.patchFileIndex, fields.optionalKey(QLatin1StringView("patch-file-index")));
     TAVERN_TRY_ASSIGN(cdn.patchFileIndexSize, fields.optionalSize(QLatin1StringView("patch-file-index-size")));
+    // An archive listed twice would be fetched and held twice (task 67,
+    // review draft 50); Blizzard's configs list each once.
+    QSet<QString> seen;
+    for (const Md5 &archive : std::as_const(cdn.archives)) {
+        const QString hex = toHex(archive);
+        if (seen.contains(hex))
+            return makeError(ErrorKind::Ambiguous, QStringLiteral("the field 'archives' lists %1 twice").arg(hex));
+        seen.insert(hex);
+    }
     return cdn;
 }
 

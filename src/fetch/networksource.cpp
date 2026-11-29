@@ -1,5 +1,9 @@
 #include "networksource.h"
 
+#include <QSet>
+
+#include <algorithm>
+
 #include "bpsv.h"
 #include "cdnurl.h"
 #include "fetch.h"
@@ -49,8 +53,28 @@ Kind kindOf(TactObject object)
 
 } // namespace
 
+QList<QUrl> defaultPatchService()
+{
+    QList<QUrl> urls;
+    for (const char *host : {"us", "eu", "kr"})
+        urls.append(QUrl(QStringLiteral("https://%1.version.battle.net/v2/products").arg(QLatin1String(host))));
+    return urls;
+}
+
+bool patchServiceAuthenticated(const QList<QUrl> &patchService)
+{
+    if (patchService.isEmpty())
+        return false;
+    for (const QUrl &url : patchService)
+        if (url.scheme() != QLatin1String("https"))
+            return false;
+    return true;
+}
+
 NetworkSource::NetworkSource(NetworkSourceOptions options, ObjectStore *store) : m_options(std::move(options)), m_store(store)
 {
+    if (m_options.patchService.isEmpty())
+        m_options.patchService = defaultPatchService();
     m_patch = std::make_unique<net::Downloader>(m_options.patchService, m_options.settings);
 }
 
@@ -154,7 +178,7 @@ Result<QByteArray> NetworkSource::object(TactObject object, const Md5 &key)
         return fromOutcome(outcome, QStringLiteral("%1 %2").arg(kind.name, toHex(key)));
     if (!kind.cached)
         return outcome.body;
-    if (m_store)
+    if (m_store && m_store->writable())
         if (const Status stored = m_store->put(kind.area, key, sink->body()); !stored)
             return stored.error();
     return sink->body();
@@ -186,50 +210,74 @@ Result<ArchiveLocator> NetworkSource::locateArchives(const QList<Md5> &archives)
 {
     if (const Status ready = setUpCdn(); !ready)
         return ready.error();
-    QList<std::optional<QByteArray>> bodies(archives.size());
-    std::vector<net::Request> requests;
-    QList<qsizetype> fetched;
-    for (qsizetype i = 0; i < archives.size(); ++i) {
-        if (m_store && m_store->contains(StoreArea::Index, archives.at(i))) {
-            auto stored = m_store->read(StoreArea::Index, archives.at(i), m_options.maxObjectBytes);
-            if (stored) {
-                ++m_storeHits;
-                bodies[i] = std::move(*stored);
-                continue;
+    QSet<QString> seen;
+    for (const Md5 &archive : archives) {
+        if (seen.contains(toHex(archive)))
+            return makeError(ErrorKind::Ambiguous, QStringLiteral("archive %1 is listed twice").arg(toHex(archive)));
+        seen.insert(toHex(archive));
+    }
+    // In batches (task 67, review draft 50): a batch's bodies are fetched in
+    // parallel (or read from the store), each is parsed and its entries go
+    // into the locator, and the bodies and the parsed index are dropped
+    // before the next batch. The totals of bytes and entries are bounded.
+    ArchiveLocatorBuilder builder(archives);
+    qint64 totalBytes = 0;
+    const qsizetype batch = std::max(1, m_options.indexBatch);
+    for (qsizetype start = 0; start < archives.size(); start += batch) {
+        const qsizetype end = std::min(archives.size(), start + batch);
+        QList<std::optional<QByteArray>> bodies(end - start);
+        std::vector<net::Request> requests;
+        QList<qsizetype> fetched;
+        for (qsizetype i = start; i < end; ++i) {
+            if (m_store && m_store->contains(StoreArea::Index, archives.at(i))) {
+                auto stored = m_store->read(StoreArea::Index, archives.at(i), m_options.maxObjectBytes);
+                if (stored) {
+                    ++m_storeHits;
+                    bodies[i - start] = std::move(*stored);
+                    continue;
+                }
             }
+            const auto path = tavern::cdnPath(m_cdnPath, CdnArea::Data, archives.at(i), u".index");
+            if (!path)
+                return path.error();
+            requests.push_back(provenRequest(*path, StoreArea::Index, archives.at(i)));
+            fetched.append(i);
         }
-        const auto path = tavern::cdnPath(m_cdnPath, CdnArea::Data, archives.at(i), u".index");
-        if (!path)
-            return path.error();
-        requests.push_back(provenRequest(*path, StoreArea::Index, archives.at(i)));
-        fetched.append(i);
+        std::vector<std::shared_ptr<net::BodySink>> sinks;
+        for (const net::Request &request : requests)
+            sinks.push_back(request.sink);
+        const std::vector<net::Outcome> outcomes = net::fetchAll(*m_cdn, std::move(requests));
+        m_networkRequests += qint64(outcomes.size());
+        for (std::size_t n = 0; n < outcomes.size(); ++n) {
+            const qsizetype i = fetched.at(qsizetype(n));
+            if (!outcomes[n].ok())
+                return fromOutcome(outcomes[n], QStringLiteral("archive index %1").arg(toHex(archives.at(i))));
+            const QByteArray body = static_cast<ProvingMemorySink *>(sinks[n].get())->body();
+            if (m_store && m_store->writable())
+                if (const Status stored = m_store->put(StoreArea::Index, archives.at(i), body); !stored)
+                    return stored.error();
+            bodies[i - start] = body;
+        }
+        sinks.clear();
+        for (qsizetype i = start; i < end; ++i) {
+            QByteArray body = std::move(*bodies[i - start]);
+            bodies[i - start].reset();
+            totalBytes += body.size();
+            if (totalBytes > m_options.maxIndexBytesTotal)
+                return makeError(ErrorKind::TooLarge, QStringLiteral("the archive indexes are larger than %1 bytes together")
+                                                          .arg(m_options.maxIndexBytesTotal));
+            // Proven already (by the sink or when it entered the store);
+            // parsed once more here because the parse is the lookup table.
+            auto index = parseArchiveIndex(body, archives.at(i));
+            if (!index)
+                return index.error().within(QStringLiteral("archive index %1").arg(toHex(archives.at(i))));
+            if (builder.entries() + index->entries().size() > m_options.maxIndexEntriesTotal)
+                return makeError(ErrorKind::TooLarge, QStringLiteral("the archive indexes list more than %1 entries together")
+                                                          .arg(m_options.maxIndexEntriesTotal));
+            builder.add(i, *index);
+        }
     }
-    std::vector<std::shared_ptr<net::BodySink>> sinks;
-    for (const net::Request &request : requests)
-        sinks.push_back(request.sink);
-    const std::vector<net::Outcome> outcomes = net::fetchAll(*m_cdn, std::move(requests));
-    m_networkRequests += qint64(outcomes.size());
-    for (std::size_t n = 0; n < outcomes.size(); ++n) {
-        const qsizetype i = fetched.at(qsizetype(n));
-        if (!outcomes[n].ok())
-            return fromOutcome(outcomes[n], QStringLiteral("archive index %1").arg(toHex(archives.at(i))));
-        const QByteArray body = static_cast<ProvingMemorySink *>(sinks[n].get())->body();
-        if (m_store)
-            if (const Status stored = m_store->put(StoreArea::Index, archives.at(i), body); !stored)
-                return stored.error();
-        bodies[i] = body;
-    }
-    QList<ArchiveIndex> indexes;
-    indexes.reserve(archives.size());
-    for (qsizetype i = 0; i < archives.size(); ++i) {
-        // Proven already (by the sink or when it entered the store); parsed
-        // once more here because the parse is the lookup table.
-        auto index = parseArchiveIndex(*bodies.at(i), archives.at(i));
-        if (!index)
-            return index.error().within(QStringLiteral("archive index %1").arg(toHex(archives.at(i))));
-        indexes.append(std::move(*index));
-    }
-    return ArchiveLocator::build(archives, indexes);
+    return builder.finish();
 }
 
 } // namespace tavern

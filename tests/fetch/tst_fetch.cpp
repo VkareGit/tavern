@@ -30,6 +30,7 @@
 #include "fixtures.h"
 #include "installplan.h"
 #include "networksource.h"
+#include "tactconfig.h"
 #include "objectstore.h"
 #include "tactsource.h"
 #include "testserver.h"
@@ -267,6 +268,9 @@ private slots:
     void storedObjectsAreNotFetched();
     void coalescedRanges();
     void sinkAndDestinationAreExclusive();
+    // Task 67 (review drafts 38 and 50).
+    void indexesHaveATotalBudget();
+    void theVersionTablesComeOverHttps();
 
 private:
     std::unique_ptr<QTemporaryDir> m_dir;
@@ -650,6 +654,69 @@ void TestFetch::sinkAndDestinationAreExclusive()
     request.sink = std::make_shared<ProvingMemorySink>(100, [](QByteArrayView) { return Status{}; });
     const net::Outcome outcome = net::fetch(downloader, request);
     QCOMPARE(outcome.error, net::NetError::InvalidRequest);
+}
+
+void TestFetch::indexesHaveATotalBudget()
+{
+    serveRecording(*m_server);
+    const QList<Md5> archives = {*md5FromHex(u"01a1eb34da1545335a6de51713f60a47"), *md5FromHex(u"76ac32f6a96482834d4b2e5e55a117cd"),
+                                 *md5FromHex(u"839fbe893e28e1e82cd1b8f22b45821c")};
+    // Together the three recorded indexes hold more than these budgets.
+    NetworkSourceOptions bytes = optionsFor(*m_server);
+    bytes.maxIndexBytesTotal = 40000;
+    bytes.indexBatch = 1;
+    const auto tooLarge = NetworkSource(bytes).locateArchives(archives);
+    QVERIFY(!tooLarge);
+    QCOMPARE(tooLarge.error().kind, ErrorKind::TooLarge);
+    NetworkSourceOptions entries = optionsFor(*m_server);
+    entries.maxIndexEntriesTotal = 1500;
+    const auto tooMany = NetworkSource(entries).locateArchives(archives);
+    QVERIFY(!tooMany);
+    QCOMPARE(tooMany.error().kind, ErrorKind::TooLarge);
+    // The batches give the same lookup as one pass.
+    NetworkSourceOptions small = optionsFor(*m_server);
+    small.indexBatch = 1;
+    const auto batched = NetworkSource(small).locateArchives(archives);
+    VERIFY_OK(batched);
+    const auto whole = NetworkSource(optionsFor(*m_server)).locateArchives(archives);
+    VERIFY_OK(whole);
+    QCOMPARE(batched->entryCount(), whole->entryCount());
+    QCOMPARE(batched->find(*md5FromHex(u"eed2d3c5f9831e604fa1a8d8b9526bcd"))->offset, quint64(268435388));
+    // An archive listed twice is refused before anything is fetched.
+    const int before = m_server->hitCount(urlPath(QStringLiteral("/tpr/hs/data/01/a1/01a1eb34da1545335a6de51713f60a47.index")));
+    NetworkSource twice(optionsFor(*m_server));
+    const auto doubled = twice.locateArchives({archives.at(0), archives.at(1), archives.at(0)});
+    QVERIFY(!doubled);
+    QCOMPARE(doubled.error().kind, ErrorKind::Ambiguous);
+    QCOMPARE(m_server->hitCount(urlPath(QStringLiteral("/tpr/hs/data/01/a1/01a1eb34da1545335a6de51713f60a47.index"))), before);
+    // And a CDN config that lists one twice does not parse.
+    const QByteArray config = "# CDN Configuration\n\narchives = 01a1eb34da1545335a6de51713f60a47 76ac32f6a96482834d4b2e5e55a117cd "
+                              "01a1eb34da1545335a6de51713f60a47\n";
+    const auto parsed = parseCdnConfig(config);
+    QVERIFY(!parsed);
+    QCOMPARE(parsed.error().kind, ErrorKind::Ambiguous);
+}
+
+void TestFetch::theVersionTablesComeOverHttps()
+{
+    // Draft 38: by default the two tables that name the build come from
+    // Blizzard's version service over https, and no http host is in the
+    // list to fall back to; a plain-http service is only ever one a caller
+    // names, and it is reported as not authenticated.
+    const NetworkSourceOptions defaults;
+    QVERIFY(!defaults.patchService.isEmpty());
+    for (const QUrl &url : defaults.patchService) {
+        QCOMPARE(url.scheme(), QStringLiteral("https"));
+        QVERIFY2(url.host().endsWith(QLatin1String(".version.battle.net")), qPrintable(url.toString()));
+    }
+    QVERIFY(patchServiceAuthenticated(defaults.patchService));
+    QVERIFY(NetworkSource(defaults).patchAuthenticated());
+    QVERIFY(!patchServiceAuthenticated({QUrl(QStringLiteral("http://us.patch.battle.net:1119"))}));
+    QVERIFY(!patchServiceAuthenticated(defaults.patchService + QList<QUrl>{QUrl(QStringLiteral("http://us.patch.battle.net:1119"))}));
+    QVERIFY(!NetworkSource(optionsFor(*m_server)).patchAuthenticated());
+    // The tables' paths on that service are the ones the recording has:
+    // {base}/{product}/{versions,cdns}, base .../v2/products.
+    QCOMPARE(defaults.patchService.front().path(), QStringLiteral("/v2/products"));
 }
 
 QTEST_GUILESS_MAIN(TestFetch)

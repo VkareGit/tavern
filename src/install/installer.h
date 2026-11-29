@@ -13,53 +13,85 @@
 //   S/lock        the game directory's lock (src/launch/installlock.h),
 //                 shared with tavern launch and tavern selftest: one of
 //                 them at a time per game directory
+//   S/transaction.json  the record of the one transaction that has work
+//                 in S: the game's name, its install id, the transaction id
+//                 and the identity (device, inode) of the tree it replaces;
+//                 written before anything else of the transaction, removed
+//                 after its clean-up (task 67, review draft 35)
 //   S/next/       the staged tree of the version being assembled; its
-//                 .tavern/staging.json names the build, so an interrupted run
-//                 of the same build resumes where it stopped
+//                 .tavern/staging.json names the build and the transaction,
+//                 so an interrupted run of the same build resumes where it
+//                 stopped; it is made as S/incoming-<transaction> and renamed,
+//                 so it never exists without its marker
 //   S/previous/   only between the two renames of the fallback below
+//   S/discard-<transaction>/  a tree being deleted (set aside first, so a
+//                 deletion killed half way leaves a name bound to its
+//                 transaction)
 //   S/cache/      the Unity package while it downloads (ensurePlayer)
 //
+// Everything in S and the switch itself go through handles on the parent
+// and on S (src/engine/dirhandle.h): no step follows a symbolic link or
+// crosses a mount point. Beside S, and outside every tree that is swapped,
+// lives the login token, <parent>/.<name>.tavern-token, with <G>/token a
+// link to it in every launchable tree (src/game/tokenplace.h): a login or a
+// logout during an install acts on that one file and the swap cannot undo
+// it (drafts 37, 43).
+//
+// 0. Before anything is staged, the live tree is checked (drafts 36, 42):
+//    every entry must be a directory, a regular file or a link on G's own
+//    file system, and no link may stand where Tavern writes (a planned
+//    file's directory, one of its parts); otherwise the run stops having
+//    changed nothing. A legacy token file in G is moved beside it.
 // 1. The plan (installplan.h) gives every file of the build. For each one,
 //    in this order, the first that applies:
-//      - S/next already holds it (resume);
+//      - S/next already holds it (resume) and the staged tree's journal
+//        (.tavern/placed.log: device, inode, size, time and MD5 of every
+//        file placed with proven bytes) still describes it, or its bytes
+//        hash to its content key (draft 44);
 //      - G holds it at the same path, proven by the state's size and time
 //        (installstate.h) or by hashing it: hard-linked into S/next;
 //      - another path of S/next or G holds the same content: copied (a
 //        reflink where the file system can);
-//      - the store (objectstore.h) holds the proven object: moved;
+//      - the store (objectstore.h) holds the object and its bytes hash to
+//        its key (an object left by an earlier run is hashed again; one
+//        that fails goes): moved;
 //      - otherwise it is fetched (contentfetcher.h), and moved into S/next
 //        as soon as it is stored, so the store never holds more than the
 //        objects in flight.
-// 2. Everything else in G is carried over as it is (hard links): the login
-//    token, client.config, the player's marker, what the game wrote. Not
-//    carried: the files of the old state that are not in the new plan (they
-//    left the manifest), and Tavern's own files that fail their check.
-// 3. Tavern's own parts are made in S/next: the Unity player (ensurePlayer,
-//    a no-op when the carried player matches; its files are always carried,
-//    since ensurePlayer checks them against its own marker and Mono's config
-//    without the dllmap block, so a lost block never costs a download), the
-//    stand-ins, their record and the dllmap block (src/launch/standins.h,
-//    which refuses a stand-in set that does not cover the game's imports),
-//    UnityPlayer.png (playericon.h), client.config (src/game). Skipped when
-//    --only leaves out the game's data, so the result could not start
-//    anyway.
-// 4. Every planned file is checked to be in S/next with its size; the new
-//    state, with the size and time of every file as it is now, is written
-//    into S/next/.tavern/install.json; every directory of S/next is flushed.
+// 2. Everything else in G is carried over as it is (hard links, links as
+//    links, directories with their own modes and access lists): client.config,
+//    the player's marker, what the game wrote. Not carried: the files of
+//    the old state that are not in the new plan (they left the manifest),
+//    Tavern's own files that fail their check, and the token's link (made
+//    new).
+// 3. Tavern's own parts are made in S/next: the token's link, the Unity
+//    player (ensurePlayer, a no-op when the carried player matches; its
+//    files are always carried, since ensurePlayer checks them against its
+//    own marker and Mono's config without the dllmap block, so a lost block
+//    never costs a download), the stand-ins, their record and the dllmap
+//    block (src/launch/standins.h, which refuses a stand-in set that does
+//    not cover the game's imports), UnityPlayer.png (playericon.h),
+//    client.config (src/game). Skipped when --only leaves out the game's
+//    data, so the result could not start anyway.
+// 4. Every planned file is checked to be in S/next with its size and its
+//    journal line; the new state, with the size and time of every file as
+//    it is now, is written into S/next/.tavern/install.json; every
+//    directory of S/next is flushed.
 // 5. The switch: renameat2(G, S/next, RENAME_EXCHANGE), one atomic step; S/next
 //    then holds the old tree and is deleted, which frees the inodes only it
 //    still used (changed and removed files). A first install renames S/next
-//    to G. A file system without RENAME_EXCHANGE gets two renames (G to
-//    S/previous, S/next to G); an interruption between them is rolled back
-//    on the next run.
+//    to G (taking over a G that appeared meanwhile only if it holds nothing
+//    but a login's token). A file system without RENAME_EXCHANGE gets two
+//    renames (G to S/previous, S/next to G); an interruption between them
+//    is rolled back on the next run.
 // 6. The store is pruned to the new build's metadata: no game content stays.
 // 7. Still under the lock, whatever is left in S goes (S/next of an earlier
 //    transaction when the run found the directory up to date, S/previous,
-//    S/cache), then the lock is released, which removes S. Every run that
-//    ends with success leaves nothing beside G; a run that fails or is
-//    killed leaves only what the next one resumes from (S/next, the
-//    package in S/cache), and a killed one its lock file too, which the next
-//    run takes over.
+//    S/cache, the record), then the lock is released, which removes S.
+//    Every run that ends with success leaves nothing beside G but the
+//    token's file; a run that fails or is killed leaves only what the next
+//    one resumes from (the record, S/next, the package in S/cache), and a
+//    killed one its lock file too, which the next run takes over.
 //
 // So at every moment G is either the old tree (with its state) or the new
 // tree (with its state), and on a first install G does not exist until the
@@ -68,11 +100,27 @@
 // update: the changed bytes once on disk (in S/next until the switch) plus a
 // hard link per unchanged file; nothing unchanged is read, copied or written.
 //
-// Recovery at the start of every run, with the lock held: G/.tavern/staging.json
-// means the switch happened and the cleanup did not (delete the file and
-// S/next, which is the old tree); G missing with S/previous present means
-// the fallback stopped between its renames (rename S/previous back); S/next
-// without staging.json is a leftover old tree (delete it).
+// Recovery at the start of every run, with the lock held, acts only on what
+// the record proves is its transaction's and otherwise stops with an error
+// naming what it found (draft 35): G missing and S/previous the replaced
+// tree means the fallback stopped between its renames (rename it back);
+// G/.tavern/staging.json of the recorded transaction means the switch
+// happened and the cleanup did not (delete the marker and S/next, the
+// replaced tree); S/next being the replaced tree is a leftover (delete it);
+// S/next with the recorded transaction's marker is kept for the resume;
+// discard-/incoming- trees of the recorded transaction are deleted. Anything
+// in S without a record, of another game or another transaction, or a name
+// Tavern does not use, is left as it is.
+//
+// The store and the game must stay apart (draft 34): the store may not be
+// the game directory, its parent or a directory holding them, nor lie inside
+// G or S; neither may be "/" or the home directory or one above it.
+//
+// "Already up to date" (no transaction) needs the state's build, every file
+// with its recorded size, time and mode, and the launch check
+// (src/launch/preflight.h) finding the directory launchable: the same
+// definition of a sound install that tavern verify reports and repairs
+// (drafts 39, 46).
 //
 // Everything blocks, spinning local event loops for the network (fetch.h),
 // so it needs a QCoreApplication and runs in the thread that owns it.
@@ -145,7 +193,8 @@ struct InstallSettings {
     // Install this build rather than the one the patch service names (a
     // repair by tavern verify keeps the installed build).
     std::optional<VersionRecord> pinned;
-    // Resolve and plan, then report; nothing is written.
+    // Resolve and plan, then report; nothing is written, the store included
+    // (it is opened read-only, objectstore.h).
     bool dryRun = false;
     // Testing aid: switch with the two-rename fallback even where the file
     // system can exchange, so the tests reach that path on any disk.
@@ -179,6 +228,8 @@ struct InstallReport {
     // passed its check; no transaction was made.
     bool upToDate = false;
     bool firstInstall = false;
+    // The versions and cdns tables came over https only (networksource.h).
+    bool patchServiceAuthenticated = false;
     bool dryRun = false;
     // Blizzard files of the target and their bytes.
     qint64 files = 0;
@@ -252,9 +303,18 @@ struct VerifySettings {
 
 struct FileProblem {
     QString path;
-    // "missing", "not-a-file", "size", "content"
+    // "missing", "not-a-file", "size", "mode", "content"
     QString kind;
     FileOrigin origin = FileOrigin::Blizzard;
+};
+
+// A problem of the install as a whole rather than of one file.
+struct InstallProblem {
+    // "state": the state file is broken or incomplete; "launch:<kind>":
+    // what the launch check finds (src/launch/preflight.h, kinds from
+    // launchresult.h), the same check tavern launch makes.
+    QString kind;
+    QString message;
 };
 
 struct VerifyReport {
@@ -269,6 +329,7 @@ struct VerifyReport {
     // Hashed because size or time changed, and found intact.
     qint64 touched = 0;
     QList<FileProblem> problems;
+    QList<InstallProblem> installProblems;
     // A state was made for a directory that had none.
     bool adopted = false;
     // Repair ran (problems were found and repair is on).
