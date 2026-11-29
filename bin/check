@@ -93,6 +93,18 @@ else
     report test SKIP "not run: the build failed"
 fi
 
+# An outside referee: what the engine reads from the recorded build must
+# equal the digests an independent implementation (cascette-py) produced.
+if [ -x "$CHECK/build/tavern" ]; then
+    if stage referee "$ROOT/tools/referee/run" --offline --build "$CHECK/build"; then
+        report referee PASS "13 comparisons against saved cascette-py digests (${elapsed}s)"
+    else
+        report referee FAIL "the engine disagrees with the independent implementation"
+    fi
+else
+    report referee SKIP "not run: the build failed"
+fi
+
 # The stand-in generator has its own tests: the generator itself, the exports
 # of every built library against the game's import list, and the behaviour
 # of the CoreFoundation stand-in.

@@ -1,0 +1,126 @@
+#!/usr/bin/env python3
+"""Compare Tavern with the independent parser, or replay its saved fingerprints."""
+import argparse
+from collections import Counter
+import hashlib
+import json
+import os
+from pathlib import Path
+import shlex
+import subprocess
+import tempfile
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+FIXTURES = ROOT / "fixtures/ngdp/37.0.2.256589.255790-eu"
+PIN = "dc0dfb89b146d80b363741de25c2be340c2da8fd"
+
+
+def tavern_dump(build, output):
+    helper = output.parent / "dump"
+    flags = shlex.split(subprocess.check_output(["pkg-config", "--cflags", "--libs", "Qt6Core", "zlib"], text=True))
+    subprocess.run(["c++", "-std=c++20", "-fPIC", "-Wall", "-Wextra", "-Werror", "-I", ROOT / "src/engine",
+                    HERE / "dump.cpp", build / "src/engine/libtavern-engine.a", *flags, "-o", helper], check=True)
+    plan = json.loads(subprocess.check_output([build / "tavern", "plan", "--region", "eu", "--locale", "enUS",
+                                               "--fixtures", FIXTURES, "--json"]))
+    with (output / "selected").open("w", encoding="utf-8", newline="\n") as out:
+        for row in plan["files"] + plan["dropped"]:
+            print(row["source"], row["contentKey"], row["size"], sep="\t", file=out)
+
+    def dump(action, path, key, name):
+        with (output / name).open("wb") as out:
+            subprocess.run([helper, action, path, key], stdout=out, check=True)
+
+    for item in json.loads((FIXTURES / "index.json").read_bytes())["files"]:
+        path = FIXTURES / item["file"]
+        kind = path.suffix
+        key = item.get("encoding_key", path.stem)
+        if kind in (".buildconfig", ".cdnconfig"):
+            dump(kind[1:], path, key, kind[1:])
+        elif kind == ".index":
+            dump("index", path, path.stem, path.name)
+        elif kind in (".encoding", ".install", ".range", ".loose"):
+            decoded = path.name + ".decoded"
+            dump("decode", path, key, decoded)
+            if kind in (".encoding", ".install"):
+                action = "pairs" if kind == ".encoding" else "tags"
+                dump(action, output / decoded, key, action)
+
+
+def canonical(path):
+    data = path.read_bytes()
+    if path.suffix == ".decoded":
+        return data, {"bytes": len(data), "md5": hashlib.md5(data).hexdigest()}
+    rows = data.split(b"\n")
+    if rows.pop() != b"":
+        raise ValueError(f"unterminated row in {path.name}")
+    data = b"".join(row + b"\n" for row in sorted(rows))
+    return data, {"rows": len(rows), "sha256": hashlib.sha256(data).hexdigest()}
+
+
+def differences(name, actual, reference):
+    if name.endswith(".decoded"):
+        pos = next((i for i, (x, y) in enumerate(zip(actual, reference)) if x != y), min(len(actual), len(reference)))
+        print(f"  byte {pos}: tavern={actual[pos:pos+16].hex()} referee={reference[pos:pos+16].hex()}")
+        return
+    a, b = (Counter(data.split(b"\n")) for data in (actual, reference))
+    for side, rows in (("tavern", a - b), ("referee", b - a)):
+        for row, count in rows.items():
+            print(f"  {side} x{count}: {row.decode('utf-8')}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--offline", action="store_true", help="use only the committed referee fingerprints")
+    parser.add_argument("--build", type=Path, default=ROOT / "build", help="completed bin/build directory")
+    args = parser.parse_args()
+    expected = json.loads((HERE / "expected.json").read_text())
+    for item in json.loads((FIXTURES / "index.json").read_bytes())["files"]:
+        data = (FIXTURES / item["file"]).read_bytes()
+        if len(data) != item["size"] or hashlib.sha256(data).hexdigest() != item["sha256"]:
+            raise SystemExit(f"Fixture differs from recording: {item['file']}")
+    with tempfile.TemporaryDirectory(prefix="tavern-referee-") as tmp:
+        actual, reference = Path(tmp) / "tavern", Path(tmp) / "referee"
+        actual.mkdir()
+        reference.mkdir()
+        envdir = Path(os.environ.get("TAVERN_REFEREE_DIR", ROOT / "build/referee-env")).resolve()
+        if args.offline:
+            print("Mode: offline (saved Cascette digests)", flush=True)
+        else:
+            print(f"Mode: live (cascette-py {PIN})", flush=True)
+            source = envdir / "cascette"
+            if not (envdir / "cascette-env/bin/python").exists():
+                raise SystemExit("Install the referee first (tools/referee/README.md), or pass --offline.")
+            head = subprocess.check_output(["git", "-C", source, "rev-parse", "HEAD"], text=True).strip()
+            changes = subprocess.check_output(["git", "-C", source, "status", "--porcelain", "--", "cascette_tools", "uv.lock"])
+            if head != PIN or changes:
+                raise SystemExit("Referee checkout differs from the pinned source.")
+            subprocess.run([envdir / "cascette-env/bin/python", "-B", HERE / "cascette_dump.py", FIXTURES, reference],
+                           env={**os.environ, "PYTHONPATH": str(source)}, check=True)
+        tavern_dump(args.build.resolve(), actual)
+        passed = True
+        names = set(expected) | {p.name for p in actual.iterdir()} | {p.name for p in reference.iterdir()}
+        for name in sorted(names):
+            if name not in expected or not (actual / name).exists() or (not args.offline and not (reference / name).exists()):
+                print(f"FAIL {name}: missing or unexpected comparison item")
+                passed = False
+                continue
+            data, result = canonical(actual / name)
+            saved = expected[name]
+            other = saved
+            if not args.offline:
+                ref_data, other = canonical(reference / name)
+                if ref_data != data:
+                    differences(name, data, ref_data)
+            ok = result == other == saved and (args.offline or ref_data == data)
+            passed &= ok
+            unit, algorithm = ("bytes", "md5") if "bytes" in result else ("rows", "sha256")
+            print(f"{'PASS' if ok else 'FAIL'} {name} {unit}={result[unit]}/{other[unit]} "
+                  f"{algorithm}={result[algorithm]}/{other[algorithm]}")
+            if other != saved:
+                print(f"  saved referee: {saved}")
+        return 0 if passed else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
