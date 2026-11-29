@@ -9,6 +9,7 @@
 #include <span>
 
 #include "installplan.h"
+#include "objectstore.h"
 #include "tactsource.h"
 #include "version.h"
 
@@ -67,6 +68,7 @@ bool refuseArguments(const Invocation &invocation, QLatin1StringView command, in
 int runVersion(const Invocation &invocation);
 int runHelp(const Invocation &invocation);
 int runPlan(const Invocation &invocation);
+int runStore(const Invocation &invocation);
 
 // Every command Tavern knows, in the order help lists them. A new command is
 // one more line here and one function.
@@ -75,6 +77,8 @@ constexpr Command commands[] = {
     {QLatin1StringView("version"), QLatin1StringView("Print Tavern's version"), runVersion},
     {QLatin1StringView("plan"), QLatin1StringView("List the files an install needs: --region R --locale L --fixtures DIR"),
      runPlan},
+    {QLatin1StringView("store"),
+     QLatin1StringView("The download store: status | prune [--keep-build KEY --keep-cdn KEY] | verify; --store DIR"), runStore},
 };
 
 int runVersion(const Invocation &invocation)
@@ -228,6 +232,103 @@ int runPlan(const Invocation &invocation)
     if (!plan)
         return fail(invocation, plan.error().message);
     return succeed(invocation, planJson(*plan), planText(*plan));
+}
+
+QJsonObject usageJson(const StoreAreaUsage &usage)
+{
+    return QJsonObject{{QStringLiteral("objects"), double(usage.objects)}, {QStringLiteral("bytes"), double(usage.bytes)}};
+}
+
+QJsonObject usageJson(const StoreUsage &usage)
+{
+    return QJsonObject{{QStringLiteral("content"), usageJson(usage.content)},
+                       {QStringLiteral("config"), usageJson(usage.config)},
+                       {QStringLiteral("blte"), usageJson(usage.encoded)},
+                       {QStringLiteral("index"), usageJson(usage.index)},
+                       {QStringLiteral("temporary"), usageJson(usage.temporary)},
+                       {QStringLiteral("strays"), usageJson(usage.strays)}};
+}
+
+QString usageText(const StoreUsage &usage)
+{
+    QString text;
+    const auto line = [&text](const char *name, const StoreAreaUsage &area) {
+        text += QStringLiteral("  %1 %2 objects, %3 bytes\n").arg(QLatin1String(name), -10).arg(area.objects).arg(area.bytes);
+    };
+    line("content", usage.content);
+    line("config", usage.config);
+    line("blte", usage.encoded);
+    line("index", usage.index);
+    line("temporary", usage.temporary);
+    line("strays", usage.strays);
+    return text;
+}
+
+// tavern store status|prune|verify [--store DIR]: the content store of
+// objectstore.h. prune keeps only the metadata of the build named by
+// --keep-build and --keep-cdn (both config keys), or all metadata when
+// neither is given, and never any content.
+int runStore(const Invocation &invocation)
+{
+    if (invocation.arguments.isEmpty())
+        return fail(invocation, QStringLiteral("'store' needs one of: status, prune, verify"));
+    const QString action = invocation.arguments.front();
+    Invocation rest{invocation.arguments.mid(1), invocation.json, invocation.out, invocation.err};
+    static constexpr QLatin1StringView plain[] = {QLatin1StringView("--store")};
+    static constexpr QLatin1StringView pruning[] = {QLatin1StringView("--store"), QLatin1StringView("--keep-build"),
+                                                    QLatin1StringView("--keep-cdn")};
+    QHash<QString, QString> options;
+    int status = 0;
+    const bool isPrune = action == QLatin1StringView("prune");
+    if (action != QLatin1StringView("status") && !isPrune && action != QLatin1StringView("verify"))
+        return fail(invocation, QStringLiteral("'store' does not know '%1'; use status, prune or verify").arg(action));
+    if (!readOptions(rest, QLatin1StringView("store"), isPrune ? std::span<const QLatin1StringView>(pruning) : std::span<const QLatin1StringView>(plain),
+                     options, &status))
+        return status;
+    StoreKeep keep;
+    for (const auto &[option, list] : {std::pair{QStringLiteral("--keep-build"), &keep.buildConfigs},
+                                       std::pair{QStringLiteral("--keep-cdn"), &keep.cdnConfigs}}) {
+        if (!options.contains(option))
+            continue;
+        const auto key = md5FromHex(options.value(option));
+        if (!key)
+            return fail(invocation, QStringLiteral("'%1' needs a 32-digit hex key").arg(option));
+        list->append(*key);
+    }
+    const QString root = options.value(QStringLiteral("--store"), defaultStoreRoot());
+    auto store = ObjectStore::open(root);
+    if (!store)
+        return fail(invocation, store.error().message);
+
+    if (action == QLatin1StringView("status")) {
+        const auto usage = store->usage();
+        if (!usage)
+            return fail(invocation, usage.error().message);
+        return succeed(invocation, QJsonObject{{QStringLiteral("store"), store->root()}, {QStringLiteral("usage"), usageJson(*usage)}},
+                       QStringLiteral("store %1\n").arg(store->root()) + usageText(*usage));
+    }
+    if (isPrune) {
+        const auto pruned = store->prune(keep);
+        if (!pruned)
+            return fail(invocation, pruned.error().message);
+        return succeed(invocation,
+                       QJsonObject{{QStringLiteral("store"), store->root()},
+                                   {QStringLiteral("removed"), usageJson(pruned->removed)},
+                                   {QStringLiteral("kept"), usageJson(pruned->kept)}},
+                       QStringLiteral("store %1\nremoved:\n").arg(store->root()) + usageText(pruned->removed) + QStringLiteral("kept:\n")
+                           + usageText(pruned->kept));
+    }
+    const auto verified = store->verify();
+    if (!verified)
+        return fail(invocation, verified.error().message);
+    QString text = QStringLiteral("store %1: %2 objects checked, %3 removed\n").arg(store->root()).arg(verified->checked).arg(verified->removed.size());
+    for (const QString &path : verified->removed)
+        text += QStringLiteral("removed %1\n").arg(path);
+    return succeed(invocation,
+                   QJsonObject{{QStringLiteral("store"), store->root()},
+                               {QStringLiteral("checked"), double(verified->checked)},
+                               {QStringLiteral("removed"), QJsonArray::fromStringList(verified->removed)}},
+                   text);
 }
 
 const Command *findCommand(const QString &name)

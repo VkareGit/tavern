@@ -114,6 +114,23 @@ else
     report stubs FAIL "stand-in generator tests failed"
 fi
 
+# The game-files module checks things the unit tests cannot: that its token
+# vectors are current, that no test log contains a token, and that the module
+# starts no process.
+if stage gamefiles "$ROOT/tests/game/run" --dir "$CHECK/game"; then
+    report gamefiles PASS "token vectors current, no token in any log (${elapsed}s)"
+else
+    report gamefiles FAIL "the token and client.config checks failed"
+fi
+
+# The Unity package readers (xar table of contents, cpio) have their own
+# fuzz harnesses.
+if stage unityfuzz "$ROOT/tests/unity/run" --fuzz-only; then
+    report unityfuzz PASS "$(grep -m1 '^fuzz ' "$LOGS/unityfuzz.log" | sed 's/^fuzz *PASS *//') (${elapsed}s)"
+else
+    report unityfuzz FAIL "the Unity package fuzzers failed"
+fi
+
 # 3. The same tests built with sanitizers. Any report aborts the process
 # (common.pri builds with -fno-sanitize-recover), and leaks count too.
 export ASAN_OPTIONS="detect_leaks=1:abort_on_error=1:strict_string_checks=1:detect_stack_use_after_return=1"

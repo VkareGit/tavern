@@ -17,6 +17,10 @@
 // object, and an error for every lie it told. A wrong answer traps like a
 // crash does.
 //
+// Every decode is run a second time through the streaming decoder
+// (bltestream.h), fed in pieces whose size the input picks, and the two must
+// agree: both accept with the same content, or both refuse.
+//
 // The seed corpus is the two recorded BLTE objects (bin/check copies them).
 // Run by bin/check; by hand:
 //   build/check/fuzz/tests/fuzz/blte/fuzz_blte -max_total_time=60 build/fuzz-corpus/blte build/check/fuzz-seeds/blte
@@ -24,6 +28,7 @@
 #include <fuzzer/FuzzedDataProvider.h>
 
 #include <QByteArray>
+#include <QHash>
 
 #include <zlib.h>
 
@@ -32,6 +37,7 @@
 #include <vector>
 
 #include "blte.h"
+#include "bltestream.h"
 #include "md5.h"
 
 using namespace tavern;
@@ -99,6 +105,26 @@ void checkDecoded(const Result<BlteObject> &decoded, qsizetype objectSize)
     }
 }
 
+// The streaming decoder must reach the same verdict as decodeBlte on the
+// same object and expectations, wherever the pieces are cut.
+void checkStreamedAgrees(const QByteArray &object, const BlteExpected &expected, const Result<BlteObject> &whole)
+{
+    const qsizetype step = 1 + qsizetype(qHash(object) % 4099);
+    MemorySink sink;
+    const auto streamed = decodeBlteStreamed(object, expected, sink, fuzzLimits(), step);
+    if (streamed.ok() != whole.ok())
+        std::fprintf(stderr, "fuzz_blte: in memory %s, streamed %s\n", whole ? "ok" : qPrintable(whole.error().message),
+                     streamed ? "ok" : qPrintable(streamed.error().message));
+    CHECK(streamed.ok() == whole.ok());
+    if (whole) {
+        CHECK(sink.content == whole->content);
+        CHECK(streamed->contentSize == quint64(whole->content.size()));
+        CHECK(streamed->chunks.size() == whole->chunks.size());
+        CHECK(streamed->headerSize == whole->headerSize);
+        CHECK(streamed->contentKey == md5Of(whole->content));
+    }
+}
+
 void appendU32(QByteArray &out, quint32 value)
 {
     for (int shift = 24; shift >= 0; shift -= 8)
@@ -108,7 +134,10 @@ void appendU32(QByteArray &out, quint32 value)
 void rawObject(const QByteArray &object)
 {
     const BlteLimits limits = fuzzLimits();
-    checkDecoded(decodeBlte(object, BlteExpected{ownKey(object), {}, {}, {}}, limits), object.size());
+    const BlteExpected own{ownKey(object), {}, {}, {}};
+    const auto decoded = decodeBlte(object, own, limits);
+    checkDecoded(decoded, object.size());
+    checkStreamedAgrees(object, own, decoded);
 
     // Reframe: keep the chunks that lie wholly inside the buffer, as the
     // table places them, and write a fresh header around them with the
@@ -150,7 +179,9 @@ void rawObject(const QByteArray &object)
     framed.append(static_cast<char>(kept & 0xff));
     const Md5 key = md5Of(framed + table);
     framed += table + body;
-    checkDecoded(decodeBlte(framed, BlteExpected{key, {}, {}, {}}, limits), framed.size());
+    const auto reframed = decodeBlte(framed, BlteExpected{key, {}, {}, {}}, limits);
+    checkDecoded(reframed, framed.size());
+    checkStreamedAgrees(framed, BlteExpected{key, {}, {}, {}}, reframed);
 }
 
 QByteArray deflate(const std::vector<char> &content, int level)
@@ -239,8 +270,13 @@ void scriptedObject(FuzzedDataProvider &input)
     BlteExpected expected{md5Of(header), {}, {}, {}};
     if (input.ConsumeBool())
         expected.contentKey = md5Of(content);
+    if (input.ConsumeBool())
+        expected.encodedSize = quint64(object.size()) + (input.ConsumeBool() ? 0 : input.ConsumeIntegralInRange<quint64>(0, 2));
+    if (input.ConsumeBool())
+        expected.decodedSize = quint64(content.size()) + (input.ConsumeBool() ? 0 : input.ConsumeIntegralInRange<quint64>(0, 2));
     const auto decoded = decodeBlte(object, expected, fuzzLimits());
     checkDecoded(decoded, object.size());
+    checkStreamedAgrees(object, expected, decoded);
     if (unsupported) {
         CHECK(!decoded);
     } else if (!honest) {

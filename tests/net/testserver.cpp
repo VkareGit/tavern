@@ -155,12 +155,19 @@ void TestServer::respond(QTcpSocket *socket, const Script &script, const QByteAr
         if (status == 200)
             status = 206;
     } else if (wanted && script.honourRange && status == 200) {
-        const qint64 total = script.body.size();
+        const qint64 sliceEnd = script.bodyOffset + script.body.size();
+        const qint64 total = script.completeLength >= 0 ? script.completeLength : sliceEnd;
         const qint64 last = std::min(wanted->second, total - 1);
-        status = 206;
-        payload = script.body.mid(wanted->first, last - wanted->first + 1);
-        contentRange = "bytes " + QByteArray::number(wanted->first) + '-' + QByteArray::number(last) + '/'
-                       + QByteArray::number(total);
+        if (wanted->first < script.bodyOffset || last >= sliceEnd || wanted->first > last) {
+            status = 416;
+            payload.clear();
+            contentRange = "bytes */" + QByteArray::number(total);
+        } else {
+            status = 206;
+            payload = script.body.mid(wanted->first - script.bodyOffset, last - wanted->first + 1);
+            contentRange = "bytes " + QByteArray::number(wanted->first) + '-' + QByteArray::number(last) + '/'
+                           + QByteArray::number(total);
+        }
     }
 
     QByteArray head = "HTTP/1.1 " + QByteArray::number(status) + ' ' + reason(status) + "\r\n";

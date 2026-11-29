@@ -7,14 +7,39 @@
 // byte range (doc-3, archive index step 3), written to memory or a file.
 
 #include "md5.h"
+#include "netresult.h"
 
+#include <QByteArrayView>
 #include <QString>
 #include <QtGlobal>
 
 #include <chrono>
+#include <memory>
 #include <optional>
 
 namespace tavern::net {
+
+// Takes a body as it arrives, instead of memory or a file: the installer
+// decodes and proves each object while it streams (task 24), so no object
+// is ever held whole in memory or written twice. Each function returns
+// NetError::None or the kind the attempt fails with: Mismatch for bytes
+// that are wrong (the attempt is retried and the host demoted, like a
+// corrupt body), FileError for a local failure (the request stops). The
+// sink is called from the Downloader's thread only.
+class BodySink {
+public:
+    virtual ~BodySink();
+    // A new attempt starts; whatever an earlier attempt wrote is void.
+    virtual NetError begin(QString &message) = 0;
+    // The next bytes of the body, never past the request's limits.
+    virtual NetError write(QByteArrayView bytes, QString &message) = 0;
+    // The whole body arrived and passed the Downloader's own checks
+    // (length, range, MD5).
+    virtual NetError end(QString &message) = 0;
+    // The attempt is abandoned: failed, cancelled, or the Downloader is
+    // being deleted. Not called after a successful end().
+    virtual void abort() = 0;
+};
 
 // Bytes [offset, offset + length) of the object; length > 0. Sent as
 // "Range: bytes=offset-(offset+length-1)".
@@ -39,6 +64,9 @@ struct Request {
     // passed every check (QSaveFile), so a failed download never leaves a
     // partial file under the final name. The directory must exist.
     QString destination;
+    // Or the body goes to this sink (not together with a destination).
+    // Like a file request, it is not bound by maxMemoryBytes.
+    std::shared_ptr<BodySink> sink;
     // The most bytes this request may receive; 0 means the Downloader's
     // maxBodyBytes. A memory request is further capped by maxMemoryBytes.
     qint64 maxBytes = 0;

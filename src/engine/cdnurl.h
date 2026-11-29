@@ -35,6 +35,11 @@ enum class CdnArea : quint8 {
 // URL, and a host or path that is not safe gives an error.
 Result<QString> cdnUrl(QStringView host, QStringView path, CdnArea area, const Md5 &key, QStringView suffix = {});
 
+// The same object as a path below a mirror's base URL, without the host:
+// "{path}/{area}/{k[0:2]}/{k[2:4]}/{k}{suffix}". The download layer appends
+// it to each mirror in turn.
+Result<QString> cdnPath(QStringView path, CdnArea area, const Md5 &key, QStringView suffix = {});
+
 // The two shapes the installer needs, for readability at the call site.
 inline Result<QString> configUrl(QStringView host, QStringView path, const Md5 &key)
 {

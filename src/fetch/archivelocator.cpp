@@ -1,0 +1,37 @@
+#include "archivelocator.h"
+
+#include <algorithm>
+
+namespace tavern {
+
+ArchiveLocator ArchiveLocator::build(const QList<Md5> &archives, const QList<ArchiveIndex> &indexes)
+{
+    ArchiveLocator locator;
+    const qsizetype count = std::min(archives.size(), indexes.size());
+    locator.m_archives = archives.first(count);
+    qsizetype total = 0;
+    for (qsizetype i = 0; i < count; ++i)
+        total += indexes.at(i).entries().size();
+    locator.m_entries.reserve(total);
+    for (qsizetype i = 0; i < count; ++i)
+        for (const ArchiveIndexEntry &entry : indexes.at(i).entries())
+            locator.m_entries.append(Entry{entry.encodingKey, quint32(i), entry.offset, entry.size});
+    // Stable, so of equal keys the one from the earliest archive stays first
+    // and survives the deduplication.
+    std::stable_sort(locator.m_entries.begin(), locator.m_entries.end(), [](const Entry &a, const Entry &b) { return a.key < b.key; });
+    const auto end = std::unique(locator.m_entries.begin(), locator.m_entries.end(),
+                                 [](const Entry &a, const Entry &b) { return a.key == b.key; });
+    locator.m_entries.erase(end, locator.m_entries.end());
+    return locator;
+}
+
+std::optional<ArchiveLocation> ArchiveLocator::find(const Md5 &encodingKey) const
+{
+    const auto it = std::lower_bound(m_entries.begin(), m_entries.end(), encodingKey,
+                                     [](const Entry &entry, const Md5 &key) { return entry.key < key; });
+    if (it == m_entries.end() || it->key != encodingKey)
+        return std::nullopt;
+    return ArchiveLocation{m_archives.at(it->archive), it->offset, it->size};
+}
+
+} // namespace tavern

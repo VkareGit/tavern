@@ -29,6 +29,12 @@ struct Script {
     // slice of the body, as a correct server answers. False: the whole body
     // with 200, as a server that ignores Range does.
     bool honourRange = true;
+    // The body is the slice of a larger object that starts at bodyOffset;
+    // completeLength is that object's length (-1: bodyOffset + the body's
+    // length). Lets a test serve a few recorded bytes of a 268 MB archive at
+    // their real offset. A range outside the slice gets 416.
+    qint64 bodyOffset = 0;
+    qint64 completeLength = -1;
     // Sent as Content-Range instead of the correct one (and the status
     // becomes 206 if it was 200).
     std::optional<QByteArray> contentRange{};

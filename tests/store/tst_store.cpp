@@ -1,0 +1,457 @@
+// The content store (src/engine/objectstore.h), task 23: nothing enters
+// without its proof, writes are atomic, a process killed at any moment
+// leaves either nothing or a complete object, and prune leaves only the
+// metadata of the builds it is told to keep. The proofs are Blizzard's own:
+// the recorded configs, BLTE objects and archive indexes of
+// fixtures/ngdp/37.0.2.256589.255790-eu under the keys the CDN serves them
+// by.
+
+#include <QDirIterator>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QRandomGenerator>
+#include <QTemporaryDir>
+#include <QtTest>
+
+#include <csignal>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include "commandline.h"
+#include "fixtures.h"
+#include "md5.h"
+#include "objectstore.h"
+#include "tactconfig.h"
+
+using namespace tavern;
+using tavern::test::recordedFile;
+
+namespace {
+
+// Binds the result once: QVERIFY2 evaluates its message even on success.
+#define VERIFY_OK(expression)                                                                                    \
+    do {                                                                                                         \
+        const auto &verifyOk = (expression);                                                                     \
+        QVERIFY2(verifyOk.ok(), verifyOk.ok() ? "" : qPrintable(verifyOk.error().message));                     \
+    } while (false)
+
+const Md5 buildConfigKey = *md5FromHex(u"db9bf1be15b694c65a3d16cf89c85b75");
+const Md5 cdnConfigKey = *md5FromHex(u"dfe3d976961f045f3b057ee3b984b565");
+const Md5 encodingKey = *md5FromHex(u"6d15191971932deee40407ac0b0c0c56");
+const Md5 installKey = *md5FromHex(u"5022101dc4f7e58e2593e40f0330c6dc");
+const QStringList recordedIndexes = {QStringLiteral("01a1eb34da1545335a6de51713f60a47"),
+                                     QStringLiteral("76ac32f6a96482834d4b2e5e55a117cd"),
+                                     QStringLiteral("839fbe893e28e1e82cd1b8f22b45821c")};
+
+QByteArray randomBytes(qsizetype size, quint32 seed)
+{
+    QByteArray data(size, Qt::Uninitialized);
+    QRandomGenerator generator(seed);
+    for (char &byte : data)
+        byte = char(generator.bounded(256));
+    return data;
+}
+
+qsizetype filesUnder(const QString &directory)
+{
+    qsizetype count = 0;
+    QDirIterator it(directory, QDir::Files | QDir::Hidden | QDir::System, QDirIterator::Subdirectories);
+    while (it.hasNext()) {
+        it.next();
+        ++count;
+    }
+    return count;
+}
+
+struct Run {
+    int status = -1;
+    QString out;
+    QString err;
+};
+
+Run run(const QStringList &arguments)
+{
+    Run result;
+    QTextStream out(&result.out);
+    QTextStream err(&result.err);
+    result.status = runCommandLine(arguments, out, err);
+    out.flush();
+    err.flush();
+    return result;
+}
+
+} // namespace
+
+class TestStore : public QObject {
+    Q_OBJECT
+
+private slots:
+    void init();
+    void cleanup();
+
+    void contentAndConfigNeedTheirMd5();
+    void blteObjectsAndIndexesNeedTheirProof();
+    void streamingWriter();
+    void writerLeavesNothingWhenDropped();
+    void secondProcessIsRefused();
+    void crashMidWriteLeavesNothing();
+    void killedAtRandomMoments();
+    void pruneKeepsOnlyTheNamedBuild();
+    void pruneWithoutKeepDropsOnlyContent();
+    void pruneRefusesUnknownBuild();
+    void verifyRemovesChangedObjects();
+    void commandLine();
+
+private:
+    std::unique_ptr<QTemporaryDir> m_dir;
+    QString root() const { return m_dir->filePath(QStringLiteral("store")); }
+};
+
+void TestStore::init()
+{
+    m_dir = std::make_unique<QTemporaryDir>();
+    QVERIFY(m_dir->isValid());
+}
+
+void TestStore::cleanup()
+{
+    m_dir.reset();
+}
+
+void TestStore::contentAndConfigNeedTheirMd5()
+{
+    auto store = ObjectStore::open(root());
+    VERIFY_OK(store);
+    const QByteArray config = recordedFile(QStringLiteral("db9bf1be15b694c65a3d16cf89c85b75.buildconfig"));
+    QCOMPARE(config.size(), 836);
+    VERIFY_OK(store->put(StoreArea::Config, buildConfigKey, config));
+    QVERIFY(store->contains(StoreArea::Config, buildConfigKey));
+    QCOMPARE(*store->read(StoreArea::Config, buildConfigKey), config);
+    // Again: already there, no second write.
+    VERIFY_OK(store->put(StoreArea::Config, buildConfigKey, config));
+
+    QByteArray changed = config;
+    changed[0] = '!';
+    const Status refused = store->put(StoreArea::Config, cdnConfigKey, changed);
+    QVERIFY(!refused && refused.error().kind == ErrorKind::Mismatch);
+    QVERIFY(!store->contains(StoreArea::Config, cdnConfigKey));
+
+    const QByteArray content = randomBytes(10000, 1);
+    VERIFY_OK(store->put(StoreArea::Content, md5Of(content), content));
+    QVERIFY(QFileInfo::exists(root() + QStringLiteral("/content/") + toHex(md5Of(content)).left(2) + u'/' + toHex(md5Of(content))));
+    QVERIFY(!store->put(StoreArea::Content, md5Of("other"), content));
+    QCOMPARE(filesUnder(root() + QStringLiteral("/tmp")), 0);
+}
+
+void TestStore::blteObjectsAndIndexesNeedTheirProof()
+{
+    auto store = ObjectStore::open(root());
+    VERIFY_OK(store);
+    const QByteArray encoding = recordedFile(QStringLiteral("6d15191971932deee40407ac0b0c0c56.encoding"));
+    QCOMPARE(encoding.size(), 2964247);
+    VERIFY_OK(store->put(StoreArea::Encoded, encodingKey, encoding));
+    QVERIFY(store->contains(StoreArea::Encoded, encodingKey));
+    // One byte of the last chunk changed: the header still matches the key,
+    // the chunk's checksum does not.
+    QByteArray changed = recordedFile(QStringLiteral("5022101dc4f7e58e2593e40f0330c6dc.install"));
+    changed[changed.size() - 1] = static_cast<char>(changed.at(changed.size() - 1) ^ 1);
+    const Status refused = store->put(StoreArea::Encoded, installKey, changed);
+    QVERIFY2(!refused && refused.error().message.contains(QLatin1String("checksum")), refused ? "" : qPrintable(refused.error().message));
+    QVERIFY(!store->contains(StoreArea::Encoded, installKey));
+
+    for (const QString &name : recordedIndexes) {
+        const QByteArray index = recordedFile(name + QStringLiteral(".index"));
+        QVERIFY(!index.isEmpty());
+        VERIFY_OK(store->put(StoreArea::Index, *md5FromHex(name), index));
+        QVERIFY(QFileInfo::exists(root() + QStringLiteral("/index/") + name + QStringLiteral(".index")));
+    }
+    // An index under another archive's name, and one with a changed entry.
+    const QByteArray first = recordedFile(recordedIndexes.at(0) + QStringLiteral(".index"));
+    QVERIFY(!store->put(StoreArea::Index, md5Of("not this archive"), first));
+    QByteArray entry = first;
+    entry[20] = static_cast<char>(entry.at(20) ^ 1);
+    QVERIFY(!store->put(StoreArea::Index, md5Of("x"), entry));
+    QCOMPARE(store->usage()->index.objects, 3);
+    QCOMPARE(filesUnder(root() + QStringLiteral("/tmp")), 0);
+}
+
+void TestStore::streamingWriter()
+{
+    auto store = ObjectStore::open(root());
+    VERIFY_OK(store);
+    const QByteArray content = randomBytes(3 * 1024 * 1024 + 17, 2);
+    const Md5 key = md5Of(content);
+    auto writer = store->beginContent(key, quint64(content.size()));
+    VERIFY_OK(writer);
+    for (qsizetype at = 0; at < content.size(); at += 65536)
+        VERIFY_OK((*writer)->write(QByteArrayView(content).sliced(at, std::min<qsizetype>(65536, content.size() - at))));
+    // Not visible before the commit.
+    QVERIFY(!store->contains(StoreArea::Content, key));
+    QCOMPARE(filesUnder(root() + QStringLiteral("/tmp")), 1);
+    VERIFY_OK((*writer)->commit());
+    QVERIFY(store->contains(StoreArea::Content, key));
+    QCOMPARE(*store->read(StoreArea::Content, key), content);
+    QCOMPARE(filesUnder(root() + QStringLiteral("/tmp")), 0);
+
+    // Wrong bytes at the right length.
+    QByteArray wrong = content;
+    wrong[100] = static_cast<char>(wrong.at(100) ^ 1);
+    auto other = store->beginContent(md5Of("other content"), quint64(wrong.size()));
+    VERIFY_OK(other);
+    VERIFY_OK((*other)->write(wrong));
+    const Status refused = (*other)->commit();
+    QVERIFY(!refused && refused.error().kind == ErrorKind::Mismatch);
+    QVERIFY(!store->contains(StoreArea::Content, md5Of("other content")));
+    // Longer than announced, and shorter.
+    auto longer = store->beginContent(md5Of("abc"), 2);
+    VERIFY_OK(longer);
+    QVERIFY(!(*longer)->write("abc"));
+    auto shorter = store->beginContent(md5Of("abc"), 4);
+    VERIFY_OK(shorter);
+    VERIFY_OK((*shorter)->write("abc"));
+    QVERIFY(!(*shorter)->commit());
+    QVERIFY(!store->contains(StoreArea::Content, md5Of("abc")));
+    QCOMPARE(filesUnder(root() + QStringLiteral("/tmp")), 0);
+}
+
+void TestStore::writerLeavesNothingWhenDropped()
+{
+    auto store = ObjectStore::open(root());
+    VERIFY_OK(store);
+    {
+        auto writer = store->beginContent(md5Of("dropped"), {});
+        VERIFY_OK(writer);
+        VERIFY_OK((*writer)->write("dropped"));
+        QCOMPARE(filesUnder(root() + QStringLiteral("/tmp")), 1);
+    }
+    QCOMPARE(filesUnder(root() + QStringLiteral("/tmp")), 0);
+    QVERIFY(!store->contains(StoreArea::Content, md5Of("dropped")));
+}
+
+void TestStore::secondProcessIsRefused()
+{
+    // QLockFile also locks against other handles in the same process.
+    auto first = ObjectStore::open(root());
+    VERIFY_OK(first);
+    const auto second = ObjectStore::open(root());
+    QVERIFY(!second);
+    QVERIFY2(second.error().message.contains(QLatin1String("in use by process")), qPrintable(second.error().message));
+}
+
+// A child process writes half an object and dies without any cleanup (no
+// destructor, no abort): the half file stays in tmp/, and the next open
+// takes over the dead process's lock and clears it.
+void TestStore::crashMidWriteLeavesNothing()
+{
+    const QByteArray content = randomBytes(1 << 20, 3);
+    const Md5 key = md5Of(content);
+    const pid_t child = ::fork();
+    QVERIFY(child >= 0);
+    if (child == 0) {
+        auto store = ObjectStore::open(root());
+        if (!store)
+            ::_exit(2);
+        auto writer = store->beginContent(key, quint64(content.size()));
+        if (!writer || !(*writer)->write(QByteArrayView(content).first(content.size() / 2)))
+            ::_exit(3);
+        ::_exit(0);
+    }
+    int status = 0;
+    QCOMPARE(::waitpid(child, &status, 0), child);
+    QVERIFY(WIFEXITED(status));
+    QCOMPARE(WEXITSTATUS(status), 0);
+    QCOMPARE(filesUnder(root() + QStringLiteral("/tmp")), 1);
+
+    auto store = ObjectStore::open(root());
+    VERIFY_OK(store);
+    QVERIFY(!store->contains(StoreArea::Content, key));
+    QCOMPARE(filesUnder(root() + QStringLiteral("/tmp")), 0);
+}
+
+// A child stores objects as fast as it can (streamed writes of random
+// sizes, and whole puts) and is killed with SIGKILL after a random time, 25
+// times over. After each kill the store opens, and every object in it
+// proves itself again: nothing half written ever has an object's name.
+void TestStore::killedAtRandomMoments()
+{
+    QRandomGenerator random(23);
+    qint64 objects = 0;
+    qint64 leftovers = 0;
+    for (int round = 0; round < 25; ++round) {
+        const quint32 seed = random.generate();
+        const pid_t child = ::fork();
+        QVERIFY(child >= 0);
+        if (child == 0) {
+            auto store = ObjectStore::open(root());
+            if (!store)
+                ::_exit(2);
+            QRandomGenerator generator(seed);
+            for (int n = 0;; ++n) {
+                const QByteArray content = randomBytes(qsizetype(generator.bounded(1, 400000)), generator.generate());
+                if (n % 2 == 0) {
+                    (void)store->put(StoreArea::Content, md5Of(content), content);
+                    continue;
+                }
+                auto writer = store->beginContent(md5Of(content), quint64(content.size()));
+                if (!writer)
+                    ::_exit(3);
+                for (qsizetype at = 0; at < content.size(); at += 4096)
+                    (void)(*writer)->write(QByteArrayView(content).sliced(at, std::min<qsizetype>(4096, content.size() - at)));
+                (void)(*writer)->commit();
+            }
+        }
+        ::usleep(useconds_t(1000 * random.bounded(5, 60)));
+        ::kill(child, SIGKILL);
+        int status = 0;
+        QCOMPARE(::waitpid(child, &status, 0), child);
+        QVERIFY(WIFSIGNALED(status));
+        leftovers += filesUnder(root() + QStringLiteral("/tmp"));
+
+        auto store = ObjectStore::open(root());
+        VERIFY_OK(store);
+        QCOMPARE(filesUnder(root() + QStringLiteral("/tmp")), 0);
+        const auto verified = store->verify();
+        VERIFY_OK(verified);
+        QVERIFY2(verified->removed.isEmpty(), qPrintable(verified->removed.join(u' ')));
+        objects = verified->checked;
+    }
+    qInfo("25 kills: %lld objects stored and proven, %lld half-written files found in tmp/ and cleared",
+          static_cast<long long>(objects), static_cast<long long>(leftovers));
+    QVERIFY(objects > 25);
+}
+
+void TestStore::pruneKeepsOnlyTheNamedBuild()
+{
+    auto store = ObjectStore::open(root());
+    VERIFY_OK(store);
+    VERIFY_OK(store->put(StoreArea::Config, buildConfigKey, recordedFile(QStringLiteral("db9bf1be15b694c65a3d16cf89c85b75.buildconfig"))));
+    VERIFY_OK(store->put(StoreArea::Config, cdnConfigKey, recordedFile(QStringLiteral("dfe3d976961f045f3b057ee3b984b565.cdnconfig"))));
+    VERIFY_OK(store->put(StoreArea::Encoded, encodingKey, recordedFile(QStringLiteral("6d15191971932deee40407ac0b0c0c56.encoding"))));
+    VERIFY_OK(store->put(StoreArea::Encoded, installKey, recordedFile(QStringLiteral("5022101dc4f7e58e2593e40f0330c6dc.install"))));
+    for (const QString &name : recordedIndexes)
+        VERIFY_OK(store->put(StoreArea::Index, *md5FromHex(name), recordedFile(name + QStringLiteral(".index"))));
+    // Another build's config, and game content.
+    const QByteArray oldConfig("# an older build config\nroot = 00000000000000000000000000000000\n");
+    VERIFY_OK(store->put(StoreArea::Config, md5Of(oldConfig), oldConfig));
+    for (quint32 i = 0; i < 20; ++i) {
+        const QByteArray content = randomBytes(5000, i);
+        VERIFY_OK(store->put(StoreArea::Content, md5Of(content), content));
+    }
+    // Strays: a file with no object's name, a stray temporary file.
+    QFile junk(root() + QStringLiteral("/blte/notes.txt"));
+    QVERIFY(junk.open(QIODevice::WriteOnly));
+    junk.write("junk");
+    junk.close();
+    QFile part(root() + QStringLiteral("/tmp/leftover.part"));
+    QVERIFY(part.open(QIODevice::WriteOnly));
+    part.write("half");
+    part.close();
+
+    const auto before = store->usage();
+    VERIFY_OK(before);
+    QCOMPARE(before->content.objects, 20);
+    QCOMPARE(before->config.objects, 3);
+    QCOMPARE(before->strays.objects, 1);
+    QCOMPARE(before->temporary.objects, 1);
+
+    const auto pruned = store->prune(StoreKeep{{buildConfigKey}, {cdnConfigKey}});
+    VERIFY_OK(pruned);
+    QCOMPARE(pruned->removed.content.objects, 20);
+    QCOMPARE(pruned->removed.config.objects, 1);
+    QCOMPARE(pruned->removed.strays.objects, 1);
+    QCOMPARE(pruned->removed.temporary.objects, 1);
+    const auto after = store->usage();
+    VERIFY_OK(after);
+    QCOMPARE(after->content.objects, 0);
+    QCOMPARE(after->config.objects, 2);
+    QCOMPARE(after->encoded.objects, 2);
+    // All three recorded indexes belong to archives the CDN config lists.
+    QCOMPARE(after->index.objects, 3);
+    QCOMPARE(after->strays.objects, 0);
+    QCOMPARE(after->temporary.objects, 0);
+    const qint64 metadata = after->config.bytes + after->encoded.bytes + after->index.bytes;
+    qInfo("after prune: %lld bytes of metadata, no content", static_cast<long long>(metadata));
+    QVERIFY(metadata < 8 * 1024 * 1024);
+}
+
+void TestStore::pruneWithoutKeepDropsOnlyContent()
+{
+    auto store = ObjectStore::open(root());
+    VERIFY_OK(store);
+    VERIFY_OK(store->put(StoreArea::Config, buildConfigKey, recordedFile(QStringLiteral("db9bf1be15b694c65a3d16cf89c85b75.buildconfig"))));
+    const QByteArray content = randomBytes(5000, 9);
+    VERIFY_OK(store->put(StoreArea::Content, md5Of(content), content));
+    VERIFY_OK(store->prune({}));
+    QVERIFY(store->contains(StoreArea::Config, buildConfigKey));
+    QVERIFY(!store->contains(StoreArea::Content, md5Of(content)));
+    // The fan-out directory went too, and a later write makes it again.
+    QCOMPARE(QDir(root() + QStringLiteral("/content")).entryList(QDir::AllEntries | QDir::NoDotAndDotDot).size(), 0);
+    VERIFY_OK(store->put(StoreArea::Content, md5Of(content), content));
+}
+
+void TestStore::pruneRefusesUnknownBuild()
+{
+    auto store = ObjectStore::open(root());
+    VERIFY_OK(store);
+    const QByteArray content = randomBytes(5000, 10);
+    VERIFY_OK(store->put(StoreArea::Content, md5Of(content), content));
+    const auto pruned = store->prune(StoreKeep{{buildConfigKey}, {}});
+    QVERIFY(!pruned);
+    QVERIFY(store->contains(StoreArea::Content, md5Of(content)));
+}
+
+void TestStore::verifyRemovesChangedObjects()
+{
+    auto store = ObjectStore::open(root());
+    VERIFY_OK(store);
+    const QByteArray content = randomBytes(5000, 11);
+    VERIFY_OK(store->put(StoreArea::Content, md5Of(content), content));
+    VERIFY_OK(store->put(StoreArea::Index, *md5FromHex(recordedIndexes.at(1)), recordedFile(recordedIndexes.at(1) + QStringLiteral(".index"))));
+    // Changed on disk after it was stored.
+    QFile file(store->pathOf(StoreArea::Content, md5Of(content)));
+    QVERIFY(file.open(QIODevice::ReadWrite));
+    file.seek(10);
+    file.write("X");
+    file.close();
+    const auto verified = store->verify();
+    VERIFY_OK(verified);
+    QCOMPARE(verified->checked, 2);
+    QCOMPARE(verified->removed.size(), 1);
+    QVERIFY(!store->contains(StoreArea::Content, md5Of(content)));
+    QVERIFY(store->contains(StoreArea::Index, *md5FromHex(recordedIndexes.at(1))));
+}
+
+void TestStore::commandLine()
+{
+    {
+        auto store = ObjectStore::open(root());
+        VERIFY_OK(store);
+        VERIFY_OK(store->put(StoreArea::Config, buildConfigKey, recordedFile(QStringLiteral("db9bf1be15b694c65a3d16cf89c85b75.buildconfig"))));
+        VERIFY_OK(store->put(StoreArea::Content, md5Of("file"), "file"));
+    }
+    Run status = run({QStringLiteral("store"), QStringLiteral("status"), QStringLiteral("--store"), root(), QStringLiteral("--json")});
+    QCOMPARE(status.status, 0);
+    const QJsonObject usage = QJsonDocument::fromJson(status.out.toUtf8()).object().value(QLatin1String("usage")).toObject();
+    QCOMPARE(usage.value(QLatin1String("content")).toObject().value(QLatin1String("objects")).toInt(), 1);
+    QCOMPARE(usage.value(QLatin1String("config")).toObject().value(QLatin1String("objects")).toInt(), 1);
+
+    Run pruned = run({QStringLiteral("store"), QStringLiteral("prune"), QStringLiteral("--store"), root(), QStringLiteral("--keep-build"),
+                      toHex(buildConfigKey)});
+    QCOMPARE(pruned.status, 0);
+    QVERIFY2(pruned.out.contains(QLatin1String("removed:")), qPrintable(pruned.out));
+    Run verified = run({QStringLiteral("store"), QStringLiteral("verify"), QStringLiteral("--store"), root(), QStringLiteral("--json")});
+    QCOMPARE(verified.status, 0);
+    QCOMPARE(QJsonDocument::fromJson(verified.out.toUtf8()).object().value(QLatin1String("checked")).toInt(), 1);
+
+    QCOMPARE(run({QStringLiteral("store")}).status, 1);
+    QCOMPARE(run({QStringLiteral("store"), QStringLiteral("clean")}).status, 1);
+    QCOMPARE(run({QStringLiteral("store"), QStringLiteral("status"), QStringLiteral("--keep-build"), toHex(buildConfigKey)}).status, 1);
+    QCOMPARE(run({QStringLiteral("store"), QStringLiteral("prune"), QStringLiteral("--store"), root(), QStringLiteral("--keep-cdn"),
+                  QStringLiteral("xyz")})
+                 .status,
+             1);
+}
+
+QTEST_GUILESS_MAIN(TestStore)
+#include "tst_store.moc"

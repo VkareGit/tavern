@@ -19,6 +19,8 @@
 
 namespace tavern::net {
 
+BodySink::~BodySink() = default;
+
 namespace {
 
 // Timers belong to a request that may end inside the timer's own timeout
@@ -54,6 +56,8 @@ void requireOwnThread(const QObject *object)
 
 struct Downloader::Attempt {
     int mirror = -1;
+    // The request's sink has begun this attempt and not ended it.
+    bool sinkActive = false;
     QUrl url;
     QNetworkReply *reply = nullptr;
     TimerPtr connectTimer;
@@ -137,8 +141,8 @@ RequestId Downloader::enqueue(Request request)
     // Everything that can be decided before sending is decided here, so a
     // request that could never succeed costs no connection.
     QString problem;
-    const qint64 memoryCap = request.destination.isEmpty() ? m_settings.maxMemoryBytes
-                                                           : std::numeric_limits<qint64>::max();
+    const bool inMemory = request.destination.isEmpty() && !request.sink;
+    const qint64 memoryCap = inMemory ? m_settings.maxMemoryBytes : std::numeric_limits<qint64>::max();
     qint64 cap = request.maxBytes > 0 ? std::min(request.maxBytes, m_settings.maxBodyBytes) : m_settings.maxBodyBytes;
     cap = std::min(cap, memoryCap);
     if (m_mirrors.size() == 0)
@@ -154,6 +158,8 @@ RequestId Downloader::enqueue(Request request)
         path.remove(0, 1);
     if (problem.isEmpty() && path.isEmpty())
         problem = QStringLiteral("empty path");
+    if (problem.isEmpty() && request.sink && !request.destination.isEmpty())
+        problem = QStringLiteral("a request has either a sink or a destination file, not both");
     if (problem.isEmpty() && request.maxBytes < 0)
         problem = QStringLiteral("negative maxBytes");
     if (problem.isEmpty() && request.range) {
@@ -165,7 +171,7 @@ RequestId Downloader::enqueue(Request request)
         else if (range.length > cap)
             problem = QStringLiteral("byte range of %1 is above the cap of %2%3")
                           .arg(bytes(range.length), bytes(cap),
-                               request.destination.isEmpty() ? QStringLiteral("; stream it to a file") : QString());
+                               inMemory ? QStringLiteral("; stream it to a file") : QString());
     }
     if (problem.isEmpty() && request.expectedSize) {
         if (*request.expectedSize < 0)
@@ -173,7 +179,7 @@ RequestId Downloader::enqueue(Request request)
         else if (*request.expectedSize > cap)
             problem = QStringLiteral("expected size of %1 is above the cap of %2%3")
                           .arg(bytes(*request.expectedSize), bytes(cap),
-                               request.destination.isEmpty() ? QStringLiteral("; stream it to a file") : QString());
+                               inMemory ? QStringLiteral("; stream it to a file") : QString());
     }
     request.path = path;
     job->request = std::move(request);
@@ -267,6 +273,15 @@ void Downloader::startAttempt(Job &job, Slot &slot)
             failAttempt(job, NetError::FileError, QStringLiteral("cannot open %1: %2").arg(job.request.destination, a.file->errorString()));
             return;
         }
+    }
+    if (job.request.sink) {
+        QString message;
+        const NetError begun = job.request.sink->begin(message);
+        if (begun != NetError::None) {
+            failAttempt(job, begun, message);
+            return;
+        }
+        a.sinkActive = true;
     }
 
     QNetworkRequest request(a.url);
@@ -445,7 +460,7 @@ bool Downloader::checkHeaders(Job &job)
             a.expected = *contentLength;
         }
     }
-    if (!a.file && a.expected > 0)
+    if (!a.file && !a.sinkActive && a.expected > 0)
         a.memory.reserve(qsizetype(a.expected));
     return true;
 }
@@ -474,6 +489,11 @@ bool Downloader::readBody(Job &job)
                 return failAttempt(job, NetError::FileError,
                                    QStringLiteral("cannot write %1: %2").arg(job.request.destination, a.file->errorString())),
                        false;
+        } else if (a.sinkActive) {
+            QString message;
+            const NetError written = job.request.sink->write(chunk, message);
+            if (written != NetError::None)
+                return failAttempt(job, written, message), false;
         } else {
             a.memory.append(chunk);
         }
@@ -542,6 +562,13 @@ void Downloader::succeed(Job &job)
     if (a.file && !a.file->commit())
         return failAttempt(job, NetError::FileError,
                            QStringLiteral("cannot finish %1: %2").arg(job.request.destination, a.file->errorString()));
+    if (a.sinkActive) {
+        QString message;
+        const NetError ended = job.request.sink->end(message);
+        if (ended != NetError::None)
+            return failAttempt(job, ended, message);
+        a.sinkActive = false;
+    }
     Outcome outcome;
     outcome.url = a.url;
     outcome.httpStatus = a.httpStatus;
@@ -575,6 +602,10 @@ void Downloader::discardAttempt(Job &job)
     }
     if (a.file)
         a.file->cancelWriting();
+    if (a.sinkActive) {
+        a.sinkActive = false;
+        job.request.sink->abort();
+    }
     job.attempt.reset();
     if (job.slot) {
         job.slot->job = 0;

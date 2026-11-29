@@ -106,7 +106,7 @@ private slots:
         QStringList names;
         for (const QJsonValue &command : commands)
             names.append(command.toObject().value(QStringLiteral("name")).toString());
-        QCOMPARE(names, (QStringList{QStringLiteral("help"), QStringLiteral("version"), QStringLiteral("plan")}));
+        QCOMPARE(names, (QStringList{QStringLiteral("help"), QStringLiteral("version"), QStringLiteral("plan"), QStringLiteral("store")}));
     }
 
     void errorsExitWithOneOnStandardError_data()

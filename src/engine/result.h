@@ -36,6 +36,9 @@ enum class ErrorKind : quint8 {
     Ambiguous,
     // The input or something it declares is larger than the limit for it.
     TooLarge,
+    // A local file or directory could not be created, read, written or
+    // renamed: the fault is here, not in the data.
+    Io,
 };
 
 struct Error {

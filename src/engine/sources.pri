@@ -5,6 +5,7 @@
 HEADERS += \
     $$PWD/archiveindex.h \
     $$PWD/blte.h \
+    $$PWD/bltestream.h \
     $$PWD/bpsv.h \
     $$PWD/bytereader.h \
     $$PWD/cdnurl.h \
@@ -14,6 +15,7 @@ HEADERS += \
     $$PWD/installmanifest.h \
     $$PWD/installplan.h \
     $$PWD/md5.h \
+    $$PWD/objectstore.h \
     $$PWD/result.h \
     $$PWD/tactconfig.h \
     $$PWD/tactsource.h \
@@ -24,6 +26,7 @@ HEADERS += \
 SOURCES += \
     $$PWD/archiveindex.cpp \
     $$PWD/blte.cpp \
+    $$PWD/bltestream.cpp \
     $$PWD/bpsv.cpp \
     $$PWD/bytereader.cpp \
     $$PWD/cdnurl.cpp \
@@ -33,6 +36,7 @@ SOURCES += \
     $$PWD/installmanifest.cpp \
     $$PWD/installplan.cpp \
     $$PWD/md5.cpp \
+    $$PWD/objectstore.cpp \
     $$PWD/tactconfig.cpp \
     $$PWD/tactsource.cpp \
     $$PWD/textfields.cpp \

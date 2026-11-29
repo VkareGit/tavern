@@ -1,0 +1,653 @@
+// Fetching a build's objects (src/fetch), task 24, against the scripted
+// local server of tests/net serving the recorded build
+// fixtures/ngdp/37.0.2.256589.255790-eu: the patch tables, both configs,
+// the encoding table, the install manifest, the three recorded archive
+// indexes, the two recorded archive members at their real offsets and the
+// recorded loose object. Nothing here touches the internet.
+//
+// Blizzard's keys are the referee: the plan over the network must equal the
+// plan from the recording, and the three sample files must come out of the
+// store with the content keys the install manifest gives. Then the ways a
+// mirror goes wrong (a dropped body, wrong bytes at the right length, a
+// 404), each shown to keep a bad object out of the store while a retry or
+// the next mirror recovers; cancellation; the parallel limit; progress; and
+// coalesced ranges.
+
+#include <QDirIterator>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QRandomGenerator>
+#include <QTemporaryDir>
+#include <QtTest>
+
+#include <zlib.h>
+
+#include "archivelocator.h"
+#include "cdnurl.h"
+#include "contentfetcher.h"
+#include "fetch.h"
+#include "fixtures.h"
+#include "installplan.h"
+#include "networksource.h"
+#include "objectstore.h"
+#include "tactsource.h"
+#include "testserver.h"
+
+using namespace tavern;
+using tavern::test::Script;
+using tavern::test::TestServer;
+using tavern::test::fixturePath;
+using tavern::test::recordedBuild;
+using tavern::test::recordedFile;
+using namespace std::chrono_literals;
+
+namespace {
+
+// Binds the result once: QVERIFY2 evaluates its message even on success.
+#define VERIFY_OK(expression)                                                                                    \
+    do {                                                                                                         \
+        const auto &verifyOk = (expression);                                                                     \
+        QVERIFY2(verifyOk.ok(), verifyOk.ok() ? "" : qPrintable(verifyOk.error().message));                     \
+    } while (false)
+
+const QString cdnPathOfRecording = QStringLiteral("tpr/hs");
+
+net::Settings quick(int parallel = 4)
+{
+    net::Settings settings;
+    settings.parallel = parallel;
+    settings.connectTimeout = 3000ms;
+    settings.stallTimeout = 3000ms;
+    settings.retries = 2;
+    settings.retryDelay = 10ms;
+    settings.maxRetryDelay = 50ms;
+    settings.retryJitter = 0;
+    settings.progressInterval = 0ms;
+    return settings;
+}
+
+QByteArray urlPath(const QString &url)
+{
+    return QUrl(url).path().toLatin1();
+}
+
+QJsonArray recordedFiles()
+{
+    return QJsonDocument::fromJson(recordedFile(QStringLiteral("index.json"))).object().value(QLatin1String("files")).toArray();
+}
+
+// Every recorded response under the path it was recorded from; the archive
+// members as slices of their archives at their real offsets.
+void serveRecording(TestServer &server)
+{
+    for (const QJsonValue &value : recordedFiles()) {
+        const QJsonObject file = value.toObject();
+        const QByteArray body = recordedFile(file.value(QLatin1String("file")).toString());
+        QVERIFY(!body.isEmpty());
+        const QByteArray path = urlPath(file.value(QLatin1String("url")).toString());
+        const QString role = file.value(QLatin1String("role")).toString();
+        if (role == QLatin1String("selected archive range")) {
+            // "bytes first-last/complete"
+            const QString range = file.value(QLatin1String("content_range")).toString();
+            const QStringList parts = range.mid(6).split(QRegularExpression(QStringLiteral("[-/]")));
+            Script script;
+            script.body = body;
+            script.bodyOffset = parts.at(0).toLongLong();
+            script.completeLength = parts.at(2).toLongLong();
+            server.route(path.startsWith("/") ? path : "/" + path, script);
+            continue;
+        }
+        // The recording used us.patch.battle.net:1119/hsb/...; the local
+        // server answers the same paths.
+        server.route(path, Script{.body = body});
+    }
+}
+
+NetworkSourceOptions optionsFor(const TestServer &server, int parallel = 4)
+{
+    NetworkSourceOptions options;
+    options.patchService = {server.base()};
+    options.region = QStringLiteral("eu");
+    options.cdnMirrors = {server.base()};
+    options.settings = quick(parallel);
+    return options;
+}
+
+qsizetype filesUnder(const QString &directory)
+{
+    qsizetype count = 0;
+    QDirIterator it(directory, QDir::Files | QDir::Hidden | QDir::System, QDirIterator::Subdirectories);
+    while (it.hasNext()) {
+        it.next();
+        ++count;
+    }
+    return count;
+}
+
+void appendU32(QByteArray &out, quint32 value)
+{
+    for (int shift = 24; shift >= 0; shift -= 8)
+        out.append(static_cast<char>((value >> shift) & 0xff));
+}
+
+QByteArray randomBytes(qsizetype size, quint32 seed)
+{
+    QByteArray data(size, Qt::Uninitialized);
+    QRandomGenerator generator(seed);
+    for (char &byte : data)
+        byte = char(generator.bounded(256));
+    return data;
+}
+
+// A synthetic object: content cut into chunks of `chunkSize`, alternately
+// stored and zlib, framed with a 0x0f table.
+struct Synthetic {
+    QByteArray content;
+    QByteArray encoded;
+    ObjectRequest request;
+};
+
+Synthetic makeObject(qsizetype size, quint32 seed, qsizetype chunkSize = 16 * 1024)
+{
+    Synthetic object;
+    object.content = randomBytes(size, seed);
+    // Make every other chunk compressible.
+    for (qsizetype i = chunkSize; i < size; i += 2 * chunkSize)
+        for (qsizetype n = i; n < std::min(size, i + chunkSize); ++n)
+            object.content[n] = char('a' + n % 7);
+    QByteArray table;
+    QByteArray body;
+    int count = 0;
+    for (qsizetype at = 0; at < size || count == 0; at += chunkSize, ++count) {
+        const QByteArray part = object.content.mid(at, chunkSize);
+        QByteArray chunk;
+        if (count % 2 == 1) {
+            uLongf bound = compressBound(uLong(part.size()));
+            QByteArray z(qsizetype(bound), Qt::Uninitialized);
+            compress2(reinterpret_cast<Bytef *>(z.data()), &bound, reinterpret_cast<const Bytef *>(part.data()), uLong(part.size()), 6);
+            z.resize(qsizetype(bound));
+            chunk = QByteArray(1, 'Z') + z;
+        } else {
+            chunk = QByteArray(1, 'N') + part;
+        }
+        appendU32(table, quint32(chunk.size()));
+        appendU32(table, quint32(part.size()));
+        const Md5 sum = md5Of(chunk);
+        table.append(reinterpret_cast<const char *>(sum.data()), 16);
+        body += chunk;
+        if (at + chunkSize >= size)
+            break;
+    }
+    ++count;
+    QByteArray header("BLTE");
+    appendU32(header, quint32(12 + table.size()));
+    header.append('\x0f');
+    header.append(static_cast<char>((count >> 16) & 0xff));
+    header.append(static_cast<char>((count >> 8) & 0xff));
+    header.append(static_cast<char>(count & 0xff));
+    header += table;
+    object.encoded = header + body;
+    object.request = ObjectRequest{md5Of(object.content), md5Of(header), quint64(size), quint64(object.encoded.size())};
+    return object;
+}
+
+QByteArray loosePath(const Md5 &encodingKey)
+{
+    return "/" + cdnPath(cdnPathOfRecording, CdnArea::Data, encodingKey)->toLatin1();
+}
+
+QByteArray flipped(QByteArray data, qsizetype at)
+{
+    if (at < 0 || at >= data.size())
+        qFatal("flipped: offset %lld outside %lld bytes", static_cast<long long>(at), static_cast<long long>(data.size()));
+    data[at] = static_cast<char>(data.at(at) ^ 0x20);
+    return data;
+}
+
+FetchOptions fetchOptions(qint64 coalesceGap = -1)
+{
+    FetchOptions options;
+    options.cdnPath = cdnPathOfRecording;
+    options.coalesceGap = coalesceGap;
+    options.progressIntervalMs = 0;
+    return options;
+}
+
+// An archive of `count` synthetic objects laid back to back with `gap`
+// bytes of filler between them, and the fetch items for them.
+struct Archive {
+    Md5 name{};
+    QByteArray body;
+    QList<Synthetic> objects;
+    QList<FetchItem> items;
+};
+
+Archive makeArchive(int count, qsizetype gap, quint32 seed)
+{
+    Archive archive;
+    archive.name = md5Of(QByteArray("archive ") + QByteArray::number(seed));
+    for (int i = 0; i < count; ++i) {
+        Synthetic object = makeObject(qsizetype(1000 + (i * 7919) % 40000), seed * 100 + quint32(i));
+        const quint64 offset = quint64(archive.body.size());
+        archive.body += object.encoded;
+        archive.body += QByteArray(gap, '\xee');
+        archive.items.append(FetchItem{object.request, ArchiveLocation{archive.name, offset, quint64(object.encoded.size())}});
+        archive.objects.append(std::move(object));
+    }
+    return archive;
+}
+
+QByteArray archivePath(const Md5 &name)
+{
+    return "/" + cdnPath(cdnPathOfRecording, CdnArea::Data, name)->toLatin1();
+}
+
+} // namespace
+
+class TestFetch : public QObject {
+    Q_OBJECT
+
+private slots:
+    void init();
+    void cleanup();
+
+    void planOverTheNetworkEqualsRecording();
+    void storeKeepsTheMetadata();
+    void indexesAreFetchedProvenAndCached();
+    void corruptIndexNeverEntersTheStore();
+    void threeRecordedSamplesEndToEnd();
+    void droppedBodyIsRetried();
+    void wrongBytesRightLengthNeverStored();
+    void wrongBytesOnEveryAttemptFails();
+    void notFoundOnOneMirrorUsesTheNext();
+    void wrongArchiveMemberIsRefetched();
+    void parallelLimitAndProgress();
+    void cancelLeavesNothing();
+    void storedObjectsAreNotFetched();
+    void coalescedRanges();
+    void sinkAndDestinationAreExclusive();
+
+private:
+    std::unique_ptr<QTemporaryDir> m_dir;
+    std::unique_ptr<TestServer> m_server;
+    std::optional<ObjectStore> m_store;
+    QString storeRoot() const { return m_dir->filePath(QStringLiteral("store")); }
+};
+
+void TestFetch::init()
+{
+    m_dir = std::make_unique<QTemporaryDir>();
+    QVERIFY(m_dir->isValid());
+    m_server = std::make_unique<TestServer>();
+    QVERIFY(m_server->listen());
+    auto store = ObjectStore::open(storeRoot());
+    VERIFY_OK(store);
+    m_store.emplace(std::move(*store));
+}
+
+void TestFetch::cleanup()
+{
+    m_store.reset();
+    m_server.reset();
+    m_dir.reset();
+}
+
+void TestFetch::planOverTheNetworkEqualsRecording()
+{
+    serveRecording(*m_server);
+    NetworkSource network(optionsFor(*m_server));
+    const auto overNetwork = planInstall(network, PlanRequest{QStringLiteral("eu"), QStringLiteral("enUS")});
+    VERIFY_OK(overNetwork);
+    RecordedSource recorded(fixturePath(QLatin1String(recordedBuild)));
+    const auto fromRecording = planInstall(recorded, PlanRequest{QStringLiteral("eu"), QStringLiteral("enUS")});
+    VERIFY_OK(fromRecording);
+    QCOMPARE(overNetwork->files.size(), 5390);
+    QCOMPARE(overNetwork->files.size(), fromRecording->files.size());
+    for (qsizetype i = 0; i < overNetwork->files.size(); ++i) {
+        QCOMPARE(overNetwork->files.at(i).path, fromRecording->files.at(i).path);
+        QCOMPARE(overNetwork->files.at(i).contentKey, fromRecording->files.at(i).contentKey);
+        QCOMPARE(overNetwork->files.at(i).encodingKey, fromRecording->files.at(i).encodingKey);
+    }
+    // versions, cdns, two configs, encoding table, install manifest.
+    QCOMPARE(network.networkRequests(), 6);
+    QCOMPARE(m_server->hitCount("/hsb/cdns"), 1);
+}
+
+void TestFetch::storeKeepsTheMetadata()
+{
+    serveRecording(*m_server);
+    {
+        NetworkSource network(optionsFor(*m_server), &*m_store);
+        VERIFY_OK(planInstall(network, PlanRequest{QStringLiteral("eu"), QStringLiteral("enUS")}));
+        QCOMPARE(network.storeHits(), 0);
+    }
+    const auto usage = m_store->usage();
+    QCOMPARE(usage->config.objects, 2);
+    QCOMPARE(usage->encoded.objects, 2);
+    NetworkSource again(optionsFor(*m_server), &*m_store);
+    VERIFY_OK(planInstall(again, PlanRequest{QStringLiteral("eu"), QStringLiteral("enUS")}));
+    // Only the two patch tables, which say what is current, go out again.
+    QCOMPARE(again.networkRequests(), 2);
+    QCOMPARE(again.storeHits(), 4);
+}
+
+void TestFetch::indexesAreFetchedProvenAndCached()
+{
+    serveRecording(*m_server);
+    const QList<Md5> archives = {*md5FromHex(u"01a1eb34da1545335a6de51713f60a47"), *md5FromHex(u"76ac32f6a96482834d4b2e5e55a117cd"),
+                                 *md5FromHex(u"839fbe893e28e1e82cd1b8f22b45821c")};
+    NetworkSource network(optionsFor(*m_server), &*m_store);
+    const auto locator = network.locateArchives(archives);
+    VERIFY_OK(locator);
+    QCOMPARE(locator->archiveCount(), 3);
+    // doc-3: 1 056 entries in the first index; the other two are recorded
+    // for the two sample files.
+    QVERIFY(locator->entryCount() > 1056);
+    const auto first = locator->find(*md5FromHex(u"0034e0ff2f918568f7ca8fe32732939d"));
+    QVERIFY(first);
+    QCOMPARE(first->offset, quint64(165445187));
+    QCOMPARE(first->size, quint64(55204));
+    const auto pkgInfo = locator->find(*md5FromHex(u"eed2d3c5f9831e604fa1a8d8b9526bcd"));
+    QVERIFY(pkgInfo);
+    QCOMPARE(pkgInfo->archive, archives.at(2));
+    QCOMPARE(pkgInfo->offset, quint64(268435388));
+    QCOMPARE(pkgInfo->size, quint64(51));
+    QVERIFY(!locator->find(*md5FromHex(u"40563c9104d6e73f4fb15e288213aba7")));
+    QCOMPARE(m_store->usage()->index.objects, 3);
+
+    NetworkSource again(optionsFor(*m_server), &*m_store);
+    VERIFY_OK(again.locateArchives(archives));
+    QCOMPARE(again.storeHits(), 3);
+    QCOMPARE(m_server->hitCount(urlPath(QStringLiteral("/tpr/hs/data/01/a1/01a1eb34da1545335a6de51713f60a47.index"))), 1);
+}
+
+void TestFetch::corruptIndexNeverEntersTheStore()
+{
+    serveRecording(*m_server);
+    const Md5 archive = *md5FromHex(u"76ac32f6a96482834d4b2e5e55a117cd");
+    const QByteArray good = recordedFile(QStringLiteral("76ac32f6a96482834d4b2e5e55a117cd.index"));
+    const QByteArray path = "/tpr/hs/data/76/ac/76ac32f6a96482834d4b2e5e55a117cd.index";
+    // An entry changed: same length, so only the proof can tell.
+    m_server->route(path, Script{.body = flipped(good, 100)});
+    NetworkSource network(optionsFor(*m_server), &*m_store);
+    const auto failed = network.locateArchives({archive});
+    QVERIFY(!failed);
+    QVERIFY2(failed.error().message.contains(QLatin1String("mismatch")), qPrintable(failed.error().message));
+    // 1 try + 2 retries, every one refused.
+    QCOMPARE(m_server->hitCount(path), 3);
+    QVERIFY(!m_store->contains(StoreArea::Index, archive));
+    // The second answer is right: the retry recovers.
+    m_server->route(path, QList<Script>{Script{.body = flipped(good, 100)}, Script{.body = good}});
+    NetworkSource again(optionsFor(*m_server), &*m_store);
+    VERIFY_OK(again.locateArchives({archive}));
+    QVERIFY(m_store->contains(StoreArea::Index, archive));
+}
+
+// The three files whose objects bin/record-fixtures kept: a PkgInfo of the
+// browser (zlib, inside archive 839f...), a texture bundle (stored, inside
+// archive 76ac...) and a sound bundle (a 2 MB loose object). Each is found
+// through the plan and the indexes, fetched, decoded into the store and
+// compared with the content key Blizzard's manifest gives.
+void TestFetch::threeRecordedSamplesEndToEnd()
+{
+    serveRecording(*m_server);
+    NetworkSource network(optionsFor(*m_server), &*m_store);
+    const auto plan = planInstall(network, PlanRequest{QStringLiteral("eu"), QStringLiteral("enUS")});
+    VERIFY_OK(plan);
+    const auto locator = network.locateArchives({*md5FromHex(u"76ac32f6a96482834d4b2e5e55a117cd"), *md5FromHex(u"839fbe893e28e1e82cd1b8f22b45821c")});
+    VERIFY_OK(locator);
+
+    QSet<QString> samplePaths;
+    for (const QJsonValue &value : recordedFiles())
+        if (value.toObject().contains(QLatin1String("for_path")))
+            samplePaths.insert(value.toObject().value(QLatin1String("for_path")).toString());
+    QCOMPARE(samplePaths.size(), 3);
+    QList<FetchItem> items;
+    int inArchives = 0;
+    for (const PlannedFile &file : plan->files) {
+        if (!samplePaths.contains(file.source))
+            continue;
+        items.append(locateItem(ObjectRequest{file.contentKey, file.encodingKey, file.size, file.encodedSize}, *locator));
+        inArchives += items.last().archive ? 1 : 0;
+    }
+    QCOMPARE(items.size(), 3);
+    QCOMPARE(inArchives, 2);
+
+    QList<FetchProgress> seen;
+    const FetchReport report = fetchContent(**network.cdnDownloader(), *m_store, items, fetchOptions(),
+                                            [&](const FetchProgress &progress, ContentFetcher &) { seen.append(progress); });
+    QVERIFY2(report.ok(), qPrintable(report.failures.isEmpty() ? QString() : report.failures.front().message));
+    QCOMPARE(report.progress.filesTotal, 3);
+    QCOMPARE(report.progress.filesDone, 3);
+    QCOMPARE(report.progress.bytesTotal, qint64(8 + 2119 + 2103684));
+    QCOMPARE(report.progress.bytesDone, report.progress.bytesTotal);
+    QCOMPARE(report.progress.bytesReceived, qint64(51 + 2156 + 2104521));
+    QVERIFY(!seen.isEmpty());
+    QCOMPARE(seen.last().filesDone, 3);
+    for (const FetchItem &item : items) {
+        const auto stored = m_store->read(StoreArea::Content, item.object.contentKey);
+        VERIFY_OK(stored);
+        QCOMPARE(md5Of(*stored), item.object.contentKey);
+        QCOMPARE(quint64(stored->size()), item.object.contentSize);
+    }
+    QCOMPARE(filesUnder(storeRoot() + QStringLiteral("/tmp")), 0);
+}
+
+void TestFetch::droppedBodyIsRetried()
+{
+    const Synthetic object = makeObject(300000, 1);
+    Script dropped{.body = object.encoded, .sendBytes = 1000};
+    m_server->route(loosePath(object.request.encodingKey), QList<Script>{dropped, Script{.body = object.encoded}});
+    net::Downloader downloader({m_server->base()}, quick());
+    const FetchReport report = fetchContent(downloader, *m_store, {FetchItem{object.request, {}}}, fetchOptions());
+    QVERIFY(report.ok());
+    QCOMPARE(m_server->hitCount(loosePath(object.request.encodingKey)), 2);
+    QCOMPARE(*m_store->read(StoreArea::Content, object.request.contentKey), object.content);
+    QCOMPARE(filesUnder(storeRoot() + QStringLiteral("/tmp")), 0);
+}
+
+// Mirror A serves the object with one byte changed (the right length, so the
+// download layer cannot tell); mirror B serves it right. The bad body fails
+// its proof while it streams, A is demoted, B is tried and the object is
+// stored once, correct.
+void TestFetch::wrongBytesRightLengthNeverStored()
+{
+    TestServer good;
+    QVERIFY(good.listen());
+    // In the chunk table, in the middle of the chunks, the last byte.
+    for (const double where : {-1.0, 0.5, 1.0}) {
+        const Synthetic object = makeObject(300000, quint32(where * 10 + 20));
+        const qsizetype at = where < 0 ? 20 : std::min(object.encoded.size() - 1, qsizetype(where * double(object.encoded.size())));
+        const QByteArray path = loosePath(object.request.encodingKey);
+        m_server->route(path, Script{.body = flipped(object.encoded, at)});
+        good.route(path, Script{.body = object.encoded});
+        net::Downloader downloader({m_server->base(), good.base()}, quick());
+        const FetchReport report = fetchContent(downloader, *m_store, {FetchItem{object.request, {}}}, fetchOptions());
+        QVERIFY2(report.ok(), qPrintable(report.failures.isEmpty() ? QString() : report.failures.front().message));
+        QCOMPARE(m_server->hitCount(path), 1);
+        QCOMPARE(good.hitCount(path), 1);
+        QCOMPARE(*m_store->read(StoreArea::Content, object.request.contentKey), object.content);
+        QCOMPARE(downloader.mirrorOrder().front(), good.base());
+    }
+    QCOMPARE(filesUnder(storeRoot() + QStringLiteral("/tmp")), 0);
+}
+
+void TestFetch::wrongBytesOnEveryAttemptFails()
+{
+    const Synthetic object = makeObject(100000, 7);
+    const QByteArray path = loosePath(object.request.encodingKey);
+    m_server->route(path, Script{.body = flipped(object.encoded, object.encoded.size() - 1)});
+    net::Downloader downloader({m_server->base()}, quick());
+    const FetchReport report = fetchContent(downloader, *m_store, {FetchItem{object.request, {}}}, fetchOptions());
+    QVERIFY(!report.ok());
+    QCOMPARE(report.failures.size(), 1);
+    QCOMPARE(report.failures.front().kind, net::NetError::Mismatch);
+    QVERIFY2(report.failures.front().message.contains(QLatin1String("checksum")), qPrintable(report.failures.front().message));
+    QCOMPARE(report.progress.filesFailed, 1);
+    QCOMPARE(m_server->hitCount(path), 3);
+    QVERIFY(!m_store->contains(StoreArea::Content, object.request.contentKey));
+    QCOMPARE(m_store->usage()->content.objects, 0);
+    QCOMPARE(filesUnder(storeRoot() + QStringLiteral("/tmp")), 0);
+}
+
+void TestFetch::notFoundOnOneMirrorUsesTheNext()
+{
+    TestServer second;
+    QVERIFY(second.listen());
+    const Synthetic object = makeObject(50000, 8);
+    const QByteArray path = loosePath(object.request.encodingKey);
+    second.route(path, Script{.body = object.encoded});
+    // The first server has no route: 404.
+    net::Downloader downloader({m_server->base(), second.base()}, quick());
+    const FetchReport report = fetchContent(downloader, *m_store, {FetchItem{object.request, {}}}, fetchOptions());
+    QVERIFY(report.ok());
+    QCOMPARE(m_server->hitCount(path), 1);
+    QCOMPARE(second.hitCount(path), 1);
+    QVERIFY(m_store->contains(StoreArea::Content, object.request.contentKey));
+}
+
+void TestFetch::wrongArchiveMemberIsRefetched()
+{
+    Archive archive = makeArchive(5, 100, 3);
+    const FetchItem &victim = archive.items.at(2);
+    // The server routes by path, not by range: the first five answers come
+    // from a copy of the archive with one byte of the victim changed, so the
+    // victim's first range fails its proof and only its retry (the sixth
+    // answer, from the right copy) stores it. The other four members are
+    // not touched by the change and are stored at the first try.
+    Script bad{.body = flipped(archive.body, qsizetype(victim.archive->offset + victim.archive->size - 1))};
+    m_server->route(archivePath(archive.name), QList<Script>{bad, bad, bad, bad, bad, Script{.body = archive.body}});
+    net::Downloader downloader({m_server->base()}, quick(1));
+    const FetchReport report = fetchContent(downloader, *m_store, archive.items, fetchOptions());
+    QVERIFY(report.ok());
+    QCOMPARE(report.requests, 5);
+    QCOMPARE(m_server->hitCount(archivePath(archive.name)), 6);
+    for (const Synthetic &object : std::as_const(archive.objects))
+        QCOMPARE(*m_store->read(StoreArea::Content, object.request.contentKey), object.content);
+}
+
+void TestFetch::parallelLimitAndProgress()
+{
+    QList<FetchItem> items;
+    qint64 total = 0;
+    for (quint32 i = 0; i < 40; ++i) {
+        const Synthetic object = makeObject(qsizetype(20000 + i * 1000), 100 + i);
+        m_server->route(loosePath(object.request.encodingKey), Script{.body = object.encoded, .headerDelayMs = 20});
+        items.append(FetchItem{object.request, {}});
+        total += qint64(object.request.contentSize);
+    }
+    net::Downloader downloader({m_server->base()}, quick(3));
+    QList<FetchProgress> seen;
+    const FetchReport report = fetchContent(downloader, *m_store, items, fetchOptions(),
+                                            [&](const FetchProgress &progress, ContentFetcher &) { seen.append(progress); });
+    QVERIFY(report.ok());
+    QCOMPARE(m_server->maxConcurrent(), 3);
+    QCOMPARE(report.progress.filesDone, 40);
+    QCOMPARE(report.progress.bytesDone, total);
+    QCOMPARE(report.progress.bytesTotal, total);
+    for (qsizetype i = 1; i < seen.size(); ++i) {
+        QVERIFY(seen.at(i).filesDone >= seen.at(i - 1).filesDone);
+        QVERIFY(seen.at(i).bytesDone >= seen.at(i - 1).bytesDone);
+        QVERIFY(seen.at(i).bytesReceived >= seen.at(i - 1).bytesReceived);
+    }
+    QCOMPARE(seen.last().filesDone, 40);
+}
+
+void TestFetch::cancelLeavesNothing()
+{
+    QList<FetchItem> items;
+    for (quint32 i = 0; i < 6; ++i) {
+        const Synthetic object = makeObject(200000, 200 + i);
+        // 2 KB every 10 ms: far from done when the cancel comes.
+        m_server->route(loosePath(object.request.encodingKey),
+                        Script{.body = object.encoded, .trickleIntervalMs = 10, .trickleBytes = 2048});
+        items.append(FetchItem{object.request, {}});
+    }
+    net::Downloader downloader({m_server->base()}, quick(3));
+    QElapsedTimer clock;
+    clock.start();
+    const FetchReport report = fetchContent(downloader, *m_store, items, fetchOptions(),
+                                            [&](const FetchProgress &progress, ContentFetcher &fetcher) {
+                                                if (progress.bytesReceived > 20000)
+                                                    fetcher.cancel();
+                                            });
+    QVERIFY(report.cancelled);
+    QVERIFY(!report.ok());
+    QCOMPARE(report.failures.size(), 0);
+    QCOMPARE(report.progress.filesDone, 0);
+    QVERIFY2(clock.elapsed() < 2000, qPrintable(QString::number(clock.elapsed())));
+    QCOMPARE(m_store->usage()->content.objects, 0);
+    QCOMPARE(filesUnder(storeRoot() + QStringLiteral("/tmp")), 0);
+    QCOMPARE(downloader.unfinished(), 0);
+}
+
+void TestFetch::storedObjectsAreNotFetched()
+{
+    const Synthetic object = makeObject(10000, 9);
+    m_server->route(loosePath(object.request.encodingKey), Script{.body = object.encoded});
+    net::Downloader downloader({m_server->base()}, quick());
+    // The same content twice (two paths, one object) and once more later.
+    QVERIFY(fetchContent(downloader, *m_store, {FetchItem{object.request, {}}, FetchItem{object.request, {}}}, fetchOptions()).ok());
+    QCOMPARE(m_server->hitCount(loosePath(object.request.encodingKey)), 1);
+    const FetchReport again = fetchContent(downloader, *m_store, {FetchItem{object.request, {}}}, fetchOptions());
+    QVERIFY(again.ok());
+    QCOMPARE(again.requests, 0);
+    QCOMPARE(again.progress.filesAlreadyStored, 1);
+    QCOMPARE(m_server->hitCount(loosePath(object.request.encodingKey)), 1);
+}
+
+// 30 objects of one archive with 200 bytes between them: fetched one by
+// one, then as spans of at most 256 KB with a gap allowance of 1 KB, where
+// the first answer has one member changed. Every object is stored right
+// either way; the spans need a handful of requests instead of 30.
+void TestFetch::coalescedRanges()
+{
+    Archive archive = makeArchive(30, 200, 4);
+    FetchOptions options = fetchOptions(1024);
+    options.maxSpanBytes = 256 * 1024;
+    // The spans the fetcher will form (members are 200 bytes apart, so only
+    // the size limit cuts): counted here so the script below can be exact.
+    int spans = 0;
+    quint64 spanStart = 0;
+    for (qsizetype i = 0; i < archive.items.size(); ++i) {
+        const ArchiveLocation &at = *archive.items.at(i).archive;
+        if (i == 0 || at.offset + at.size - spanStart > quint64(options.maxSpanBytes)) {
+            ++spans;
+            spanStart = at.offset;
+        }
+    }
+    // The last member is the victim, so it is in the last span; with one
+    // connection the spans go out in offset order. Every answer up to and
+    // including the last span's first has the victim's byte changed; only
+    // that span fails its proof, and its retry gets the right archive.
+    const FetchItem &victim = archive.items.last();
+    const Script bad{.body = flipped(archive.body, qsizetype(victim.archive->offset + 40))};
+    QList<Script> answers(spans, bad);
+    answers.append(Script{.body = archive.body});
+    m_server->route(archivePath(archive.name), answers);
+    net::Downloader downloader({m_server->base()}, quick(1));
+    const FetchReport report = fetchContent(downloader, *m_store, archive.items, options);
+    QVERIFY2(report.ok(), qPrintable(report.failures.isEmpty() ? QString() : report.failures.front().message));
+    QCOMPARE(report.requests, qint64(spans));
+    QVERIFY2(spans < 10, qPrintable(QString::number(spans)));
+    QCOMPARE(m_server->hitCount(archivePath(archive.name)), spans + 1);
+    for (const Synthetic &object : std::as_const(archive.objects))
+        QCOMPARE(*m_store->read(StoreArea::Content, object.request.contentKey), object.content);
+    QCOMPARE(filesUnder(storeRoot() + QStringLiteral("/tmp")), 0);
+    qInfo("30 members in %d coalesced requests", spans);
+}
+
+void TestFetch::sinkAndDestinationAreExclusive()
+{
+    net::Downloader downloader({m_server->base()}, quick());
+    net::Request request;
+    request.path = QStringLiteral("x");
+    request.destination = m_dir->filePath(QStringLiteral("file"));
+    request.sink = std::make_shared<ProvingMemorySink>(100, [](QByteArrayView) { return Status{}; });
+    const net::Outcome outcome = net::fetch(downloader, request);
+    QCOMPARE(outcome.error, net::NetError::InvalidRequest);
+}
+
+QTEST_GUILESS_MAIN(TestFetch)
+#include "tst_fetch.moc"
