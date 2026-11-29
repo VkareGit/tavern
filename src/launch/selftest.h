@@ -144,6 +144,15 @@ QJsonObject toJson(const LaunchFailure &failure);
 QJsonObject toJson(const ExitReport &report);
 
 // The stage markers and the failure markers, for the tests.
+// Moves the directory `from` to `to` (which must not exist): one rename
+// where it can, else (across file systems) a copy of the whole tree, every
+// file read back and compared, and only then is `from` removed. Plain files
+// and directories only: anything else (a symlink, a socket, a FIFO), a part
+// that cannot be copied or a copy that differs leaves `from` as it was and
+// removes the partial copy (DRAFT-54). Returns whether it moved; `why` says
+// what stopped it. `tryRename` false goes straight to the copy (tests).
+bool moveDirectoryTree(const QString &from, const QString &to, QString *why = nullptr, bool tryRename = true);
+
 const std::vector<StageTime> &selfTestStages();
 const QStringList &failureMarkers();
 

@@ -6,12 +6,13 @@
 // players' forum posts from 2022 because the earlier launcher's logs hide the
 // query).
 //
-// What is kept: the scheme, the host and port, whether the path is empty,
-// "/" or something else (only its length then), and the NAMES of the query
-// fields in their order. Never a value: a field name is kept only if it
-// looks like a name (letters, digits, "_", "-", "."; at most 64 characters),
-// so even a malformed query whose "name" is really a value cannot be copied
-// into the record.
+// What is kept (DRAFT-49: nothing free-form from the address): the scheme
+// if it is a callback scheme, the host if it is "localhost", the port as a
+// number, whether the path is empty, "/" or something else, and the NAMES
+// of the query fields in their order, each from a closed list (the fields
+// card doc-7 names: ST, STT, accountId, flowTrackingId, flow_type); any
+// other scheme, host, path or field name is the fixed label "<other>".
+// Never a value, never a part of the path.
 
 #include <QByteArrayView>
 #include <QJsonObject>
@@ -24,7 +25,7 @@ struct CallbackShape {
     QString scheme;
     QString host;
     int port = -1;
-    // "", "/" or "<other, N characters>".
+    // "", "/" or "<other>".
     QString path;
     QStringList fieldNames;
     // Whether the address had a fragment (#...); its contents are not kept.

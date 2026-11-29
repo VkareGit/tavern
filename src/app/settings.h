@@ -57,6 +57,7 @@ public:
         BadVariableName,  // NAME is not letters, digits and _ (not starting with a digit)
         ReservedVariable, // Tavern sets this one itself (HOME, USER, XDG_*_HOME)
         DuplicateVariable,
+        LineBreak,        // the command prefix holds a line break, NUL or other control character
     };
     Q_ENUM(Problem)
 
@@ -243,9 +244,13 @@ public:
 
     static SettingsIssue checkCommandPrefix(const QString &prefix);
     static SettingsIssue checkEnvironment(const QString &text);
-    // The words of a command prefix as a shell would split them (quotes and
-    // backslashes); only meaningful when checkCommandPrefix() is ok.
+    // The words of a command prefix as the launch splits them
+    // (launch::splitCommandPrefix: quotes and backslashes, words separated by
+    // spaces and tabs); empty when checkCommandPrefix() is not ok.
     static QStringList splitCommandPrefix(const QString &prefix);
+    // The environment text as NAME=value entries for the launch: blank lines
+    // and # comments skipped, as checkEnvironment() reads them.
+    static QStringList environmentEntries(const QString &text);
     static QStringList reservedVariables();
 
 signals:

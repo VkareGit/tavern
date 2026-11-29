@@ -391,7 +391,15 @@ Result<std::vector<NativeImport>> readNativeImports(QByteArrayView image)
             method = *name;
         }
         // An empty import name means the entry point is the method's name.
-        imports.push_back(NativeImport{*module, entry->isEmpty() ? method : *entry, method});
+        const QString entryPoint = entry->isEmpty() ? method : *entry;
+        // ECMA-335 II.22.22 and II.22.31: both names are non-empty strings.
+        // Without them the row names nothing Mono could look up, and the
+        // stand-in check would ask the stand-ins for a function called ""
+        // (found by fuzz_managedimports).
+        if (module->isEmpty() || entryPoint.isEmpty())
+            return malformed(QStringLiteral("ImplMap row %1 has no %2").arg(row).arg(module->isEmpty() ? QStringLiteral("module name")
+                                                                                                         : QStringLiteral("entry point")));
+        imports.push_back(NativeImport{*module, entryPoint, method});
     }
     return imports;
 }

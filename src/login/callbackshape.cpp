@@ -1,6 +1,7 @@
 #include "callbackshape.h"
 
 #include "atomicfile.h"
+#include "loginpolicy.h"
 
 #include <QDateTime>
 #include <QDir>
@@ -14,7 +15,6 @@ namespace tavern::login {
 
 namespace {
 
-constexpr qsizetype maxNameLength = 64;
 constexpr qsizetype maxFields = 32;
 constexpr qint64 maxRecordSize = 64 * 1024;
 
@@ -34,6 +34,18 @@ bool looksLikeName(QByteArrayView text, qsizetype limit)
     return true;
 }
 
+// The fields card doc-7 names; recorded by name, every other one as
+// "<other>".
+bool knownField(QByteArrayView name)
+{
+    for (const char *known : {"ST", "STT", "accountId", "flowTrackingId", "flow_type"})
+        if (name == QByteArrayView(known))
+            return true;
+    return false;
+}
+
+const QString other = QStringLiteral("<other>");
+
 } // namespace
 
 CallbackShape describeCallback(QByteArrayView url)
@@ -41,11 +53,12 @@ CallbackShape describeCallback(QByteArrayView url)
     CallbackShape shape;
     const qsizetype schemeEnd = url.indexOf(QByteArrayView("://"));
     if (schemeEnd <= 0) {
-        shape.scheme = QStringLiteral("<unreadable>");
+        shape.scheme = other;
         return shape;
     }
     const QByteArrayView scheme = url.first(schemeEnd);
-    shape.scheme = looksLikeName(scheme, 32) ? QString::fromLatin1(scheme).toLower() : QStringLiteral("<unreadable>");
+    const QString schemeText = looksLikeName(scheme, 32) ? QString::fromLatin1(scheme).toLower() : QString();
+    shape.scheme = isCallbackScheme(QStringView(schemeText)) ? schemeText : other;
 
     QByteArrayView rest = url.sliced(schemeEnd + 3);
     const qsizetype fragment = rest.indexOf('#');
@@ -71,16 +84,16 @@ CallbackShape describeCallback(QByteArrayView url)
         const int port = QByteArray(authority.sliced(colon + 1)).toInt(&ok);
         shape.port = ok && port >= 0 && port <= 65535 ? port : -2;
     }
-    shape.host = looksLikeName(host, 253) ? QString::fromLatin1(host).toLower()
-               : host.isEmpty()           ? QString()
-                                          : QStringLiteral("<unreadable>");
+    shape.host = host.isEmpty() ? QString()
+               : QByteArray(host).toLower() == "localhost" ? QStringLiteral("localhost")
+                                                           : other;
 
     if (path.isEmpty())
         shape.path = QString();
     else if (path == QByteArrayView("/"))
         shape.path = QStringLiteral("/");
     else
-        shape.path = QStringLiteral("<other, %1 characters>").arg(path.size());
+        shape.path = other;
 
     if (!query.isEmpty()) {
         qsizetype start = 0;
@@ -92,8 +105,7 @@ CallbackShape describeCallback(QByteArrayView url)
             if (!field.isEmpty()) {
                 const qsizetype equals = field.indexOf('=');
                 const QByteArrayView name = equals >= 0 ? field.first(equals) : field;
-                shape.fieldNames.append(looksLikeName(name, maxNameLength) ? QString::fromLatin1(name)
-                                                                           : QStringLiteral("<unreadable>"));
+                shape.fieldNames.append(knownField(name) ? QString::fromLatin1(name) : other);
             }
             start = end + 1;
         }

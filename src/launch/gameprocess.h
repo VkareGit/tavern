@@ -31,9 +31,11 @@
 #include <QTimer>
 
 #include <chrono>
+#include <optional>
 
 #include "launchresult.h"
 #include "launchspec.h"
+#include "processref.h"
 
 namespace tavern::launch {
 
@@ -105,6 +107,9 @@ private:
     QTimer m_killTimer;
     QElapsedTimer m_clock;
     qint64 m_pid = 0;
+    // The child as one process (processref.h): every signal goes through it,
+    // so none reaches a later process that got the same number.
+    std::optional<ProcessRef> m_ref;
     qint64 m_startedAtMs = 0;  // wall clock, to tell this run's Player.log from an old one
     bool m_stopRequested = false;
     bool m_killed = false;

@@ -3,6 +3,8 @@
 
 #include "tokencipher.h"
 
+#include "logincallback.h"
+
 #include <QLatin1StringView>
 
 #include <openssl/evp.h>
@@ -98,6 +100,38 @@ GameResult<SecretBytes> encryptToken(const LoginToken &token, QStringView userNa
     if (out.size() != out.capacity())
         return cryptoFailure("unexpected cipher text length");
     return out;
+}
+
+bool isTokenFileFor(std::span<const unsigned char> file, QStringView userName)
+{
+    if (file.empty() || file.size() % blockSize != 0 || file.size() > maxTokenFileBytes)
+        return false;
+    auto key = tokenKey(userName);
+    if (!key)
+        return false;
+    const std::array<unsigned char, blockSize> iv{};
+    std::unique_ptr<EVP_CIPHER_CTX, CipherContextDeleter> context(EVP_CIPHER_CTX_new());
+    if (!context || EVP_DecryptInit_ex(context.get(), EVP_aes_128_cbc(), nullptr, key->bytes().data(), iv.data()) != 1
+        || EVP_CIPHER_CTX_set_padding(context.get(), 1) != 1)
+        return false;
+    SecretBytes plain(file.size() + blockSize);
+    int written = 0;
+    if (EVP_DecryptUpdate(context.get(), plain.writableBuffer(), &written, file.data(), static_cast<int>(file.size())) != 1)
+        return false;
+    int last = 0;
+    // Fails on padding that is not PKCS#7, which is what another key gives
+    // (with a chance of about 1 in 256 to pass by accident, which the text
+    // check below then catches).
+    if (EVP_DecryptFinal_ex(context.get(), plain.writableBuffer() + written, &last) != 1)
+        return false;
+    plain.setSize(static_cast<std::size_t>(written) + static_cast<std::size_t>(last));
+    const auto bytes = plain.bytes();
+    if (bytes.empty() || bytes.size() > maxTokenLength)
+        return false;
+    for (const unsigned char byte : bytes)
+        if (byte < 0x20 || byte == 0x7f)
+            return false;
+    return QByteArrayView(reinterpret_cast<const char *>(bytes.data()), static_cast<qsizetype>(bytes.size())).isValidUtf8();
 }
 
 } // namespace tavern::game

@@ -33,6 +33,7 @@
 #include <QGuiApplication>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QLocalServer>
 #include <QProcess>
 #include <QQmlEngine>
 #include <QQuickItem>
@@ -51,7 +52,11 @@
 #include <cstdlib>
 #include <iostream>
 #include <memory>
+#include <span>
 #include <string>
+
+#include <sys/socket.h>
+#include <unistd.h>
 
 using namespace tavern;
 using LC = login::LoginController;
@@ -371,10 +376,30 @@ private slots:
 
     void logTextHasNoQuery()
     {
-        QCOMPARE(login::describeForLog(QUrl(QStringLiteral("blizzard-hearthstone://localhost:0/?ST=EU-SECRET-1"))),
+        const login::LoginPolicy policy = login::battleNetPolicy();
+        QCOMPARE(login::describeForLog(policy, QUrl(QStringLiteral("blizzard-hearthstone://localhost:0/?ST=EU-SECRET-1"))),
                  QStringLiteral("blizzard-hearthstone://localhost:0"));
-        QCOMPARE(login::describeForLog(QUrl(QStringLiteral("https://eu.battle.net/login/resume?code=SECRET#f"))),
-                 QStringLiteral("https://eu.battle.net/login/resume"));
+        QCOMPARE(login::describeForLog(policy, QUrl(QStringLiteral("https://eu.battle.net/login/resume?code=SECRET#f"))),
+                 QStringLiteral("https://eu.battle.net (path)"));
+        // DRAFT-49: nothing free-form from the address, whatever its part.
+        const QStringList secrets = {
+            "https://eu.battle.net/login/EU-SECRET-IN-PATH",
+            "https://evil-SECRET.example/x",
+            "data:text/html,SECRET-IN-DATA",
+            "blob:https://eu.battle.net/SECRET-UUID",
+            "SECRETSCHEME://host/",
+            "blizzard-hearthstone://SECRET-HOST/?ST=x",
+            "https://account.battle.net/creation/flow/linking/SECRET",
+            "https://accounts.google.com/o/SECRET",
+        };
+        for (const QString &address : secrets) {
+            const QString text = login::describeForLog(policy, QUrl(address));
+            QVERIFY2(!text.contains(QStringLiteral("SECRET"), Qt::CaseInsensitive), qPrintable(text));
+        }
+        QCOMPARE(login::describeForLog(policy, QUrl(QStringLiteral("https://account.battle.net/creation/flow/linking?x=1"))),
+                 QStringLiteral("https://account.battle.net (linking path)"));
+        QCOMPARE(login::describeForLog(policy, QUrl(QStringLiteral("data:text/html,x"))), QStringLiteral("data:"));
+        QCOMPARE(login::describeForLog(policy, QUrl(QStringLiteral("https://evil.example/"))), QStringLiteral("https://<other host>/"));
     }
 
     // --- the callback shape record ----------------------------------------
@@ -394,11 +419,18 @@ private slots:
         QVERIFY(!json.contains("987654321"));
         QVERIFY(!json.contains("hard_account"));
 
-        // A "name" that is really a value is not copied.
-        const login::CallbackShape odd = login::describeCallback("blizzard-hearthstone://localhost:0/EU-SECRET?EU-SECRET%2Bx&a b=1");
-        QCOMPARE(odd.fieldNames, QStringList({"<unreadable>", "<unreadable>"}));
-        QCOMPARE(odd.path, QStringLiteral("<other, 10 characters>"));
+        // A "name" that is really a value is not copied; DRAFT-49: nor is a
+        // name-like field outside the card's list, a path, or a host.
+        const login::CallbackShape odd = login::describeCallback(
+            "blizzard-hearthstone://localhost:0/EU-SECRET?EU-SECRET%2Bx&a b=1&SECRETNAME&code=1");
+        QCOMPARE(odd.fieldNames, QStringList({"<other>", "<other>", "<other>", "<other>"}));
+        QCOMPARE(odd.path, QStringLiteral("<other>"));
         QVERIFY(!QJsonDocument(login::callbackShapeRecord(odd, "web-view", "bad-callback")).toJson().contains("SECRET"));
+        const login::CallbackShape foreign = login::describeCallback("https://SECRET-HOST.example:443/SECRET?flowTrackingId=1");
+        QCOMPARE(foreign.scheme, QStringLiteral("<other>"));
+        QCOMPARE(foreign.host, QStringLiteral("<other>"));
+        QCOMPARE(foreign.fieldNames, QStringList({"flowTrackingId"}));
+        QVERIFY(!QJsonDocument(login::callbackShapeRecord(foreign, "web-view", "bad-callback")).toJson().contains("SECRET"));
     }
 
     void shapeRecordedUntilASuccess()
@@ -444,7 +476,6 @@ private slots:
         QTest::addColumn<QString>("variant");
         QTest::newRow("302 redirect") << "redirect302";
         QTest::newRow("script redirect") << "redirectjs";
-        QTest::newRow("window.open") << "windowopen";
         QTest::newRow("link click") << "linkclick";
         QTest::newRow("through an identity provider") << "idp";
         QTest::newRow("escaped plus in ST") << "plus";
@@ -484,6 +515,20 @@ private slots:
         QTest::qWait(1500);
         QCOMPARE(harness->controller->state(), LC::State::Browsing);
         QVERIFY(!QFileInfo::exists(game::tokenFilePath(harness->gameDirectory)));
+    }
+
+    // DRAFT-47: a new window's request does not say which frame asked for
+    // it, so the callback through window.open ends nothing.
+    void windowOpenCannotEndTheLogin()
+    {
+        auto harness = makeHarness(QStringLiteral("windowopen"));
+        harness->controller->start();
+        QTRY_COMPARE_WITH_TIMEOUT(harness->controller->currentHost(), QStringLiteral("battle.localhost"), webTimeout);
+        QTest::qWait(1500);
+        QCOMPARE(harness->controller->state(), LC::State::Browsing);
+        QVERIFY(!QFileInfo::exists(game::tokenFilePath(harness->gameDirectory)));
+        QVERIFY(m_browser.urls.isEmpty());
+        QCOMPARE(QGuiApplication::allWindows().size(), 1);
     }
 
     void badCallbackSavesNothing_data()
@@ -746,6 +791,64 @@ private slots:
         QCOMPARE(decryptTokenFile(harness->gameDirectory), m_site.tokenFor("browser"));
     }
 
+    // DRAFT-48: the command checks who would receive the address before it
+    // sends any of it: a directory others may use, one of another user, and
+    // a listener of another user are refused, and nothing reaches them.
+    void callbackGoesOnlyToThisUsersPrivateSocket()
+    {
+        const QByteArray callback = "blizzard-hearthstone://localhost:0/?ST=EU-PEER-SECRET";
+        const auto bytes = std::span(reinterpret_cast<const unsigned char *>(callback.constData()), std::size_t(callback.size()));
+        // A runtime directory others may enter, with someone listening in it.
+        const QString shared = m_root + QStringLiteral("/shared-run");
+        QDir().mkpath(shared);
+        QVERIFY(QFile::setPermissions(shared, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner | QFile::ReadGroup
+                                                  | QFile::ExeGroup | QFile::ReadOther | QFile::ExeOther));
+        const QString path = shared + QStringLiteral("/tavern-login-callback");
+        QLocalServer::removeServer(path);
+        QLocalServer stranger;
+        QVERIFY(stranger.listen(path));
+        const login::Delivery delivery = login::deliverCallback(bytes, path, 2000);
+        QCOMPARE(delivery.status, login::Delivery::Status::Refused);
+        QVERIFY2(delivery.detail.contains(QStringLiteral("other users")), qPrintable(delivery.detail));
+        QVERIFY(!delivery.detail.contains(QStringLiteral("SECRET")));
+        QTest::qWait(100);
+        QVERIFY(!stranger.hasPendingConnections());
+        // The window does not listen there either.
+        login::CallbackListener listener([](QByteArray &) { return QJsonObject(); });
+        QString error;
+        stranger.close();
+        QVERIFY(!listener.listen(path, &error));
+        QVERIFY2(error.contains(QStringLiteral("other users")), qPrintable(error));
+        // A directory of another user (/tmp belongs to root).
+        if (::getuid() != 0) {
+            const login::Delivery root = login::deliverCallback(bytes, QStringLiteral("/tmp/tavern-login-callback-test"), 2000);
+            QCOMPARE(root.status, login::Delivery::Status::Refused);
+            QVERIFY2(root.detail.contains(QStringLiteral("another user")), qPrintable(root.detail));
+        }
+        // The command says so, with the reason in its JSON.
+        QByteArray value = callback;
+        char program[] = "tavern";
+        char flag[] = "--callback";
+        char *argv[] = {program, flag, value.data(), nullptr};
+        const login::CallbackArgument argument = login::CallbackArgument::extract(3, argv);
+        const login::CallbackCommandResult result = login::runCallbackCommand(argument, path);
+        QCOMPARE(result.exitCode, 1);
+        QCOMPARE(result.json.value("reason").toString(), QStringLiteral("channel-not-private"));
+        QVERIFY(!QJsonDocument(result.json).toJson().contains("SECRET"));
+        // The peer: this user passes, anyone else does not.
+        int pair[2];
+        QCOMPARE(::socketpair(AF_UNIX, SOCK_STREAM, 0, pair), 0);
+        QVERIFY(login::checkCallbackPeer(pair[0], ::getuid()).isEmpty());
+        QVERIFY2(!login::checkCallbackPeer(pair[0], ::getuid() + 1).isEmpty(), "another uid passed");
+        ::close(pair[0]);
+        ::close(pair[1]);
+        int pipe[2];
+        QCOMPARE(::pipe(pipe), 0);
+        QVERIFY(!login::checkCallbackPeer(pipe[0], ::getuid()).isEmpty());
+        ::close(pipe[0]);
+        ::close(pipe[1]);
+    }
+
     void callbackWithoutAWaitingWindowIsRefused()
     {
         auto harness = makeHarness(QStringLiteral("form"), false);
@@ -1005,7 +1108,8 @@ private slots:
         spellings.close();
 
         // Every file under the test root must be one the tests made on
-        // purpose: token files in the game directories, the shape records,
+        // purpose: tokens beside the game directories and their links in
+        // them (src/game/tokenplace.h), the shape records,
         // the fake xdg-mime, and Qt's compiled QML cache (code, not session
         // data). Any web storage, cookie, cache or download would show here.
         // One exception, only after an https page (realLoginPageRenders):
@@ -1015,7 +1119,7 @@ private slots:
         // checks that it holds no certificate and no key.
         QStringList unexpected;
         const QRegularExpression allowed(QStringLiteral(
-            "^(games/\\d+/token|state/tavern/[^/]+\\.json|testtools/.*|cache/[^/]+/qmlcache/[^/]+\\.(qmlc|jsc)"
+            "^(games/\\d+/token|games/\\.\\d+\\.tavern-token|state/tavern/[^/]+\\.json|testtools/.*|cache/[^/]+/qmlcache/[^/]+\\.(qmlc|jsc)"
             "|home/\\.pki/nssdb/(cert9\\.db|key4\\.db|pkcs11\\.txt))$"));
         for (QDirIterator it(m_root, QDir::Files | QDir::Hidden | QDir::System, QDirIterator::Subdirectories); it.hasNext();) {
             const QString relative = QDir(m_root).relativeFilePath(it.next());

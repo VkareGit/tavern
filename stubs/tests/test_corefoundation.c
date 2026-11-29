@@ -8,6 +8,7 @@
 #define _GNU_SOURCE
 #endif
 #include <fcntl.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -89,6 +90,48 @@ static void call_defaults_twice(void)
     CFStringGetLength(1);
 }
 
+/* DRAFT-53: CFRetain and CFRelease of one object from several threads, each
+ * on a reference it owns (retain, then release its own), while the main
+ * thread keeps the first one. Every change of the count must land: after the
+ * threads the object is alive with its one reference, and one release frees
+ * it. Run under ThreadSanitizer too (stubs/test), which reports any access
+ * to the count that is not under the same synchronisation. */
+enum { RACE_THREADS = 8, RACE_ROUNDS = 20000 };
+static void *race_value;
+static int race_lost;
+
+static void *race(void *unused)
+{
+    (void)unused;
+    for (int i = 0; i < RACE_ROUNDS; i++) {
+        if (CFRetain(race_value) != race_value)
+            __atomic_add_fetch(&race_lost, 1, __ATOMIC_RELAXED);
+        if (CFGetTypeID(race_value) != CFDataGetTypeID())
+            __atomic_add_fetch(&race_lost, 1, __ATOMIC_RELAXED);
+        CFRelease(race_value);
+    }
+    return NULL;
+}
+
+static void concurrent_retain_and_release(void)
+{
+    unsigned char token[32];
+    memset(token, 'r', sizeof token);
+    write_file("token", token, sizeof token);
+    race_value = CFPreferencesCopyAppValue(token_key, app);
+    unlink("token");
+    check(race_value != NULL, "a token value to share between threads");
+    pthread_t threads[RACE_THREADS];
+    for (int i = 0; i < RACE_THREADS; i++)
+        pthread_create(&threads[i], NULL, race, NULL);
+    for (int i = 0; i < RACE_THREADS; i++)
+        pthread_join(threads[i], NULL);
+    check(race_lost == 0, "concurrent retain and release: the object stayed alive while referenced");
+    check(CFGetTypeID(race_value) == CFDataGetTypeID(), "after the threads the first reference still holds it");
+    CFRelease(race_value);
+    check(CFGetTypeID(race_value) == 0, "its last release frees it");
+}
+
 int main(void)
 {
     char directory[] = "/tmp/tavern-stub-test-XXXXXX";
@@ -141,6 +184,8 @@ int main(void)
     check(CFPreferencesCopyAppValue(token_key, __CFStringMakeConstantString("com.other")) == NULL,
           "the token key of another application has no value");
     check(CFPreferencesCopyAppValue(&local, app) == NULL, "a key not made here has no value");
+
+    concurrent_retain_and_release();
 
     write_file("token", "", 0);
     check(CFPreferencesCopyAppValue(token_key, app) == NULL, "an empty token file gives no value");

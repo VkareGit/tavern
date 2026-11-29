@@ -42,6 +42,10 @@ enum class GameError : quint8 {
     FileError,
     // libcrypto refused an operation; nothing was written.
     CryptoError,
+    // A file or directory Tavern did not make is where Tavern would act
+    // (a token file it did not write, a directory that is not a game
+    // directory): it is left as it is (DRAFT-41).
+    NotTavern,
 };
 
 struct Failure {
@@ -74,6 +78,8 @@ inline QString nameOf(GameError kind)
         return QStringLiteral("file-error");
     case GameError::CryptoError:
         return QStringLiteral("crypto-error");
+    case GameError::NotTavern:
+        return QStringLiteral("not-tavern");
     }
     return QStringLiteral("unknown");
 }

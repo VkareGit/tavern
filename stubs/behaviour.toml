@@ -150,23 +150,39 @@ static cf_object *cf_constant_string(const char *text)
     return cf_new(CF_STRING_TYPE_ID, text, length, 1);
 }
 
-static void cf_release(cf_object *object)
+/* The count is read and changed only under cf_lock, by the same function
+ * that finds the object (DRAFT-53): finding it and counting it is one step,
+ * so a release on another thread can neither lose a change nor free the
+ * object between the two. */
+static void cf_retain(const void *pointer)
 {
-    if (!object || object->constant)
+    if (!pointer)
         return;
     pthread_mutex_lock(&cf_lock);
-    if (cf_find_locked(object) && --object->refcount == 0) {
-        for (cf_object **link = &cf_live; *link; link = &(*link)->next) {
-            if (*link == object) {
-                *link = object->next;
-                break;
-            }
-        }
+    cf_object *object = cf_find_locked(pointer);
+    if (object && !object->constant)
+        object->refcount++;
+    pthread_mutex_unlock(&cf_lock);
+}
+
+static void cf_release(const void *pointer)
+{
+    if (!pointer)
+        return;
+    pthread_mutex_lock(&cf_lock);
+    cf_object *object = cf_find_locked(pointer);
+    if (!object || object->constant || --object->refcount > 0) {
         pthread_mutex_unlock(&cf_lock);
-        free(object);
         return;
     }
+    for (cf_object **link = &cf_live; *link; link = &(*link)->next) {
+        if (*link == object) {
+            *link = object->next;
+            break;
+        }
+    }
     pthread_mutex_unlock(&cf_lock);
+    free(object);
 }
 
 /* One stderr line per token lookup and per other key the first time it is
@@ -289,7 +305,7 @@ body = '''
 source = "doc-6 F6: called before login and missing from the reference (EntryPointNotFoundException); blizzard.bgsclient declares it returning IntPtr"
 prototype = "void *CFRelease(void *object)"
 body = '''
-    cf_release(cf_find(object, 0));
+    cf_release(object);
     return NULL;
 '''
 
@@ -297,9 +313,7 @@ body = '''
 source = "doc-6 F7 (proposed with CFRelease): returns its argument, as CoreFoundation does"
 prototype = "void *CFRetain(void *object)"
 body = '''
-    cf_object *found = cf_find(object, 0);
-    if (found && !found->constant)
-        __atomic_add_fetch(&found->refcount, 1, __ATOMIC_RELAXED);
+    cf_retain(object);
     return object;
 '''
 

@@ -17,6 +17,15 @@ namespace tavern::launch {
 
 LaunchResult<QStringList> splitCommandPrefix(const QString &prefix)
 {
+    // Before any quoting rule (review N4): a control character inside
+    // quotes or after a backslash is refused the same as outside them; a
+    // NUL would end the argument the process sees early. Tab separates
+    // words.
+    for (const QChar c : prefix)
+        if ((c.unicode() < 0x20 && c != QLatin1Char('\t')) || c.unicode() == 0x7f)
+            return makeLaunchFailure(LaunchError::InvalidSetting,
+                                     QStringLiteral("the command prefix holds a line break, NUL or other control character"),
+                                     QStringLiteral("Write the prefix on one line."));
     QStringList words;
     QString word;
     bool inWord = false;

@@ -855,6 +855,14 @@ private slots:
         QTest::newRow("open double") << "gamescope \"-f" << open << "\"";
         QTest::newRow("open single") << "it's" << open << "'";
         QTest::newRow("trailing backslash") << "gamescope \\" << open << "\\";
+        // Found by fuzz_launchsettings: the window took a prefix the launch then
+        // refused. Whatever the launch refuses (a line break, NUL or other
+        // control character, quoted or not) is refused here as well.
+        const int lineBreak = int(SettingsIssue::Problem::LineBreak);
+        QTest::newRow("line break") << "gamescope\n-f" << lineBreak << "";
+        QTest::newRow("only a line break") << "\n" << lineBreak << "";
+        QTest::newRow("NUL") << QString(QChar(0)) << lineBreak << "";
+        QTest::newRow("quoted line break") << "echo 'a\nb'" << lineBreak << "";
     }
 
     void commandPrefixIsCheckedLikeAShell()
@@ -873,6 +881,29 @@ private slots:
                  (QStringList{"env", "A B=1", "x y", "z w", "--"}));
         QCOMPARE(Settings::splitCommandPrefix("a \"\" b"), (QStringList{"a", "", "b"}));
         QVERIFY(Settings::splitCommandPrefix("   ").isEmpty());
+        // The launch's words (found by fuzz_launchsettings): only spaces and
+        // tabs separate words, so a no-break space stays inside one, as at
+        // the start of the game.
+        QCOMPARE(Settings::splitCommandPrefix(QStringLiteral("a\u00a0b\tc")), (QStringList{QStringLiteral("a\u00a0b"), "c"}));
+        QVERIFY(Settings::splitCommandPrefix("gamescope\n-f").isEmpty());
+    }
+
+    // Found by fuzz_settings: the prefix was checked as given and kept
+    // trimmed, so "gamescope -f\ " (an escaped space at the end) passed and
+    // was kept as "gamescope -f\", which the launch refuses. The value kept
+    // is now the value checked, in the window and in the settings file.
+    void commandPrefixIsCheckedAsKept()
+    {
+        FakeBackend backend;
+        Settings &settings = *backend.settings();
+        QVERIFY(settings.change(Settings::Field::CommandPrefix, "  mangohud  ").ok());
+        QCOMPARE(settings.values().commandPrefix, QString("mangohud"));
+        const SettingsIssue escapedSpace = settings.change(Settings::Field::CommandPrefix, "gamescope -f\\ ");
+        QCOMPARE(escapedSpace.problem, SettingsIssue::Problem::UnbalancedQuote);
+        QCOMPARE(settings.values().commandPrefix, QString("mangohud"));
+        const tavern::app::SettingsFile file =
+            tavern::app::parseSettings("{\"commandPrefix\": \"y\\\\\\n\"}", FakeBackend::gameLocales(), "settings.json");
+        QVERIFY2(file.unreadable.contains("commandPrefix"), qPrintable(file.unreadable));
     }
 
     void environmentIsCheckedLineByLine_data()
@@ -1047,6 +1078,35 @@ private slots:
         bad.insert("screenMode", "borderless");
         QVERIFY(!tavern::app::parseSettings(QJsonDocument(bad).toJson(), FakeBackend::gameLocales(), "settings.json")
                      .unreadable.isEmpty());
+        // A location must be a path from "/" (found by fuzz_settings: ":x",
+        // a Qt resource path, passed as absolute). A NUL is refused too.
+        for (const QString &location : {QStringLiteral(":store"), QStringLiteral("relative/store"), QStringLiteral("/a\u0000b")}) {
+            bad = object;
+            bad.insert("locations", QJsonObject{{"store", location}});
+            const tavern::app::SettingsFile refused =
+                tavern::app::parseSettings(QJsonDocument(bad).toJson(), FakeBackend::gameLocales(), "settings.json");
+            QVERIFY2(refused.unreadable.contains("store"), qPrintable(location));
+        }
+        // A NUL byte makes the file unreadable (found by fuzz_settings: Qt
+        // read a key with one lossily, and the rewritten file no longer read
+        // back as the same settings).
+        QByteArray withNul = QJsonDocument(object).toJson();
+        withNul.insert(withNul.indexOf("\"region\"") + 2, '\0');
+        QVERIFY(tavern::app::parseSettings(withNul, FakeBackend::gameLocales(), "settings.json").unreadable.contains("NUL"));
+        // So does a byte order mark inside the text (found by fuzz_settings:
+        // Qt lists the key "\uFEFFenvironment" as "environment" and finds no
+        // value under that name); one at the start of the file is fine.
+        QByteArray withMark = QJsonDocument(object).toJson();
+        withMark.insert(withMark.indexOf("\"environment\"") + 1, "\xef\xbb\xbf");
+        QVERIFY(tavern::app::parseSettings(withMark, FakeBackend::gameLocales(), "settings.json").unreadable.contains("byte order mark"));
+        const tavern::app::SettingsFile leading =
+            tavern::app::parseSettings("\xef\xbb\xbf" + QJsonDocument(object).toJson(), FakeBackend::gameLocales(), "settings.json");
+        QVERIFY2(leading.unreadable.isEmpty(), qPrintable(leading.unreadable));
+        QVERIFY(leading.values == values);
+        bad = object;
+        bad.insert("locations", QJsonObject{{"store", "/home/user/.cache/tavern/store"}});
+        QCOMPARE(tavern::app::parseSettings(QJsonDocument(bad).toJson(), FakeBackend::gameLocales(), "settings.json").locations.store,
+                 QString("/home/user/.cache/tavern/store"));
     }
 
     void anUnreadableFileIsNotOverwritten()

@@ -49,6 +49,8 @@ Item {
         switch (issue.problem) {
         case SettingsIssue.UnbalancedQuote:
             return qsTr("A quote (%1) is opened but never closed.").arg(issue.detail)
+        case SettingsIssue.LineBreak:
+            return qsTr("The prefix must stay on one line.")
         case SettingsIssue.BadVariableLine:
             return qsTr("Line %1 is not in the form NAME=value.").arg(issue.line)
         case SettingsIssue.BadVariableName:

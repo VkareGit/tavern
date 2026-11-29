@@ -68,10 +68,15 @@ Verdict classify(const LoginPolicy &policy, const QUrl &url, bool mainFrame);
 bool isCallbackScheme(const QUrl &url);
 bool isCallbackScheme(QStringView scheme);
 
-// The address as it may appear in a log or on screen: scheme, host and port,
-// and for ordinary pages the path; never the query or the fragment, and for
-// a callback nothing after the authority.
-QString describeForLog(const QUrl &url);
+// The address as it may appear in a log or in a failure's detail
+// (DRAFT-49): nothing free-form from the address. The scheme if it is one
+// the login knows (https, http, data, blob, about and the callback schemes),
+// else "other"; the host only if the policy names it (the login site, an
+// identity provider, the account site, or "localhost" of a callback), else
+// "<other host>"; the port as a number; and instead of the path a class
+// from a fixed set: none, "/", "linking", "creation" or "path". Never the
+// query, the fragment, a path, or the contents of a data: address.
+QString describeForLog(const LoginPolicy &policy, const QUrl &url);
 
 // The host, for a sentence on screen ("evil.example was not opened").
 QString displayHost(const QUrl &url);

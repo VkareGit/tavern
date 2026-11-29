@@ -1,16 +1,20 @@
 #include "realbackend.h"
 
+#include "bpsv.h"
 #include "canceltoken.h"
 #include "clientconfig.h"
+#include "fetch.h"
 #include "gameoptions.h"
 #include "gamestatus.h"
 #include "installer.h"
 #include "preflight.h"
+#include "processref.h"
 #include "tokenfile.h"
 #include "version.h"
 
 #include <QCoreApplication>
 #include <QDir>
+#include <QFileInfo>
 #include <QMetaObject>
 
 #include <cerrno>
@@ -105,23 +109,6 @@ QString withAction(const launch::LaunchFailure &failure)
     return failure.action.isEmpty() ? failure.message : failure.message + QStringLiteral(". ") + failure.action;
 }
 
-// The environment text of the settings as NAME=value entries: blank lines
-// and # comments skipped, as Settings::checkEnvironment reads them.
-QStringList environmentEntries(const QString &text)
-{
-    QStringList entries;
-    for (const QString &raw : text.split(QLatin1Char('\n'))) {
-        const QString line = raw.trimmed();
-        if (line.isEmpty() || line.startsWith(QLatin1Char('#')))
-            continue;
-        const qsizetype equals = line.indexOf(QLatin1Char('='));
-        if (equals <= 0)
-            continue;
-        entries.append(line.left(equals).trimmed() + QLatin1Char('=') + line.mid(equals + 1));
-    }
-    return entries;
-}
-
 // The end of a game that went wrong, with the end of its logs.
 QString exitText(const launch::ExitReport &report)
 {
@@ -181,6 +168,55 @@ private:
 };
 
 } // namespace
+
+// The patch service's answer to one version check.
+struct RealBackend::VersionAnswer {
+    std::optional<VersionRecord> available;
+    std::optional<Error> error;
+    // The check gave way before the answer came (closing, or an operation
+    // the user started).
+    bool cancelled = false;
+};
+
+// The versions table, as install::checkGameStatus asks for it (one request
+// to {patch service}/{product}/versions, then the region's row), but with a
+// downloader this job owns, so that cancelling the job ends the request and
+// its retry timer at once (DRAFT-52): checkGameStatus cannot be cancelled.
+RealBackend::VersionAnswer RealBackend::askVersion(const install::StatusSettings &settings, const QString &region,
+                                                  const CancelToken &token)
+{
+    VersionAnswer answer;
+    if (token.cancelled()) {
+        answer.cancelled = true;
+        return answer;
+    }
+    net::Downloader patch(settings.network.patchService, settings.network.settings);
+    const CancelSubscription subscription(&token, [&patch] { patch.cancelAll(); });
+    net::Request request;
+    request.path = settings.network.product + QStringLiteral("/versions");
+    request.maxBytes = settings.network.maxObjectBytes;
+    const net::Outcome outcome = net::fetch(patch, request);
+    if (token.cancelled()) {
+        answer.cancelled = true;
+        return answer;
+    }
+    if (!outcome.ok()) {
+        answer.error = makeError(tavern::ErrorKind::Network, QStringLiteral("patch service versions: %1").arg(outcome.message));
+        return answer;
+    }
+    auto table = parseBpsv(outcome.body);
+    if (!table) {
+        answer.error = table.error().within(QStringLiteral("versions"));
+        return answer;
+    }
+    auto version = findVersion(*table, region);
+    if (!version) {
+        answer.error = version.error().within(QStringLiteral("versions"));
+        return answer;
+    }
+    answer.available = *version;
+    return answer;
+}
 
 namespace {
 
@@ -272,7 +308,7 @@ struct RealBackend::EngineSetup {
     {
         launch::LaunchSettings settings;
         settings.commandPrefix = values.commandPrefix;
-        settings.extraEnvironment = environmentEntries(values.environment);
+        settings.extraEnvironment = Settings::environmentEntries(values.environment);
         const SettingsValues defaults;
         settings.gameOptions = {
             {game::GameOption::GraphicsQuality, int(values.graphicsQuality), values.graphicsQuality == defaults.graphicsQuality},
@@ -338,22 +374,22 @@ RealBackend::RealBackend(Options options, QObject *parent)
     m_poll.setInterval(m_options.pollMs);
     connect(&m_poll, &QTimer::timeout, this, &RealBackend::poll);
     m_foreignKill.setSingleShot(true);
+    // Due after the grace period of a Stop: to the process Stop was asked
+    // for, never to whatever the lock names by then.
     connect(&m_foreignKill, &QTimer::timeout, this, [this] {
-        if (m_foreignGamePid > 0)
-            ::kill(-pid_t(m_foreignGamePid), SIGKILL);
+        if (m_foreignStop)
+            m_foreignStop->signalGroup(SIGKILL);
     });
 }
 
 RealBackend::~RealBackend()
 {
+    m_closing = true;
     m_poll.stop();
-    // Running jobs stop the safe way (as cancel does) and are waited for:
-    // quitting a thread under the engine would end its event loops early.
-    m_cancelledJob = m_jobId.load();
-    QMetaObject::invokeMethod(m_engineContext, [this] {
-        if (m_runningToken)
-            m_runningToken->cancel();
-    }, Qt::QueuedConnection);
+    // Running and queued jobs stop the safe way (as cancel does) and are
+    // waited for: quitting a thread under the engine would end its event
+    // loops early. The version check ends at once (askVersion).
+    cancelEngine();
     if (m_login)
         m_login->cancel();
     while (m_engineJobs.load() > 0 || m_fileJobs.load() > 0)
@@ -431,32 +467,70 @@ template <typename F> void RealBackend::toWindow(F &&f)
     QMetaObject::invokeMethod(this, std::forward<F>(f), Qt::QueuedConnection);
 }
 
-void RealBackend::postEngine(std::function<void(const CancelToken &)> work)
+void RealBackend::postEngine(std::function<void(const CancelToken &)> work, JobKind kind)
 {
     const quint64 id = ++m_jobId;
     ++m_engineJobs;
-    QMetaObject::invokeMethod(m_engineContext, [this, id, work = std::move(work)] {
+    {
+        const std::lock_guard<std::mutex> guard(m_engineMutex);
+        m_engineQueue.push_back(EngineJob{id, kind, std::move(work)});
+    }
+    QMetaObject::invokeMethod(m_engineContext, [this] { runEngineJobs(); }, Qt::QueuedConnection);
+    // An operation the user started does not wait for the start-up check's
+    // answer from the patch service: the check gives way (and is asked
+    // again when its cancelled answer reaches the window).
+    if (kind == JobKind::Operation) {
+        m_advisoryCancelled = id - 1;
+        deliverCancel();
+    }
+}
+
+void RealBackend::runEngineJobs()
+{
+    // Called again from inside a running job's local event loop when the
+    // next job is posted: that job waits for this loop's turn.
+    if (m_engineBusy)
+        return;
+    m_engineBusy = true;
+    for (;;) {
+        EngineJob job;
+        {
+            const std::lock_guard<std::mutex> guard(m_engineMutex);
+            if (m_engineQueue.empty())
+                break;
+            job = std::move(m_engineQueue.front());
+            m_engineQueue.pop_front();
+        }
         CancelToken token;
-        m_runningJob = id;
+        m_runningJob = job.id;
+        m_runningKind = job.kind;
         m_runningToken = &token;
-        if (m_cancelledJob.load() >= id)
+        if (m_cancelledJob.load() >= job.id || (job.kind == JobKind::Advisory && m_advisoryCancelled.load() >= job.id))
             token.cancel();
-        work(token);
+        job.work(token);
         m_runningToken = nullptr;
         m_runningJob = 0;
         --m_engineJobs;
+    }
+    m_engineBusy = false;
+}
+
+void RealBackend::deliverCancel()
+{
+    // Delivered by the running job's own event loops, on its thread.
+    QMetaObject::invokeMethod(m_engineContext, [this] {
+        if (!m_runningToken || m_runningToken->cancelled())
+            return;
+        if (m_runningJob <= m_cancelledJob.load()
+            || (m_runningKind == JobKind::Advisory && m_runningJob <= m_advisoryCancelled.load()))
+            m_runningToken->cancel();
     }, Qt::QueuedConnection);
 }
 
 void RealBackend::cancelEngine()
 {
-    const quint64 id = m_jobId.load();
-    m_cancelledJob = id;
-    // Delivered by the running job's own event loops, on its thread.
-    QMetaObject::invokeMethod(m_engineContext, [this, id] {
-        if (m_runningToken && m_runningJob <= id)
-            m_runningToken->cancel();
-    }, Qt::QueuedConnection);
+    m_cancelledJob = m_jobId.load();
+    deliverCancel();
 }
 
 void RealBackend::postFile(std::function<void()> work)
@@ -505,7 +579,9 @@ void RealBackend::settingsRead(const SettingsFile &file)
     m_settingsRaw = file.raw;
     settings()->load(file.values, game::knownLocales(), file.unreadable);
     m_settingsLoaded = true;
-    // A new region or language may name another build: ask again.
+    // A new region or language may name another build: ask again. An
+    // answer already on its way is for the old ones and is dropped
+    // (applyServer).
     connect(settings(), &Settings::changed, this, [this, region = file.values.region, locale = file.values.gameLocale]() mutable {
         const SettingsValues &now = settings()->values();
         if (now.region == region && now.gameLocale == locale)
@@ -513,9 +589,12 @@ void RealBackend::settingsRead(const SettingsFile &file)
         region = now.region;
         locale = now.gameLocale;
         m_available.reset();
+        m_availableSeen = observe();
         if (m_engineJobs.load() == 0 && installState() != InstallState::Installing && installState() != InstallState::Verifying &&
             gameState() == GameState::Stopped)
             startStatus(true, false);
+        else
+            refreshInstallState(false);
     });
     startStatus(true, false);
     m_poll.start();
@@ -524,55 +603,87 @@ void RealBackend::settingsRead(const SettingsFile &file)
 void RealBackend::startStatus(bool online, bool forPlay)
 {
     const EngineSetup s = setup();
-    postEngine([this, s, online, forPlay](const CancelToken &) {
+    const JobKind kind = forPlay ? JobKind::Operation : JobKind::Advisory;
+    postEngine([this, s, online, forPlay](const CancelToken &token) {
         // What is on disk first, so the window knows at once; then the
         // network, which may take seconds.
+        const quint64 seen = observe();
         const install::GameStatusReport local = install::checkGameStatus(s.status(false));
-        if (online) {
-            toWindow([this, local] { applyStatus(local, false); });
-            const install::GameStatusReport report = install::checkGameStatus(s.status(true));
-            toWindow([this, report, forPlay] {
-                applyStatus(report, true);
+        if (!online) {
+            toWindow([this, local, seen, forPlay] {
+                applyDisk(local, seen);
                 if (forPlay)
-                    playChecked(report);
+                    playChecked(std::nullopt);
             });
-        } else {
-            toWindow([this, local, forPlay] {
-                applyStatus(local, false);
-                if (forPlay)
-                    playChecked(local);
-            });
+            return;
         }
-    });
+        if (!forPlay)
+            toWindow([this, local, seen] { applyDisk(local, seen); });
+        const quint64 asked = observe();
+        const VersionAnswer answer = askVersion(s.status(true), local.region, token);
+        toWindow([this, local, seen, answer, asked, forPlay, region = s.values.region, locale = s.values.gameLocale] {
+            if (forPlay)
+                applyDisk(local, seen);
+            applyServer(answer, asked, region, locale);
+            if (forPlay) {
+                playChecked(answer.cancelled ? std::optional<Error>(makeError(tavern::ErrorKind::Network, QStringLiteral("cancelled")))
+                                             : answer.error);
+            } else if (answer.cancelled && !m_closing) {
+                // It gave way to an operation; asked again after it.
+                startStatus(true, false);
+            }
+        });
+    }, kind);
 }
 
-bool RealBackend::updateDue(const install::GameStatusReport &report) const
+bool RealBackend::updateDue() const
 {
-    if (!report.state)
+    if (!m_diskState)
         return false;
     const SettingsValues &values = settings()->values();
-    if (values.region != report.state->region || values.gameLocale != report.state->locale)
+    if (values.region != m_diskState->region || values.gameLocale != m_diskState->locale)
         return true;
-    return m_available && m_available->buildConfig != report.state->buildConfig;
+    return m_available && m_available->buildConfig != m_diskState->buildConfig;
 }
 
-void RealBackend::applyStatus(const install::GameStatusReport &report, bool online)
+void RealBackend::applyDisk(const install::GameStatusReport &report, quint64 seen, bool operationEnded)
 {
-    if (online && report.available)
-        m_available = report.available;
-    QString available = m_available ? m_available->versionsName : QString();
-    setVersions(report.state ? report.state->version : QString(), available);
-    if (report.state)
-        setInstallState(updateDue(report) ? InstallState::UpdateAvailable : InstallState::Installed);
-    else if (!report.stateError.isEmpty())
+    // A reading taken before the one shown is older news: dropped, part by
+    // part (the poll reads the token and the lock more often than the
+    // install state is read).
+    if (seen >= m_stateSeen) {
+        m_stateSeen = seen;
+        m_diskState = report.state;
+        m_diskStateError = report.stateError;
+    }
+    refreshInstallState(operationEnded);
+    pollAnswered(report.tokenPresent, report.lock, seen);
+}
+
+void RealBackend::applyServer(const VersionAnswer &answer, quint64 asked, const QString &region, const QString &locale)
+{
+    const SettingsValues &now = settings()->values();
+    if (answer.available && asked >= m_availableSeen && now.region == region && now.gameLocale == locale) {
+        m_available = answer.available;
+        m_availableSeen = asked;
+    }
+    refreshInstallState(false);
+    if (!answer.cancelled && !m_diskStateError.isEmpty() && errorKind() == ErrorKind::NoError)
+        reportError(ErrorKind::Damaged, QStringLiteral("the install state cannot be read: %1").arg(m_diskStateError));
+}
+
+void RealBackend::refreshInstallState(bool operationEnded)
+{
+    setVersions(m_diskState ? m_diskState->version : QString(), m_available ? m_available->versionsName : QString());
+    // While an install or verify runs, only its own end says how it went.
+    if (!operationEnded && (installState() == InstallState::Installing || installState() == InstallState::Verifying))
+        return;
+    if (m_diskState)
+        setInstallState(updateDue() ? InstallState::UpdateAvailable : InstallState::Installed);
+    else if (!m_diskStateError.isEmpty())
         setInstallState(InstallState::Installed);
     else
         setInstallState(InstallState::NotInstalled);
-    if (!report.stateError.isEmpty() && errorKind() == ErrorKind::NoError && online)
-        reportError(ErrorKind::Damaged, QStringLiteral("the install state cannot be read: %1").arg(report.stateError));
-    if (loginState() != LoginState::LoggingIn)
-        setLoginState(report.tokenPresent ? LoginState::LoggedIn : LoginState::LoggedOut);
-    pollAnswered(report.tokenPresent, report.lock);
 }
 
 // ---- install and verify --------------------------------------------------------
@@ -588,6 +699,9 @@ void RealBackend::runInstall(bool thenPlay)
     setProgress({});
     const EngineSetup s = setup();
     postEngine([this, s, thenPlay](const CancelToken &token) {
+        // The build this install fetches is named by the patch service from
+        // here on: newer than any answer asked before.
+        const quint64 asked = observe();
         install::InstallSettings settings = s.install();
         settings.cancel = &token;
         ProgressMeter meter([this](const Progress &progress) { toWindow([this, progress] { setProgress(progress); }); });
@@ -610,13 +724,16 @@ void RealBackend::runInstall(bool thenPlay)
         }
         const WindowError kind = outcome.ok() || cancelled ? WindowError::NoError : windowKind(outcome.error, outcome.errorKind, false);
         const QString message = outcome.error.message;
+        const quint64 seen = observe();
         const install::GameStatusReport after = install::checkGameStatus(s.status(false));
-        toWindow([this, after, installed, cancelled, kind, message, thenPlay] {
+        toWindow([this, after, seen, installed, asked, cancelled, kind, message, thenPlay] {
             // The install brought the newest build the servers named.
-            if (installed)
+            if (installed && asked >= m_availableSeen) {
                 m_available = installed;
+                m_availableSeen = asked;
+            }
             setProgress({});
-            applyStatus(after, false);
+            applyDisk(after, seen, true);
             installEnded(installed.has_value(), cancelled, kind, message, thenPlay);
         });
     });
@@ -654,10 +771,11 @@ void RealBackend::startVerify()
         if (outcome.ok())
             qInfo().noquote() << "verify:" << outcome.report->checked << "files checked," << outcome.report->problems.size()
                               << "problems" << (outcome.report->repair ? "repaired" : "");
+        const quint64 seen = observe();
         const install::GameStatusReport after = install::checkGameStatus(s.status(false));
-        toWindow([this, after, cancelled, kind, message] {
+        toWindow([this, after, seen, cancelled, kind, message] {
             setProgress({});
-            applyStatus(after, false);
+            applyDisk(after, seen, true);
             if (kind != WindowError::NoError && !cancelled)
                 reportError(kind, message);
         });
@@ -681,15 +799,15 @@ void RealBackend::play()
         startLaunchPrep();
 }
 
-void RealBackend::playChecked(const install::GameStatusReport &report)
+void RealBackend::playChecked(const std::optional<Error> &versionError)
 {
     if (m_stopRequested) {
         setGameState(GameState::Stopped);
         return;
     }
-    if (report.versionError)
-        qInfo().noquote() << "play: the newest version is not known, starting the installed one:" << report.versionError->message;
-    if (updateDue(report)) {
+    if (versionError)
+        qInfo().noquote() << "play: the newest version is not known, starting the installed one:" << versionError->message;
+    if (updateDue()) {
         // Installed first; the start follows when the install ends well.
         setGameState(GameState::Stopped);
         runInstall(true);
@@ -809,6 +927,9 @@ void RealBackend::gameEnded(const launch::ExitReport &report)
     // The handle emitted this signal; it goes once the signal returns.
     m_process.release()->deleteLater();
     m_lock.reset();
+    // A look at the lock taken while the game ran (it names this game) is
+    // older than its end.
+    m_lockSeen = observe();
     setGameState(GameState::Stopped);
     qInfo().noquote() << "play: the game" << launch::nameOf(report.outcome) << "after" << report.runtimeMs << "ms, status" << report.exitCode
                       << "signal" << report.signal;
@@ -824,9 +945,15 @@ void RealBackend::stop()
     if (m_process && m_process->isRunning()) {
         m_process->stop(m_options.stopGrace);
     } else if (m_foreignGamePid > 0) {
-        // A game another Tavern started: its own session, so its group.
-        ::kill(-pid_t(m_foreignGamePid), SIGTERM);
-        m_foreignKill.start(int(m_options.stopGrace.count()));
+        // A game another Tavern started: its own session, so its group,
+        // through a reference to that one process (DRAFT-51). None: it has
+        // just ended, which the next look at the lock shows.
+        auto ref = launch::ProcessRef::open(m_foreignGamePid, m_foreignGameStart);
+        if (ref) {
+            m_foreignStop = std::make_shared<launch::ProcessRef>(std::move(*ref));
+            m_foreignStop->signalGroup(SIGTERM);
+            m_foreignKill.start(int(m_options.stopGrace.count()));
+        }
     }
     // Otherwise the checks before the start are still running; their end
     // sees the request.
@@ -841,19 +968,34 @@ void RealBackend::poll()
     m_pollInFlight = true;
     const QString gameDir = m_locations.gameDirectory;
     postFile([this, gameDir] {
+        const quint64 seen = observe();
         const bool token = game::tokenFilePresent(gameDir);
         const auto holder = launch::currentLockHolder(gameDir);
-        toWindow([this, token, holder] {
+        toWindow([this, token, holder, seen] {
             m_pollInFlight = false;
-            pollAnswered(token, holder);
+            pollAnswered(token, holder, seen);
         });
     });
 }
 
-void RealBackend::pollAnswered(bool tokenPresent, const std::optional<launch::LockHolder> &holder)
+void RealBackend::forgetForeignGame()
 {
-    if (loginState() != LoginState::LoggingIn)
-        setLoginState(tokenPresent ? LoginState::LoggedIn : LoginState::LoggedOut);
+    m_foreignGamePid = 0;
+    m_foreignGameStart.clear();
+    m_foreignKill.stop();
+    m_foreignStop.reset();
+}
+
+void RealBackend::pollAnswered(bool tokenPresent, const std::optional<launch::LockHolder> &holder, quint64 seen)
+{
+    if (seen >= m_tokenSeen) {
+        m_tokenSeen = seen;
+        if (loginState() != LoginState::LoggingIn)
+            setLoginState(tokenPresent ? LoginState::LoggedIn : LoginState::LoggedOut);
+    }
+    if (seen < m_lockSeen)
+        return;
+    m_lockSeen = seen;
     if (m_process || m_lock)
         return;
     // A game recorded in a lock this backend does not hold: started by a
@@ -861,14 +1003,25 @@ void RealBackend::pollAnswered(bool tokenPresent, const std::optional<launch::Lo
     // start hold the lock with no game recorded yet).
     const bool foreignGame = holder && holder->purpose == launch::LockPurpose::Play && holder->gamePid > 0;
     if (foreignGame && (gameState() == GameState::Stopped || m_foreignGamePid > 0)) {
-        if (m_foreignGamePid == 0)
+        // Known by number and start time: the same number with another
+        // start, or another number, is another game.
+        const QString start = holder->gameStart.isEmpty() ? launch::processStartTime(holder->gamePid) : holder->gameStart;
+        const bool same = holder->gamePid == m_foreignGamePid && (start.isEmpty() || m_foreignGameStart.isEmpty() || start == m_foreignGameStart);
+        if (!same) {
+            if (m_foreignGamePid > 0)
+                qInfo().noquote() << "the game Tavern showed (pid" << m_foreignGamePid << ") has ended; another one runs";
             qInfo().noquote() << "the game is running already (pid" << holder->gamePid << "), started by" << holder->command;
-        m_foreignGamePid = holder->gamePid;
-        if (gameState() == GameState::Stopped)
+            // A Stop asked for the earlier game is not this one's.
+            forgetForeignGame();
+            m_stopRequested = false;
+            m_foreignGamePid = holder->gamePid;
+            m_foreignGameStart = start;
             setGameState(GameState::Running);
+        } else if (gameState() == GameState::Stopped) {
+            setGameState(GameState::Running);
+        }
     } else if (!foreignGame && m_foreignGamePid > 0) {
-        m_foreignGamePid = 0;
-        m_foreignKill.stop();
+        forgetForeignGame();
         setGameState(GameState::Stopped);
     }
 }
@@ -889,12 +1042,12 @@ std::optional<game::GameProfile> RealBackend::profile() const
 
 void RealBackend::logIn()
 {
-    // The token is saved in the game directory (doc-7), which does not exist
-    // before the first install; the window offers "Log in" from the start
-    // ("You can log in while the download runs"), so the directory is made
-    // here, empty, as the user asks to log in. The installer installs into
-    // it and keeps the token (tests/realbackend logs in before installing).
-    QDir().mkpath(m_locations.gameDirectory);
+    // The token is kept beside the game directory (tokenplace.h), so a login
+    // before or during the first install ("You can log in while the
+    // download runs") needs only the directory that will hold the game
+    // directory; the game directory itself is left to the installer
+    // (DRAFT-43), which links the token into it.
+    QDir().mkpath(QFileInfo(QDir::cleanPath(QDir(m_locations.gameDirectory).absolutePath())).absolutePath());
     setLoginState(LoginState::LoggingIn);
     m_login->setProfile(profile());
     m_login->setPageStyle(settings()->values().loginPageStyle);
@@ -911,8 +1064,10 @@ void RealBackend::loginFinished(const LoginOutcome &outcome)
     // Logged in means a token file is there, whatever the login says.
     const QString gameDir = m_locations.gameDirectory;
     postFile([this, gameDir, outcome] {
+        const quint64 seen = observe();
         const bool token = game::tokenFilePresent(gameDir);
-        toWindow([this, token, outcome] {
+        toWindow([this, token, seen, outcome] {
+            m_tokenSeen = std::max(m_tokenSeen, seen);
             setLoginState(token ? LoginState::LoggedIn : LoginState::LoggedOut);
             // A failure the login's own view explained is not repeated.
             if (outcome.end == LoginOutcome::End::Failed && !outcome.explained)
@@ -925,10 +1080,18 @@ void RealBackend::logOut()
 {
     const QString gameDir = m_locations.gameDirectory;
     postFile([this, gameDir] {
-        const auto removed = game::removeTokenFile(gameDir);
+        // Only a login Tavern saved, in a directory it recognises (DRAFT-41).
+        const auto user = game::currentGameUser();
+        QString error = user ? QString() : user.failure().message;
+        if (user) {
+            const auto removed = game::removeTokenFile(QDir::cleanPath(QDir(gameDir).absolutePath()), user.value().name());
+            if (!removed)
+                error = removed.failure().message;
+        }
+        const quint64 seen = observe();
         const bool token = game::tokenFilePresent(gameDir);
-        const QString error = removed ? QString() : removed.failure().message;
-        toWindow([this, token, error] {
+        toWindow([this, token, seen, error] {
+            m_tokenSeen = std::max(m_tokenSeen, seen);
             setLoginState(token ? LoginState::LoggedIn : LoginState::LoggedOut);
             if (!error.isEmpty())
                 reportError(ErrorKind::FileAccess, error);

@@ -23,6 +23,8 @@
 #include <functional>
 #include <optional>
 
+#include <sys/stat.h>
+
 namespace tavern::launch {
 
 namespace {
@@ -84,6 +86,92 @@ struct AttemptPlan {
     std::function<void(qint64)> onStarted;
 };
 
+// Copies the tree at `from` into the new directory `to`, each file read
+// back and compared; false at the first part that is not a plain file or
+// directory or does not copy.
+bool copyTreeChecked(const QString &from, const QString &to, QString *why)
+{
+    struct stat info {};
+    if (::lstat(QFile::encodeName(from).constData(), &info) != 0) {
+        *why = QStringLiteral("%1 cannot be read").arg(from);
+        return false;
+    }
+    if (S_ISREG(info.st_mode)) {
+        QFile source(from);
+        QFile copy(to);
+        if (!source.open(QIODevice::ReadOnly) || !copy.open(QIODevice::NewOnly | QIODevice::WriteOnly)) {
+            *why = QStringLiteral("%1 cannot be copied").arg(from);
+            return false;
+        }
+        constexpr qint64 chunk = 1 << 20;
+        qint64 total = 0;
+        while (!source.atEnd()) {
+            const QByteArray bytes = source.read(chunk);
+            if (bytes.isEmpty() && !source.atEnd()) {
+                *why = QStringLiteral("%1 cannot be read").arg(from);
+                return false;
+            }
+            if (copy.write(bytes) != bytes.size()) {
+                *why = QStringLiteral("%1 cannot be written").arg(to);
+                return false;
+            }
+            total += bytes.size();
+        }
+        if (!copy.flush() || total != info.st_size) {
+            *why = QStringLiteral("%1 changed while it was copied").arg(from);
+            return false;
+        }
+        copy.close();
+        source.seek(0);
+        QFile check(to);
+        if (!check.open(QIODevice::ReadOnly) || check.readAll() != source.readAll()) {
+            *why = QStringLiteral("the copy of %1 differs from it").arg(from);
+            return false;
+        }
+        return true;
+    }
+    if (!S_ISDIR(info.st_mode)) {
+        *why = QStringLiteral("%1 is not a plain file or directory").arg(from);
+        return false;
+    }
+    if (!QDir().mkdir(to)) {
+        *why = QStringLiteral("%1 cannot be made").arg(to);
+        return false;
+    }
+    const QStringList entries = QDir(from).entryList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot);
+    for (const QString &entry : entries)
+        if (!copyTreeChecked(from + u'/' + entry, to + u'/' + entry, why))
+            return false;
+    return true;
+}
+
+} // namespace
+
+bool moveDirectoryTree(const QString &from, const QString &to, QString *why, bool tryRename)
+{
+    QString reason;
+    if (QFileInfo::exists(to) || QFileInfo(to).isSymLink()) {
+        reason = QStringLiteral("%1 is there already").arg(to);
+    } else if (tryRename && QDir().rename(from, to)) {
+        return true;
+    } else {
+        if (copyTreeChecked(from, to, &reason)) {
+            // The copy is whole and checked: it stays even if part of the
+            // source cannot be removed (that part is then left behind too).
+            if (!QDir(from).removeRecursively() && why)
+                *why = QStringLiteral("%1 was copied, but not all of it could be removed").arg(from);
+            return true;
+        }
+        // What was copied goes; the source stays as it was.
+        QDir(to).removeRecursively();
+    }
+    if (why)
+        *why = reason;
+    return false;
+}
+
+namespace {
+
 // Moves the game's log directories in `names` from <game>/Logs into
 // `target`, and removes <game>/Logs when it did not exist before and is
 // empty now. Returns where each one is now (its old path when it could not
@@ -97,17 +185,12 @@ QStringList moveGameLogs(const QString &gameDir, const QStringList &names, const
     for (const QString &name : names) {
         const QString from = logs + u'/' + name;
         const QString to = target + u'/' + name;
-        // Usually another file system (the work directory is in /tmp): copy
-        // the few small files, then delete.
-        bool moved = QDir().rename(from, to);
-        if (!moved) {
-            QDir().mkpath(to);
-            moved = true;
-            for (const QString &file : QDir(from).entryList(QDir::Files | QDir::Hidden))
-                moved = QFile::copy(from + u'/' + file, to + u'/' + file) && moved;
-            if (moved)
-                QDir(from).removeRecursively();
-        }
+        // Usually another file system (the work directory is in /tmp): the
+        // whole tree is copied and checked before anything is removed.
+        QString why;
+        const bool moved = moveDirectoryTree(from, to, &why);
+        if (!moved)
+            qWarning().noquote() << "selftest: the game's log directory" << from << "stays where it is:" << why;
         now.append(moved ? to : from);
     }
     if (!logsExisted)

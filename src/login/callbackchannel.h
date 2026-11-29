@@ -27,7 +27,13 @@
 //    the address in its arguments for the moment it takes to start Tavern,
 //    and the dynamic loader runs before main().
 //  - The window checks that the process on the other end of the socket runs
-//    as the same user (SO_PEERCRED).
+//    as the same user (SO_PEERCRED), and so does the command before it sends
+//    a byte of the address (DRAFT-48): the socket's directory must be this
+//    user's own, a real directory nobody else may read or enter, the socket
+//    this user's, and the listening process this user's. A session whose
+//    XDG_RUNTIME_DIR points at a shared directory by mistake then refuses to
+//    hand the login over instead of giving it to whoever listens there; the
+//    window refuses to listen in such a directory too.
 //
 // Nothing here starts a process or touches the web engine, so the CLI links
 // this library without Qt WebEngine.
@@ -41,6 +47,8 @@
 
 #include <functional>
 #include <span>
+
+#include <sys/types.h>
 
 class QLocalServer;
 class QLocalSocket;
@@ -82,6 +90,10 @@ struct Delivery {
         NotWaiting,
         // The socket or the answer broke.
         Failed,
+        // The socket's directory, the socket or the listening process is
+        // not this user's own (checkCallbackPlace, checkCallbackPeer):
+        // nothing was sent.
+        Refused,
     };
     Status status = Status::Failed;
     QString state;
@@ -90,6 +102,17 @@ struct Delivery {
 };
 
 Delivery deliverCallback(std::span<const unsigned char> encodedUrl, const QString &socketPath, int timeoutMs = 10000);
+
+// Why the socket at `socketPath` may not carry a login (empty: it may):
+// its directory is not a real directory of this user that only this user
+// may read or enter, or (when `socketMustExist`) the socket is not a socket
+// of this user.
+QString checkCallbackPlace(const QString &socketPath, bool socketMustExist);
+
+// Why the process on the other end of the connected local socket
+// `descriptor` may not get a login (empty: it may): it does not run as
+// `expectedUid`, or the kernel does not say who it is (SO_PEERCRED).
+QString checkCallbackPeer(qintptr descriptor, uid_t expectedUid);
 
 // `tavern login --callback URI`, for the command line: delivers the address
 // and says what happened in an English sentence and a JSON object for

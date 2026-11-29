@@ -1,5 +1,7 @@
 #include "settings.h"
 
+#include "launchspec.h"
+
 #include <QLocale>
 #include <QRegularExpression>
 #include <QSet>
@@ -163,59 +165,19 @@ SettingsIssue Settings::checkCommandPrefix(const QString &prefix)
     }
     if (!quote.isNull() || escaped)
         return issue(SettingsIssue::Problem::UnbalancedQuote, 0, quote.isNull() ? QString("\\") : QString(quote));
+    // The rest is the launch's own rule (no line break, NUL or other control
+    // character), so a prefix accepted here never fails at the start.
+    if (!launch::splitCommandPrefix(prefix))
+        return issue(SettingsIssue::Problem::LineBreak, 0, {});
     return {};
 }
 
 QStringList Settings::splitCommandPrefix(const QString &prefix)
 {
-    QStringList words;
-    QString word;
-    bool inWord = false;
-    QChar quote;
-    bool escaped = false;
-    for (const QChar c : prefix) {
-        if (escaped) {
-            word += c;
-            escaped = false;
-            continue;
-        }
-        if (quote == '\'') {
-            if (c == '\'')
-                quote = QChar();
-            else
-                word += c;
-            continue;
-        }
-        if (c == '\\') {
-            escaped = true;
-            inWord = true;
-            continue;
-        }
-        if (quote == '"') {
-            if (c == '"')
-                quote = QChar();
-            else
-                word += c;
-            continue;
-        }
-        if (c == '\'' || c == '"') {
-            quote = c;
-            inWord = true;
-            continue;
-        }
-        if (c.isSpace()) {
-            if (inWord)
-                words.append(word);
-            word.clear();
-            inWord = false;
-            continue;
-        }
-        word += c;
-        inWord = true;
-    }
-    if (inWord)
-        words.append(word);
-    return words;
+    // The words the launch will run (src/launch/launchspec.h), so the words
+    // shown are the words started.
+    const auto words = launch::splitCommandPrefix(prefix);
+    return words ? *words : QStringList();
 }
 
 SettingsIssue Settings::checkEnvironment(const QString &text)
@@ -244,6 +206,21 @@ SettingsIssue Settings::checkEnvironment(const QString &text)
         seen.insert(key);
     }
     return {};
+}
+
+QStringList Settings::environmentEntries(const QString &text)
+{
+    QStringList entries;
+    for (const QString &raw : text.split(QLatin1Char('\n'))) {
+        const QString line = raw.trimmed();
+        if (line.isEmpty() || line.startsWith(QLatin1Char('#')))
+            continue;
+        const qsizetype equals = line.indexOf(QLatin1Char('='));
+        if (equals <= 0)
+            continue;
+        entries.append(line.left(equals).trimmed() + QLatin1Char('=') + line.mid(equals + 1));
+    }
+    return entries;
 }
 
 SettingsIssue Settings::check(Field field, const QVariant &value) const
@@ -295,7 +272,10 @@ SettingsIssue Settings::check(Field field, const QVariant &value) const
     case Field::LoginPageStyle:
         return choice(value.typeId() == QMetaType::Bool);
     case Field::CommandPrefix:
-        return checkCommandPrefix(value.toString());
+        // The value kept is the trimmed one, so that is the one checked:
+        // "y\\ " passes, but trimmed it ends in a backslash (found by
+        // fuzz_settings).
+        return checkCommandPrefix(value.toString().trimmed());
     case Field::Environment:
         return checkEnvironment(value.toString());
     }

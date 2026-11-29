@@ -122,6 +122,22 @@ SettingsFile parseSettings(const QByteArray &bytes, const QStringList &gameLocal
 {
     SettingsFile file;
     file.exists = true;
+    // A NUL is never part of JSON text (RFC 8259), but Qt's reader takes it
+    // and loses what follows it in a key, so the file Tavern wrote back from
+    // such a one no longer read as the same settings (found by fuzz_settings).
+    if (const qsizetype nul = bytes.indexOf('\0'); nul >= 0) {
+        file.unreadable = QStringLiteral("%1: not JSON at byte %2: a NUL byte").arg(path).arg(nul);
+        return file;
+    }
+    // A byte order mark is fine at the start of the file. Inside it, Qt's
+    // reader lists a key that starts with one without it, and then finds no
+    // value under that name, so the setting would be lost on reading and
+    // come back on the next write (found by fuzz_settings).
+    constexpr QByteArrayView bom("\xef\xbb\xbf");
+    if (const qsizetype mark = bytes.indexOf(bom, bytes.startsWith(bom) ? bom.size() : 0); mark >= 0) {
+        file.unreadable = QStringLiteral("%1: a byte order mark at byte %2").arg(path).arg(mark);
+        return file;
+    }
     QJsonParseError error{};
     const QJsonDocument document = QJsonDocument::fromJson(bytes, &error);
     if (error.error != QJsonParseError::NoError) {
@@ -149,7 +165,12 @@ SettingsFile parseSettings(const QByteArray &bytes, const QStringList &gameLocal
               read.flag("vsync", values.vsync) &&
               read.text("commandPrefix", values.commandPrefix,
                         [](const QString &v) {
-                            return Settings::checkCommandPrefix(v).ok() ? QString() : QStringLiteral("opens a quote it does not close");
+                            // The trimmed value is the one kept (below), so it is
+                            // the one checked (found by fuzz_settings).
+                            const SettingsIssue issue = Settings::checkCommandPrefix(v.trimmed());
+                            return issue.ok() ? QString()
+                                   : issue.problem == SettingsIssue::Problem::LineBreak ? QStringLiteral("holds a line break or another control character")
+                                                                                        : QStringLiteral("opens a quote it does not close");
                         }) &&
               read.text("environment", values.environment,
                         [](const QString &v) {
@@ -201,8 +222,11 @@ SettingsFile parseSettings(const QByteArray &bytes, const QStringList &gameLocal
         } else {
             const QJsonObject paths = object.value("locations").toObject();
             Reader where(paths, path + QStringLiteral(": locations"));
+            // A path from "/", without NUL. Not QDir::isAbsolutePath, which
+            // also takes ":name", a path into Qt's own resources (found by
+            // fuzz_settings).
             const auto absolute = [](const QString &v) {
-                return QDir::isAbsolutePath(v) ? QString() : QStringLiteral("is not an absolute path");
+                return v.startsWith(QLatin1Char('/')) && !v.contains(QChar(0)) ? QString() : QStringLiteral("is not an absolute path");
             };
             ok = where.text("gameDirectory", file.locations.gameDirectory, absolute) && where.text("store", file.locations.store, absolute) &&
                  where.text("gameHome", file.locations.gameHome, absolute) && where.text("standIns", file.locations.standIns, absolute);

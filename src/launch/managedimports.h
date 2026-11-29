@@ -41,7 +41,8 @@ struct NativeImport {
 
 // The imports of one PE file's metadata, in ImplMap row order. A PE file
 // without a CLI header (a native DLL) is Unsupported; a #- (uncompressed)
-// table stream is Unsupported too, since no Hearthstone DLL has one.
+// table stream is Unsupported too, since no Hearthstone DLL has one. A row
+// whose module name or entry point is empty is Malformed.
 Result<std::vector<NativeImport>> readNativeImports(QByteArrayView image);
 
 struct AssemblyImports {

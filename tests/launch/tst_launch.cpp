@@ -16,11 +16,14 @@
 #include "launchcommands.h"
 #include "launchspec.h"
 #include "managedimports.h"
+#include "processref.h"
 #include "selftest.h"
 #include "standins.h"
 #include "monoconfig.h"
 
+#include <QCryptographicHash>
 #include <QDir>
+#include <QDirIterator>
 #include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFile>
@@ -188,6 +191,12 @@ private slots:
         QTest::newRow("unterminated double") << QStringLiteral("a \"b");
         QTest::newRow("trailing backslash") << QStringLiteral("a \\");
         QTest::newRow("newline") << QStringLiteral("a\nb");
+        // Review N4: the same inside quotes and after a backslash.
+        QTest::newRow("newline in double quotes") << QStringLiteral("a \"b\nc\"");
+        QTest::newRow("NUL in single quotes") << QString(QStringLiteral("a 'b")) + QChar(0) + QStringLiteral("c'");
+        QTest::newRow("newline after a backslash") << QStringLiteral("a \\\nb");
+        QTest::newRow("escape character") << QStringLiteral("a \x1b[0m");
+        QTest::newRow("DEL") << QStringLiteral("a \x7f");
     }
     void prefixRefusesWhatItCannotSplit()
     {
@@ -386,13 +395,112 @@ private slots:
         QCOMPARE(run.exit->signal, SIGSEGV);
     }
 
+    // DRAFT-54: the self-test's log move across file systems copies the
+    // whole tree (a subdirectory the game made too) and checks it before
+    // the source goes; with a part it cannot copy it removes nothing.
+    void aLogTreeMovesWholeOrNotAtAll()
+    {
+        const auto tree = [](const QString &root) {
+            QDir().mkpath(root + QStringLiteral("/diagnostics/deeper"));
+            writeFile(root + QStringLiteral("/Hearthstone.log"), QByteArray(70000, 'h'));
+            writeFile(root + QStringLiteral("/.hidden"), "dot\n");
+            writeFile(root + QStringLiteral("/diagnostics/crash.txt"), "crash\n");
+            writeFile(root + QStringLiteral("/diagnostics/deeper/trace.bin"), QByteArray(5000, '\x01'));
+        };
+        const auto listing = [](const QString &root) {
+            QStringList all;
+            QDirIterator it(root, QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
+            while (it.hasNext()) {
+                const QString path = it.next();
+                struct stat info {};
+                const bool plain = ::lstat(QFile::encodeName(path).constData(), &info) == 0 && S_ISREG(info.st_mode);
+                all.append(path.mid(root.size()) + QStringLiteral(" ") + QString::number(plain ? info.st_size : -1)
+                           + QStringLiteral(" ") + QString::fromLatin1(plain ? QCryptographicHash::hash(readAll(path), QCryptographicHash::Md5).toHex() : QByteArray()));
+            }
+            all.sort();
+            return all;
+        };
+        QTemporaryDir from;
+        QTemporaryDir to;
+        tree(from.path() + QStringLiteral("/Logs-1"));
+        const QStringList before = listing(from.path() + QStringLiteral("/Logs-1"));
+        QCOMPARE(before.size(), 6);
+        // The copy path, as across file systems.
+        QString why;
+        QVERIFY2(moveDirectoryTree(from.path() + QStringLiteral("/Logs-1"), to.path() + QStringLiteral("/Logs-1"), &why, false),
+                 qPrintable(why));
+        QCOMPARE(listing(to.path() + QStringLiteral("/Logs-1")), before);
+        QVERIFY(!QFileInfo::exists(from.path() + QStringLiteral("/Logs-1")));
+
+        // A real second file system where there is one (/dev/shm next to
+        // the temporary directory): rename fails with EXDEV there.
+        struct stat tmp {}, shm {};
+        if (::stat(QFile::encodeName(QDir::tempPath()).constData(), &tmp) == 0 && ::stat("/dev/shm", &shm) == 0
+            && tmp.st_dev != shm.st_dev && QFileInfo(QStringLiteral("/dev/shm")).isWritable()) {
+            QTemporaryDir other(QStringLiteral("/dev/shm/tavern-logs-XXXXXX"));
+            QVERIFY(other.isValid());
+            tree(from.path() + QStringLiteral("/Logs-2"));
+            QVERIFY2(moveDirectoryTree(from.path() + QStringLiteral("/Logs-2"), other.path() + QStringLiteral("/Logs-2"), &why),
+                     qPrintable(why));
+            QCOMPARE(listing(other.path() + QStringLiteral("/Logs-2")), before);
+            QVERIFY(!QFileInfo::exists(from.path() + QStringLiteral("/Logs-2")));
+        } else {
+            qInfo("no second file system next to the temporary directory; the copy path was tested alone");
+        }
+
+        // A part that is not a plain file: nothing removed, nothing left.
+        tree(from.path() + QStringLiteral("/Logs-3"));
+        QCOMPARE(::mkfifo(QFile::encodeName(from.path() + QStringLiteral("/Logs-3/diagnostics/pipe")).constData(), 0600), 0);
+        QVERIFY(!moveDirectoryTree(from.path() + QStringLiteral("/Logs-3"), to.path() + QStringLiteral("/Logs-3"), &why, false));
+        QVERIFY2(why.contains(QStringLiteral("not a plain file")), qPrintable(why));
+        QVERIFY(QFileInfo::exists(from.path() + QStringLiteral("/Logs-3/diagnostics/pipe")));
+        QCOMPARE(listing(from.path() + QStringLiteral("/Logs-3")).size(), 7);
+        QVERIFY(!QFileInfo::exists(to.path() + QStringLiteral("/Logs-3")));
+        // A target that is there already is not merged into.
+        QVERIFY(QDir().mkpath(to.path() + QStringLiteral("/Logs-4")));
+        tree(from.path() + QStringLiteral("/Logs-4"));
+        QVERIFY(!moveDirectoryTree(from.path() + QStringLiteral("/Logs-4"), to.path() + QStringLiteral("/Logs-4"), &why, false));
+        QCOMPARE(listing(from.path() + QStringLiteral("/Logs-4")), before);
+    }
+
+    // DRAFT-51: a reference names one process (number and start time) and
+    // signals its group only while that number is still the game's.
+    void aProcessReferenceIsBoundToOneProcess()
+    {
+        QProcess child;
+        child.setUnixProcessParameters(QProcess::UnixProcessFlag::CreateNewSession);
+        child.start(QStringLiteral("sleep"), {QStringLiteral("30")});
+        QVERIFY(child.waitForStarted());
+        const qint64 pid = child.processId();
+        const QString start = processStartTime(pid);
+        QVERIFY(!start.isEmpty());
+        // Another start time is another process: no reference.
+        QVERIFY(!ProcessRef::open(pid, start + QStringLiteral("1")));
+        QVERIFY(!ProcessRef::open(0));
+        auto ref = ProcessRef::open(pid, start);
+        QVERIFY(ref);
+        QVERIFY(ref->alive());
+        QCOMPARE(ref->pid(), pid);
+        QCOMPARE(ref->startTime(), start);
+        qInfo() << "held by a pidfd:" << ref->pinned();
+        QVERIFY(ref->signalGroup(SIGTERM));
+        QVERIFY(child.waitForFinished(5000));
+        QCOMPARE(child.exitStatus(), QProcess::CrashExit);
+        // Collected: the reference knows it is gone and sends nothing.
+        QVERIFY(!ref->alive());
+        QVERIFY(!ref->signalGroup(SIGKILL));
+        // A moved reference is the same process.
+        ProcessRef moved = std::move(*ref);
+        QVERIFY(!moved.alive());
+    }
+
     void stopEscalatesToKillAndTakesTheWholeGroup()
     {
         QTemporaryDir root;
         // Ignores SIGTERM and leaves a grandchild, like a prefix would.
         const LaunchSpec spec = fakeSpec(root.path(),
                                          "trap '' TERM\n"
-                                         "sh -c 'trap \"\" TERM; echo $$ > \"$HOME/grandchild.txt\"; while :; do sleep 1; done' &\n"
+                                         "sh -c 'trap \"\" TERM; echo $$ > \"$HOME/grandchild.tmp\"; mv \"$HOME/grandchild.tmp\" \"$HOME/grandchild.txt\"; while :; do sleep 1; done' &\n"
                                          "while :; do sleep 1; done\n");
         const Run run = runProcess(spec, 1500, std::chrono::milliseconds(700));
         QVERIFY(run.exit);
@@ -543,6 +651,144 @@ private slots:
         qInfo("%d cuts refused; %d of 3000 damaged copies refused, the rest read", refused, failed);
         auto notDotNet = readNativeImports(QByteArray("\x7f" "ELF") + QByteArray(200, '\0'));
         QVERIFY(!notDotNet.ok());
+    }
+
+    // Found by fuzz_managedimports: an ImplMap row whose names are empty was
+    // read as an import of "" from "", which the stand-in check then looked
+    // for. Each name of a real DLL's import is emptied in its #Strings heap
+    // (its first byte made a zero) and the file is refused.
+    void importWithoutNamesIsMalformed()
+    {
+        const QString managed = qEnvironmentVariable("TAVERN_MANAGED_DIR");
+        if (managed.isEmpty())
+            QSKIP("TAVERN_MANAGED_DIR not set");
+        const QByteArray original = readAll(managed + QStringLiteral("/Assembly-CSharp-firstpass.dll"));
+        auto good = readNativeImports(original);
+        QVERIFY(good.ok());
+        QCOMPARE(int(good->size()), 1);
+        const NativeImport import = good->front();
+        // The heap may store a name as the tail of a longer string (ECMA-335
+        // II.24.2.3 lets an index point into one), so every "name\0" in the
+        // file gets its first byte zeroed.
+        const auto emptied = [&original](const QStringList &names) {
+            QByteArray damaged = original;
+            for (const QString &name : names) {
+                const QByteArray wanted = name.toUtf8() + '\0';
+                int changed = 0;
+                for (qsizetype at = damaged.indexOf(wanted); at >= 0; at = damaged.indexOf(wanted, at + 1), ++changed)
+                    damaged[at] = '\0';
+                if (changed == 0)
+                    return QByteArray();
+            }
+            return damaged;
+        };
+        const QByteArray noModule = emptied({import.module});
+        QVERIFY(!noModule.isEmpty());
+        auto withoutModule = readNativeImports(noModule);
+        QVERIFY(!withoutModule.ok());
+        QCOMPARE(withoutModule.error().kind, ErrorKind::Malformed);
+        QVERIFY2(withoutModule.error().message.contains(QStringLiteral("no module name")), qPrintable(withoutModule.error().message));
+        // The entry point falls back to the method's name, so both go.
+        QStringList entryNames{import.entryPoint};
+        if (import.method != import.entryPoint)
+            entryNames.append(import.method);
+        const QByteArray noEntry = emptied(entryNames);
+        QVERIFY(!noEntry.isEmpty());
+        auto withoutEntry = readNativeImports(noEntry);
+        QVERIFY(!withoutEntry.ok());
+        QCOMPARE(withoutEntry.error().kind, ErrorKind::Malformed);
+        QVERIFY2(withoutEntry.error().message.contains(QStringLiteral("no entry point")), qPrintable(withoutEntry.error().message));
+    }
+
+    // Found by fuzz_elfexports: a defined global symbol whose name is the
+    // empty string, or only a byte order mark, was listed as an export "".
+    // Every exported symbol of a built stand-in is pointed at offset 0 of its
+    // string table (always the empty string), one at a name of three BOM
+    // bytes, and the reader lists none of them.
+    void elfSymbolWithoutNameIsNoExport()
+    {
+        const QString built = qEnvironmentVariable("TAVERN_STUBS_DIR");
+        if (built.isEmpty())
+            QSKIP("TAVERN_STUBS_DIR not set");
+        QByteArray image = readAll(built + QStringLiteral("/lib/libCoreFoundation.so"));
+        auto before = readElfExports(image);
+        QVERIFY(before.ok());
+        QVERIFY(!before->isEmpty());
+        const auto u = [&image](qsizetype at, int width) {
+            quint64 value = 0;
+            for (int i = width - 1; i >= 0; --i)
+                value = (value << 8) | quint8(image.at(at + i));
+            return value;
+        };
+        const qsizetype sections = qsizetype(u(0x28, 8));
+        const int count = int(u(0x3C, 2));
+        int renamed = 0;
+        for (int i = 0; i < count; ++i) {
+            const qsizetype header = sections + 64 * i;
+            if (u(header + 4, 4) != 11)  // SHT_DYNSYM
+                continue;
+            const qsizetype offset = qsizetype(u(header + 24, 8)), size = qsizetype(u(header + 32, 8));
+            for (qsizetype symbol = offset + 24; symbol + 24 <= offset + size; symbol += 24) {
+                if (u(symbol + 6, 2) == 0)
+                    continue;
+                for (int b = 0; b < 4; ++b)
+                    image[symbol + b] = '\0';
+                // The first one gets a name that is only a byte order mark,
+                // which QString::fromUtf8 turns into "" as well.
+                if (renamed == 0) {
+                    const qsizetype strings = qsizetype(u(sections + 64 * qsizetype(u(header + 40, 4)) + 24, 8));
+                    image.replace(strings + 1, 4, QByteArray("\xef\xbb\xbf\0", 4));
+                    image[symbol] = '\x01';
+                }
+                ++renamed;
+            }
+        }
+        QVERIFY(renamed > 0);
+        auto after = readElfExports(image);
+        QVERIFY(after.ok());
+        QVERIFY(!after->contains(QString()));
+        QVERIFY(after->isEmpty());
+    }
+
+    // Review N3: a table whose offset plus an index would wrap around to
+    // the start of the file is refused before it is read, instead of being
+    // read from the wrong place.
+    void elfTablesOutsideTheFileAreRefused()
+    {
+        const QString built = qEnvironmentVariable("TAVERN_STUBS_DIR");
+        if (built.isEmpty())
+            QSKIP("TAVERN_STUBS_DIR not set");
+        const QByteArray original = readAll(built + QStringLiteral("/lib/libCoreFoundation.so"));
+        QVERIFY(readElfExports(original).ok());
+        const auto u = [](const QByteArray &image, qsizetype at, int width) {
+            quint64 value = 0;
+            for (int i = width - 1; i >= 0; --i)
+                value = (value << 8) | quint8(image.at(at + i));
+            return value;
+        };
+        const auto put = [](QByteArray &image, qsizetype at, quint64 value) {
+            for (int i = 0; i < 8; ++i)
+                image[at + i] = char((value >> (8 * i)) & 0xff);
+        };
+        const qsizetype sections = qsizetype(u(original, 0x28, 8));
+        const int count = int(u(original, 0x3C, 2));
+        for (int i = 0; i < count; ++i) {
+            const qsizetype header = sections + 64 * i;
+            if (u(original, header + 4, 4) != 11)  // SHT_DYNSYM
+                continue;
+            // .dynsym at 2^64 - 24: its first real entry would be byte 0.
+            QByteArray image = original;
+            put(image, header + 24, ~quint64(0) - 23);
+            const auto wrapped = readElfExports(image);
+            QVERIFY(!wrapped.ok());
+            QVERIFY2(wrapped.error().message.contains(QStringLiteral("bad .dynsym")), qPrintable(wrapped.error().message));
+        }
+        // The section header table itself past the end.
+        QByteArray image = original;
+        put(image, 0x28, ~quint64(0) - 63);
+        const auto table = readElfExports(image);
+        QVERIFY(!table.ok());
+        QVERIFY2(table.error().message.contains(QStringLiteral("outside the file")), qPrintable(table.error().message));
     }
 
     void elfExportsMatchTheStandInManifest()

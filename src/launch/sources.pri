@@ -8,6 +8,7 @@ HEADERS += \
     $$PWD/launchspec.h \
     $$PWD/managedimports.h \
     $$PWD/preflight.h \
+    $$PWD/processref.h \
     $$PWD/selftest.h \
     $$PWD/standins.h
 
@@ -20,5 +21,6 @@ SOURCES += \
     $$PWD/launchspec.cpp \
     $$PWD/managedimports.cpp \
     $$PWD/preflight.cpp \
+    $$PWD/processref.cpp \
     $$PWD/selftest.cpp \
     $$PWD/standins.cpp

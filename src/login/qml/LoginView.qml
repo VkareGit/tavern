@@ -751,7 +751,7 @@ Item {
             settings.playbackRequiresUserGesture: true
             settings.focusOnNavigationEnabled: true
 
-            onNavigationRequested: (request) => root.controller.handleNavigation(request)
+            onNavigationRequested: (request) => root.controller.handleNavigation(request, web)
             onNewWindowRequested: (request) => root.controller.handleNewWindow(request)
             onLoadingChanged: (info) => {
                 if (info.status === WebEngineView.LoadSucceededStatus)

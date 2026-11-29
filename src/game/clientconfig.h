@@ -24,7 +24,8 @@
 // survives a change of region or language, but a managed key always takes
 // the value from Tavern's settings: the region and language are changed in
 // Tavern, not by editing the file. A line without "=" is kept as it is. Line
-// ends are normalised to LF; bytes are otherwise copied unchanged.
+// ends, with any carriage returns just before them, are normalised to LF;
+// bytes are otherwise copied unchanged.
 
 #include "gameresult.h"
 

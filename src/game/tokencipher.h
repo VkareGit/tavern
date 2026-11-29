@@ -21,6 +21,7 @@
 #include <QStringView>
 
 #include <array>
+#include <span>
 
 namespace tavern::game {
 
@@ -37,5 +38,13 @@ GameResult<SecretBytes> tokenKey(QStringView userName);
 
 // The exact contents of <game dir>/token for this token and user name.
 GameResult<SecretBytes> encryptToken(const LoginToken &token, QStringView userName);
+
+// Whether `file` is what encryptToken() makes for `userName` and some token:
+// it decrypts with that user's key to valid PKCS#7 padding, and the text is
+// one tokenFromCallback (logincallback.h) could have given, 1 to
+// maxTokenLength bytes of UTF-8 without control bytes. What logout uses to
+// tell a saved login from any other file of that name (DRAFT-41). The plain
+// text is wiped and never returned.
+bool isTokenFileFor(std::span<const unsigned char> file, QStringView userName);
 
 } // namespace tavern::game

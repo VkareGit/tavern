@@ -29,9 +29,14 @@ namespace tavern::game {
 
 // The largest callback address and token accepted. A real token is a few
 // dozen bytes (the card measured a 48-byte file); the limits only stop an
-// absurd input from being copied around.
+// absurd input from being copied around. The token's limit is the one the
+// CoreFoundation stand-in reads back: it refuses a token file of
+// TAVERN_TOKEN_MAX (4096) bytes or more (stubs/behaviour.toml), and the
+// file is the token padded up to the next multiple of 16 (tokencipher.h),
+// so 4079 bytes (a 4080-byte file) is the longest token both ends take.
 inline constexpr qsizetype maxCallbackLength = 64 * 1024;
-inline constexpr std::size_t maxTokenLength = 4096;
+inline constexpr std::size_t maxTokenFileBytes = 4096;
+inline constexpr std::size_t maxTokenLength = (maxTokenFileBytes - 1) / 16 * 16 - 1;
 
 // The token of a login callback, given as its encoded form (QUrl::toEncoded,
 // or the address as the browser reports it). Failures:

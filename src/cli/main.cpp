@@ -120,10 +120,21 @@ int runLogout(const tavern::CommandContext &context)
     if (gameDir.isEmpty())
         return tavern::commandFailed(context, QStringLiteral("--game-dir is required"));
     gameDir = QDir::cleanPath(QDir(gameDir).absolutePath());
-    const bool was = tavern::game::tokenFilePresent(gameDir);
-    const auto removed = tavern::game::removeTokenFile(gameDir);
-    if (!removed.ok())
-        return tavern::commandFailed(context, removed.failure().message);
+    // The key the token was saved with follows from the user name the game
+    // sees (src/game/gameprofile.h); a file that does not decrypt with it is
+    // not a login Tavern saved, and is left alone (DRAFT-41).
+    const auto user = tavern::game::currentGameUser();
+    if (!user)
+        return tavern::commandFailed(context, user.failure().message);
+    const auto removed = tavern::game::removeTokenFile(gameDir, user.value().name());
+    if (!removed.ok()) {
+        const QJsonObject refused{{QStringLiteral("gameDir"), gameDir}, {QStringLiteral("removed"), false},
+                                  {QStringLiteral("reason"), tavern::game::nameOf(removed.failure().kind)},
+                                  {QStringLiteral("tokenPresent"), tavern::game::tokenFilePresent(gameDir)}};
+        return tavern::commandFailed(context, removed.failure().message, refused);
+    }
+    // What really happened: whether this command removed a file.
+    const bool was = removed.value();
     const QJsonObject json{{QStringLiteral("gameDir"), gameDir}, {QStringLiteral("removed"), was},
                            {QStringLiteral("tokenPresent"), tavern::game::tokenFilePresent(gameDir)}};
     return tavern::commandSucceeded(context, json,

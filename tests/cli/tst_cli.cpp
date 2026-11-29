@@ -4,11 +4,17 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QFile>
+#include <QFileInfo>
 #include <QProcess>
+#include <QTemporaryDir>
 #include <QtTest>
 
 #include "commandline.h"
 #include "version.h"
+
+#include <tuple>
+#include <utility>
 
 namespace {
 
@@ -177,6 +183,49 @@ private slots:
                                      QStringLiteral("install"), QStringLiteral("verify"), QStringLiteral("status"), QStringLiteral("launch"),
                                      QStringLiteral("selftest"), QStringLiteral("login"), QStringLiteral("logout"),
                                      QStringLiteral("open")}));
+    }
+
+    // DRAFT-41: `tavern logout` removes only a login Tavern saved, in a
+    // directory it recognises, and says what really happened.
+    void logoutTouchesOnlyALoginTavernSaved()
+    {
+        const auto logout = [](const QString &dir) {
+            QProcess tavern;
+            tavern.start(QStringLiteral(TAVERN_BINARY), {QStringLiteral("logout"), QStringLiteral("--game-dir"), dir, QStringLiteral("--json")});
+            tavern.waitForFinished(10000);
+            return std::pair{tavern.exitCode(), parseObject(QString::fromUtf8(tavern.exitCode() == 0 ? tavern.readAllStandardOutput()
+                                                                                                    : tavern.readAllStandardError()))};
+        };
+        const auto put = [](const QString &path, const QByteArray &bytes) {
+            QFile file(path);
+            return file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size();
+        };
+        // A mistyped --game-dir with a file of that name: refused, kept.
+        QTemporaryDir mine;
+        QVERIFY(put(mine.filePath(QStringLiteral("notes.txt")), "mine\n"));
+        for (const QByteArray &bytes : {QByteArray(32, 'x'), QByteArray(17, 'x')}) {
+            QVERIFY(put(mine.filePath(QStringLiteral("token")), bytes));
+            const auto [status, answer] = logout(mine.path());
+            QCOMPARE(status, 1);
+            QCOMPARE(answer.value(QStringLiteral("reason")).toString(), QStringLiteral("not-tavern"));
+            QCOMPARE(answer.value(QStringLiteral("removed")).toBool(true), false);
+            QFile kept(mine.filePath(QStringLiteral("token")));
+            QVERIFY(kept.open(QIODevice::ReadOnly));
+            QCOMPARE(kept.readAll(), bytes);
+        }
+        // A login directory holding a file that is not a token: refused, kept.
+        QTemporaryDir login;
+        QVERIFY(put(login.filePath(QStringLiteral("token")), QByteArray(32, 'x')));
+        auto [status, answer] = logout(login.path());
+        QCOMPARE(status, 1);
+        QCOMPARE(answer.value(QStringLiteral("reason")).toString(), QStringLiteral("not-tavern"));
+        QVERIFY(QFileInfo::exists(login.filePath(QStringLiteral("token"))));
+        // Nothing saved: success, and it says nothing was removed.
+        QVERIFY(QFile::remove(login.filePath(QStringLiteral("token"))));
+        std::tie(status, answer) = logout(login.path());
+        QCOMPARE(status, 0);
+        QCOMPARE(answer.value(QStringLiteral("removed")).toBool(true), false);
+        QCOMPARE(answer.value(QStringLiteral("tokenPresent")).toBool(true), false);
     }
 
     void everyCommandReportsErrorsAsJson_data()

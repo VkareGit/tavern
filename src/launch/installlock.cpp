@@ -2,6 +2,8 @@
 
 #include "installlock.h"
 
+#include "processref.h"
+
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
@@ -83,24 +85,6 @@ QByteArray recordOf(const LockHolder &holder)
         root.insert(QStringLiteral("gameStart"), holder.gameStart);
     }
     return QJsonDocument(root).toJson(QJsonDocument::Compact) + '\n';
-}
-
-// Field 22 of /proc/<pid>/stat, the start time in clock ticks since boot;
-// empty when the process is gone or /proc cannot be read. The command name
-// (field 2) is in parentheses and may hold spaces, so fields are counted
-// after its closing parenthesis.
-QString processStartTime(qint64 pid)
-{
-    QFile stat(QStringLiteral("/proc/%1/stat").arg(pid));
-    if (!stat.open(QIODevice::ReadOnly))
-        return {};
-    const QByteArray line = stat.read(4096);
-    const qsizetype close = line.lastIndexOf(')');
-    if (close < 0)
-        return {};
-    const QList<QByteArray> fields = line.mid(close + 2).split(' ');
-    // fields[0] is field 3 (state), so field 22 is fields[19].
-    return fields.size() > 19 ? QString::fromLatin1(fields.at(19)) : QString();
 }
 
 // The game a dead Tavern left running, if it still runs.

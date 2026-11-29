@@ -14,6 +14,7 @@
 #include "secret.h"
 #include "tokencipher.h"
 #include "tokenfile.h"
+#include "tokenplace.h"
 
 #include <QDebug>
 #include <QDir>
@@ -22,6 +23,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMutex>
+#include <QRegularExpression>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QUrl>
@@ -141,6 +143,16 @@ bool isSymlink(const QString &path)
     return ::lstat(QFile::encodeName(path).constData(), &info) == 0 && S_ISLNK(info.st_mode);
 }
 
+// A game directory "hs" inside a temporary directory of its own, so the
+// token kept beside it (tokenplace.h, <root>/.hs.tavern-token) goes away
+// with the test.
+struct GameDir {
+    QTemporaryDir root;
+    QString path;
+    GameDir() : path(root.filePath(QStringLiteral("hs"))) { QDir().mkpath(path); }
+    QString store() const { return tokenStorePath(path); }
+};
+
 // Decryption exists only here, for the round trip: Tavern never reads the
 // token back.
 QString decrypt(const QByteArray &file, QStringView userName)
@@ -213,6 +225,7 @@ private slots:
     void tokenFileFailureKeepsOldFile();
     void accountChangeReplacesFile();
     void logoutAndPresence();
+    void longestTokenFitsTheStandIn();
     void noTokenInAnyEmittedString();
 
     // Task 31: client.config and the game's home.
@@ -301,11 +314,11 @@ void TestGame::tokenVectors()
     QCOMPARE(hex(encrypted->bytes()), file);
 
     // And on disk: the file is exactly those bytes and decrypts back.
-    QTemporaryDir game;
+    GameDir game;
     QTemporaryDir home;
-    const GameProfile profile = profileFor(game.path(), home.path(), user);
+    const GameProfile profile = profileFor(game.path, home.path(), user);
     QVERIFY(writeTokenFile(profile, parsed.value()).ok());
-    const QByteArray onDisk = readAll(tokenFilePath(game.path()));
+    const QByteArray onDisk = readAll(tokenFilePath(game.path));
     QCOMPARE(onDisk.toHex(), file);
     QCOMPARE(decrypt(onDisk, user), token);
 }
@@ -485,39 +498,45 @@ void TestGame::gameUserResolution()
 void TestGame::tokenFileModeAndAtomicity()
 {
     for (const mode_t mask : {mode_t(0), mode_t(077), mode_t(0277)}) {
-        // The directory first: under umask 0277 it would itself be read-only.
-        QTemporaryDir game;
+        // The directories first: under umask 0277 they would be read-only.
+        GameDir game;
         const UmaskScope umaskScope(mask);
-        const GameProfile profile = profileFor(game.path(), game.path(), QStringLiteral("fixture-11"));
+        const GameProfile profile = profileFor(game.path, game.path, QStringLiteral("fixture-11"));
         auto token = tokenFromCallback(callbackFor(QStringLiteral("EU-FICTIONAL-MODE")));
         QVERIFY(token.ok());
         const auto written = writeTokenFile(profile, token.value());
         QVERIFY2(written.ok(), written.ok() ? "" : qPrintable(written.failure().message));
         // 0600 whatever the umask: neither wider nor narrower.
-        QCOMPARE(modeOf(tokenFilePath(game.path())), mode_t(0600));
-        // No temporary file is left next to it.
-        QCOMPARE(QDir(game.path()).entryList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot),
+        QCOMPARE(modeOf(game.store()), mode_t(0600));
+        // Beside the game directory, <game>/token the link to it
+        // (tokenplace.h), and no temporary file left anywhere.
+        QVERIFY(isSymlink(tokenFilePath(game.path)));
+        QCOMPARE(QFile::symLinkTarget(tokenFilePath(game.path)), QFileInfo(game.store()).absoluteFilePath());
+        QCOMPARE(QDir(game.path).entryList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot),
                  QStringList{QStringLiteral("token")});
+        QCOMPARE(QDir(game.root.path()).entryList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot),
+                 (QStringList{QStringLiteral(".hs.tavern-token"), QStringLiteral("hs")}));
     }
 }
 
 void TestGame::tokenFileReplacesSymlink()
 {
-    QTemporaryDir game;
+    GameDir game;
     QTemporaryDir elsewhere;
     const QString victim = elsewhere.filePath(QStringLiteral("victim"));
     QVERIFY(writeRaw(victim, "untouched\n"));
-    QVERIFY(QFile::link(victim, tokenFilePath(game.path())));
+    QVERIFY(QFile::link(victim, tokenFilePath(game.path)));
 
-    const GameProfile profile = profileFor(game.path(), game.path(), QStringLiteral("fixture-11"));
+    const GameProfile profile = profileFor(game.path, game.path, QStringLiteral("fixture-11"));
     auto token = tokenFromCallback(callbackFor(QStringLiteral("EU-FICTIONAL-LINK")));
     QVERIFY(token.ok());
     QVERIFY(writeTokenFile(profile, token.value()).ok());
 
     QCOMPARE(readAll(victim), QByteArray("untouched\n"));
-    QVERIFY(!isSymlink(tokenFilePath(game.path())));
-    QCOMPARE(modeOf(tokenFilePath(game.path())), mode_t(0600));
-    QCOMPARE(decrypt(readAll(tokenFilePath(game.path())), u"fixture-11"), QStringLiteral("EU-FICTIONAL-LINK"));
+    // The foreign link is replaced by the token's own.
+    QCOMPARE(QFile::symLinkTarget(tokenFilePath(game.path)), QFileInfo(game.store()).absoluteFilePath());
+    QCOMPARE(modeOf(game.store()), mode_t(0600));
+    QCOMPARE(decrypt(readAll(tokenFilePath(game.path)), u"fixture-11"), QStringLiteral("EU-FICTIONAL-LINK"));
 }
 
 void TestGame::tokenFileFailureKeepsOldFile()
@@ -525,104 +544,204 @@ void TestGame::tokenFileFailureKeepsOldFile()
     auto token = tokenFromCallback(callbackFor(QStringLiteral("EU-FICTIONAL-OLD")));
     QVERIFY(token.ok());
 
-    // No game directory: nothing is created anywhere.
+    // No game directory yet (a login before the first install): the token
+    // is kept beside where it will be, and the game directory is not made.
     QTemporaryDir parent;
     const QString missing = parent.filePath(QStringLiteral("missing"));
-    const GameProfile nowhere = profileFor(missing, parent.path(), QStringLiteral("fixture-11"));
+    const GameProfile early = profileFor(missing, parent.path(), QStringLiteral("fixture-11"));
+    QVERIFY(writeTokenFile(early, token.value()).ok());
+    QVERIFY(!QFileInfo::exists(missing));
+    QVERIFY(tokenFilePresent(missing));
+    // No directory to keep it in: nothing is created anywhere.
+    const GameProfile nowhere = profileFor(parent.filePath(QStringLiteral("no/such/hs")), parent.path(), QStringLiteral("fixture-11"));
     const auto noDirectory = writeTokenFile(nowhere, token.value());
     QVERIFY(!noDirectory.ok());
     QVERIFY(noDirectory.failure().kind == GameError::NotFound);
-    QVERIFY(!QFileInfo::exists(missing));
+    QVERIFY(!QFileInfo::exists(parent.filePath(QStringLiteral("no"))));
 
-    // The token path is a directory: rename fails, the temporary file goes.
-    QTemporaryDir blocked;
-    QVERIFY(QDir(blocked.path()).mkdir(QStringLiteral("token")));
-    const GameProfile intoDirectory = profileFor(blocked.path(), blocked.path(), QStringLiteral("fixture-11"));
+    // The token's name in the game directory is a directory: left alone.
+    GameDir blocked;
+    QVERIFY(QDir(blocked.path).mkdir(QStringLiteral("token")));
+    const GameProfile intoDirectory = profileFor(blocked.path, blocked.path, QStringLiteral("fixture-11"));
     const auto isDirectory = writeTokenFile(intoDirectory, token.value());
     QVERIFY(!isDirectory.ok());
-    QVERIFY(isDirectory.failure().kind == GameError::FileError);
-    QCOMPARE(QDir(blocked.path()).entryList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot),
-             QStringList{QStringLiteral("token")});
+    QVERIFY(isDirectory.failure().kind == GameError::NotTavern);
+    QVERIFY(QFileInfo(tokenFilePath(blocked.path)).isDir());
 
-    // A directory that cannot be written: the old file stays as it was.
+    // A place that cannot be written: the old file stays as it was.
     if (::geteuid() == 0)
         QSKIP("running as root: permissions do not stop writes");
-    QTemporaryDir game;
-    const GameProfile profile = profileFor(game.path(), game.path(), QStringLiteral("fixture-11"));
+    GameDir game;
+    const GameProfile profile = profileFor(game.path, game.path, QStringLiteral("fixture-11"));
     QVERIFY(writeTokenFile(profile, token.value()).ok());
-    const QByteArray before = readAll(tokenFilePath(game.path()));
-    QVERIFY(QFile::setPermissions(game.path(), QFileDevice::ReadOwner | QFileDevice::ExeOwner));
+    const QByteArray before = readAll(game.store());
+    QVERIFY(QFile::setPermissions(game.root.path(), QFileDevice::ReadOwner | QFileDevice::ExeOwner));
     auto second = tokenFromCallback(callbackFor(QStringLiteral("EU-FICTIONAL-NEW")));
     QVERIFY(second.ok());
     const auto refused = writeTokenFile(profile, second.value());
-    QVERIFY(QFile::setPermissions(game.path(),
+    QVERIFY(QFile::setPermissions(game.root.path(),
                                   QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
     QVERIFY(!refused.ok());
     QVERIFY(refused.failure().kind == GameError::FileError);
-    QCOMPARE(readAll(tokenFilePath(game.path())), before);
+    QCOMPARE(readAll(game.store()), before);
 }
 
 void TestGame::accountChangeReplacesFile()
 {
     // Card doc-7, check 5: a successful login for account B replaces A's
     // file in one step; a cancelled one (no callback, so no token) leaves it.
-    QTemporaryDir game;
-    const GameProfile profile = profileFor(game.path(), game.path(), QStringLiteral("fixture-11"));
+    GameDir game;
+    const GameProfile profile = profileFor(game.path, game.path, QStringLiteral("fixture-11"));
     auto first = tokenFromCallback(callbackFor(QStringLiteral("EU-FICTIONAL-ACCOUNT-A")));
     QVERIFY(first.ok());
     QVERIFY(writeTokenFile(profile, first.value()).ok());
-    const QByteArray accountA = readAll(tokenFilePath(game.path()));
+    const QByteArray accountA = readAll(tokenFilePath(game.path));
 
     QVERIFY(!tokenFromCallback("https://account.battle.net/creation/flow/linking").ok());
-    QCOMPARE(readAll(tokenFilePath(game.path())), accountA);
+    QCOMPARE(readAll(tokenFilePath(game.path)), accountA);
 
     auto second = tokenFromCallback(callbackFor(QStringLiteral("EU-FICTIONAL-ACCOUNT-B")));
     QVERIFY(second.ok());
     QVERIFY(writeTokenFile(profile, second.value()).ok());
-    QCOMPARE(decrypt(readAll(tokenFilePath(game.path())), u"fixture-11"), QStringLiteral("EU-FICTIONAL-ACCOUNT-B"));
+    QCOMPARE(decrypt(readAll(tokenFilePath(game.path)), u"fixture-11"), QStringLiteral("EU-FICTIONAL-ACCOUNT-B"));
 }
 
 void TestGame::logoutAndPresence()
 {
-    QTemporaryDir game;
-    const QString path = tokenFilePath(game.path());
-    QVERIFY(!tokenFilePresent(game.path()));
+    GameDir game;
+    const QString path = tokenFilePath(game.path);
+    const QString user = QStringLiteral("fixture-11");
+    QVERIFY(!tokenFilePresent(game.path));
+    // An empty directory: logging out of it removes nothing and is no error.
+    QCOMPARE(gameDirectoryKind(game.path), GameDirectoryKind::LoginOnly);
+    auto none = removeTokenFile(game.path, user);
+    QVERIFY(none.ok());
+    QVERIFY(!none.value());
 
-    const GameProfile profile = profileFor(game.path(), game.path(), QStringLiteral("fixture-11"));
+    const GameProfile profile = profileFor(game.path, game.path, user);
     auto token = tokenFromCallback(callbackFor(QStringLiteral("EU-FICTIONAL-LOGOUT")));
     QVERIFY(token.ok());
     QVERIFY(writeTokenFile(profile, token.value()).ok());
-    QVERIFY(tokenFilePresent(game.path()));
+    QVERIFY(tokenFilePresent(game.path));
+    QCOMPARE(gameDirectoryKind(game.path), GameDirectoryKind::LoginOnly);
+    QCOMPARE(tokenFileKind(game.path, user), TokenFileKind::Tavern);
+    // Saved for this user, it is not one for another.
+    QCOMPARE(tokenFileKind(game.path, u"someone-else"), TokenFileKind::Other);
 
-    // The check never opens the file: it still answers for one nobody may
-    // read.
-    QVERIFY(QFile::setPermissions(path, QFileDevice::Permissions()));
-    QVERIFY(tokenFilePresent(game.path()));
+    // The presence check never opens the file: it still answers for one
+    // nobody may read.
+    QVERIFY(QFile::setPermissions(game.store(), QFileDevice::Permissions()));
+    QVERIFY(tokenFilePresent(game.path));
+    QVERIFY(QFile::setPermissions(game.store(), QFileDevice::ReadOwner | QFileDevice::WriteOwner));
 
-    QVERIFY(removeTokenFile(game.path()).ok());
-    QVERIFY(!QFileInfo::exists(path));
-    QVERIFY(!tokenFilePresent(game.path()));
-    // Logging out twice is fine.
-    QVERIFY(removeTokenFile(game.path()).ok());
+    // DRAFT-41: a token for another user is not removed.
+    auto refused = removeTokenFile(game.path, u"someone-else");
+    QVERIFY(!refused.ok());
+    QCOMPARE(refused.failure().kind, GameError::NotTavern);
+    QVERIFY(QFileInfo::exists(game.store()));
 
-    // Things that are not a token.
-    QVERIFY(writeRaw(path, QByteArray()));
-    QVERIFY(!tokenFilePresent(game.path()));
-    QVERIFY(writeRaw(path, QByteArray(17, 'x')));
-    QVERIFY(!tokenFilePresent(game.path()));
+    auto removed = removeTokenFile(game.path, user);
+    QVERIFY(removed.ok());
+    QVERIFY(removed.value());
+    QVERIFY(!QFileInfo::exists(game.store()));
+    QVERIFY(!tokenFilePresent(game.path));
+    // The link stays and leads nowhere.
+    QVERIFY(isSymlink(path));
+    // Logging out twice is fine, and says nothing was removed.
+    removed = removeTokenFile(game.path, user);
+    QVERIFY(removed.ok());
+    QVERIFY(!removed.value());
     QVERIFY(QFile::remove(path));
+
+    // A regular <game>/token, as saved before tokenplace.h: what is not a
+    // token is not one, and is left as it is (DRAFT-41).
+    QVERIFY(writeRaw(path, QByteArray()));
+    QVERIFY(!tokenFilePresent(game.path));
+    QVERIFY(writeRaw(path, QByteArray(17, 'x')));
+    QVERIFY(!tokenFilePresent(game.path));
+    QVERIFY(writeRaw(path, QByteArray(32, 'x')));
+    QVERIFY(tokenFilePresent(game.path));
+    QCOMPARE(tokenFileKind(game.path, user), TokenFileKind::Other);
+    QCOMPARE(removeTokenFile(game.path, user).failure().kind, GameError::NotTavern);
+    QCOMPARE(readAll(path), QByteArray(32, 'x'));
+    // A real one there is removed.
+    const auto bytes = encryptToken(token.value(), user);
+    QVERIFY(bytes.ok());
+    QVERIFY(writeRaw(path, QByteArray(reinterpret_cast<const char *>(bytes->bytes().data()), qsizetype(bytes->size()))));
+    QCOMPARE(tokenFileKind(game.path, user), TokenFileKind::Tavern);
+    removed = removeTokenFile(game.path, user);
+    QVERIFY(removed.ok());
+    QVERIFY(removed.value());
+    QVERIFY(!QFileInfo::exists(path));
+
+    // A symlink where the token's file should be is neither followed nor
+    // removed.
     QTemporaryDir elsewhere;
     const QString target = elsewhere.filePath(QStringLiteral("t"));
     QVERIFY(writeRaw(target, QByteArray(32, 'x')));
-    QVERIFY(QFile::link(target, path));
-    QVERIFY(!tokenFilePresent(game.path()));
-    // Logout removes the link, not what it points to.
-    QVERIFY(removeTokenFile(game.path()).ok());
-    QVERIFY(!isSymlink(path));
+    QVERIFY(QFile::link(target, game.store()));
+    QVERIFY(!tokenFilePresent(game.path));
+    QCOMPARE(removeTokenFile(game.path, user).failure().kind, GameError::NotTavern);
+    QVERIFY(isSymlink(game.store()));
     QCOMPARE(readAll(target), QByteArray(32, 'x'));
-    QVERIFY(QDir(game.path()).mkdir(QStringLiteral("token")));
-    QVERIFY(!tokenFilePresent(game.path()));
-    QVERIFY(!removeTokenFile(game.path()).ok());
+    QVERIFY(QFile::remove(game.store()));
+    QVERIFY(QDir(game.path).mkdir(QStringLiteral("token")));
+    QVERIFY(!tokenFilePresent(game.path));
+    QVERIFY(!removeTokenFile(game.path, user).ok());
+    QVERIFY(QDir(game.path).rmdir(QStringLiteral("token")));
+
+    // DRAFT-41: a directory that is not a game directory is not touched,
+    // even when its token is a real login: a mistyped --game-dir.
+    GameDir other;
+    QVERIFY(writeRaw(other.path + QStringLiteral("/notes.txt"), "mine\n"));
+    QVERIFY(writeTokenFile(profileFor(other.path, other.path, user), token.value()).ok());
+    QCOMPARE(gameDirectoryKind(other.path), GameDirectoryKind::Unrecognised);
+    refused = removeTokenFile(other.path, user);
+    QVERIFY(!refused.ok());
+    QCOMPARE(refused.failure().kind, GameError::NotTavern);
+    QVERIFY(refused.failure().message.contains(QStringLiteral("nothing was removed")));
+    QVERIFY(QFileInfo::exists(other.store()));
+    // The same directory with an install state is a game directory.
+    QVERIFY(QDir(other.path).mkpath(QStringLiteral(".tavern")));
+    QVERIFY(writeRaw(other.path + QStringLiteral("/.tavern/install.json"), "{}"));
+    QCOMPARE(gameDirectoryKind(other.path), GameDirectoryKind::Installed);
+    removed = removeTokenFile(other.path, user);
+    QVERIFY(removed.ok());
+    QVERIFY(removed.value());
+    QVERIFY(!QFileInfo::exists(other.store()));
+
+    // A login before the first install: no game directory, the token beside.
+    const QString later = other.root.filePath(QStringLiteral("later"));
+    QCOMPARE(gameDirectoryKind(later), GameDirectoryKind::Missing);
+    QVERIFY(writeTokenFile(profileFor(later, other.path, user), token.value()).ok());
+    QVERIFY(tokenFilePresent(later));
+    removed = removeTokenFile(later, user);
+    QVERIFY(removed.ok());
+    QVERIFY(removed.value());
+    QVERIFY(!tokenFilePresent(later));
+    QCOMPARE(gameDirectoryKind(QStringLiteral("relative/path")), GameDirectoryKind::Unrecognised);
+}
+
+// N2 of the review: the longest token the login takes is one the
+// CoreFoundation stand-in reads back, which refuses a file of
+// TAVERN_TOKEN_MAX bytes or more.
+void TestGame::longestTokenFitsTheStandIn()
+{
+    QFile behaviour(QStringLiteral(TAVERN_SOURCE_ROOT "/stubs/behaviour.toml"));
+    QVERIFY(behaviour.open(QIODevice::ReadOnly));
+    const QRegularExpression define(QStringLiteral("#define TAVERN_TOKEN_MAX (\\d+)"));
+    const auto match = define.match(QString::fromUtf8(behaviour.readAll()));
+    QVERIFY(match.hasMatch());
+    const std::size_t standInLimit = match.captured(1).toULongLong();
+    QCOMPARE(standInLimit, maxTokenFileBytes);
+    const QByteArray base = "blizzard-hearthstone://localhost:0/?ST=";
+    auto longest = tokenFromCallback(base + QByteArray(qsizetype(maxTokenLength), 'A'));
+    QVERIFY(longest.ok());
+    const auto file = encryptToken(longest.value(), u"fixture-11");
+    QVERIFY(file.ok());
+    QVERIFY2(file->size() < standInLimit, qPrintable(QString::number(file->size())));
+    QVERIFY(isTokenFileFor(file->bytes(), u"fixture-11"));
+    QCOMPARE(tokenFromCallback(base + QByteArray(qsizetype(maxTokenLength) + 1, 'A')).failure().kind, GameError::TooLarge);
 }
 
 void TestGame::noTokenInAnyEmittedString()
@@ -664,21 +783,21 @@ void TestGame::noTokenInAnyEmittedString()
     const QByteArray cipherHex = hex(encrypted->bytes());
 
     QTemporaryDir parent;
-    note(writeTokenFile(profileFor(parent.filePath(QStringLiteral("missing")), parent.path(),
+    note(writeTokenFile(profileFor(parent.filePath(QStringLiteral("no/such/hs")), parent.path(),
                                    QStringLiteral("fixture-11")),
                         token.value())
              .failure());
-    QTemporaryDir blocked;
-    QVERIFY(QDir(blocked.path()).mkdir(QStringLiteral("token")));
-    note(writeTokenFile(profileFor(blocked.path(), blocked.path(), QStringLiteral("fixture-11")), token.value())
+    GameDir blocked;
+    QVERIFY(QDir(blocked.path).mkdir(QStringLiteral("token")));
+    note(writeTokenFile(profileFor(blocked.path, blocked.path, QStringLiteral("fixture-11")), token.value())
              .failure());
-    note(removeTokenFile(blocked.path()).failure());
+    note(removeTokenFile(blocked.path, u"fixture-11").failure());
     if (::geteuid() != 0) {
-        QTemporaryDir readOnly;
-        QVERIFY(QFile::setPermissions(readOnly.path(), QFileDevice::ReadOwner | QFileDevice::ExeOwner));
+        GameDir readOnly;
+        QVERIFY(QFile::setPermissions(readOnly.root.path(), QFileDevice::ReadOwner | QFileDevice::ExeOwner));
         const auto failure =
-            writeTokenFile(profileFor(readOnly.path(), readOnly.path(), QStringLiteral("fixture-11")), token.value());
-        QVERIFY(QFile::setPermissions(readOnly.path(),
+            writeTokenFile(profileFor(readOnly.path, readOnly.path, QStringLiteral("fixture-11")), token.value());
+        QVERIFY(QFile::setPermissions(readOnly.root.path(),
                                       QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
         QVERIFY(!failure.ok());
         note(failure.failure());
@@ -784,6 +903,16 @@ void TestGame::clientConfigKeepsUserEntries()
     QCOMPARE(back.value(), referenceClientConfig + "Aurora.Port=1119\nLocalization.OverrideBnetLocale=true\n"
                                                    "a line without an equals sign\n"
                                                    "Aurora.Env.DisableOverrideOnDevices=1\n");
+
+    // Stray carriage returns before a line end are line-end bytes too: the
+    // result has LF line ends only and a second regeneration changes
+    // nothing (found by fuzz_gamefiles: "x\r\r\n" came out as "x\r\n").
+    const auto stray = clientConfigText(Region::Eu, u"enUS", "Aurora.Port=1119\r\r\nA=1\r\r\r\nB=2\r");
+    QVERIFY(stray.ok());
+    QCOMPARE(stray.value(), referenceClientConfig + "Aurora.Port=1119\nA=1\nB=2\n");
+    const auto strayAgain = clientConfigText(Region::Eu, u"enUS", stray.value());
+    QVERIFY(strayAgain.ok());
+    QCOMPARE(strayAgain.value(), stray.value());
 
     // The same through the file.
     QTemporaryDir game;
@@ -893,9 +1022,9 @@ void TestGame::launchAndTokenAgreeOnUser()
     // written for the same profile must decrypt with exactly that USER.
     QProcessEnvironment session;
     session.insert(QStringLiteral("USER"), QStringLiteral("someone-else"));
-    QTemporaryDir game;
+    GameDir game;
     QTemporaryDir home;
-    const GameProfile profile = profileFor(game.path(), home.path(), QStringLiteral("Józef-Łódź-fikcja-11"));
+    const GameProfile profile = profileFor(game.path, home.path(), QStringLiteral("Józef-Łódź-fikcja-11"));
     auto token = tokenFromCallback(callbackFor(QStringLiteral("US-FICTIONAL-SECOND-VECTOR-000000000001")));
     QVERIFY(token.ok());
     QVERIFY(writeTokenFile(profile, token.value()).ok());

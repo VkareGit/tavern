@@ -23,7 +23,10 @@
 #include "testpackages.h"
 #include "testserver.h"
 #include "theme.h"
+#include "logincallback.h"
+#include "preflight.h"
 #include "tokenfile.h"
+#include "tokenplace.h"
 #include "translator.h"
 #include "weblogin.h"
 #include "window.h"
@@ -32,6 +35,7 @@
 #include <QDesktopServices>
 #include <QDirIterator>
 #include <QGuiApplication>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QProcess>
 #include <QQmlComponent>
@@ -44,6 +48,7 @@
 #include <QtTest>
 
 #include <csignal>
+#include <cstdio>
 #include <sys/stat.h>
 
 using namespace tavern;
@@ -103,6 +108,36 @@ bool processAlive(qint64 pid)
     return pid > 0 && ::kill(pid_t(pid), 0) == 0;
 }
 
+// The state letter of /proc/<pid>/stat ('Z' for a zombie), read here
+// independently of src/launch; 0 when the process is gone.
+char processState(qint64 pid)
+{
+    const QByteArray line = readFile(QStringLiteral("/proc/%1/stat").arg(pid));
+    const qsizetype close = line.lastIndexOf(')');
+    return close >= 0 && close + 2 < line.size() ? line.at(close + 2) : '\0';
+}
+
+// Field 22 of /proc/<pid>/stat, the start time.
+QByteArray processStart(qint64 pid)
+{
+    const QByteArray line = readFile(QStringLiteral("/proc/%1/stat").arg(pid));
+    const qsizetype close = line.lastIndexOf(')');
+    const QList<QByteArray> fields = close >= 0 ? line.mid(close + 2).split(' ') : QList<QByteArray>();
+    return fields.size() > 19 ? fields.at(19) : QByteArray();
+}
+
+// The lock record another Tavern leaves for a game it started and then quit
+// (src/launch/installlock.h), put in place in one rename.
+bool writeLockRecord(const QString &gameDir, qint64 gamePid)
+{
+    const QJsonObject record{{"pid", 999999}, {"purpose", "play"}, {"command", "another tavern"},
+                             {"since", "2026-11-29T00:00:00Z"}, {"gamePid", gamePid},
+                             {"gameStart", QString::fromLatin1(processStart(gamePid))}};
+    const QString path = launch::lockPathOf(gameDir);
+    return writeFile(path + ".new", QJsonDocument(record).toJson(QJsonDocument::Compact) + "\n")
+        && ::rename(QFile::encodeName(path + ".new").constData(), QFile::encodeName(path).constData()) == 0;
+}
+
 net::Settings quick()
 {
     using namespace std::chrono_literals;
@@ -118,18 +153,31 @@ net::Settings quick()
     return settings;
 }
 
-// The game: records how it was started, then stays up (or fails at once).
+// The game: records how it was started, then stays up (or fails at once,
+// or, with FAKE_GAME=stubborn, ignores SIGTERM as a hung game would).
+// Another process (the test) reads the record while the game runs, so every
+// file is written under a temporary name and renamed when complete, and
+// "ready" (the game's process id) comes last: a reader that waits for
+// "ready" sees complete files of this start. The pause before the options
+// keeps a reader that took a file's mere existence for its contents failing
+// every time instead of now and then (DRAFT-55).
 const QByteArray fakeGame = R"(#!/bin/sh
+[ "$FAKE_GAME" = stubborn ] && trap '' TERM
 out="$HOME/fake-game"
 mkdir -p "$out"
-env | sort > "$out/env"
-printf '%s\n' "$0" "$@" > "$out/args"
-cat "$HOME/Library/Preferences/Blizzard/Hearthstone/options.txt" > "$out/options" 2>/dev/null
+env | sort > "$out/env.tmp" && mv -f "$out/env.tmp" "$out/env"
+printf '%s\n' "$0" "$@" > "$out/args.tmp" && mv -f "$out/args.tmp" "$out/args"
+{ sleep 0.3; cat "$HOME/Library/Preferences/Blizzard/Hearthstone/options.txt" 2>/dev/null; } > "$out/options.tmp"
+mv -f "$out/options.tmp" "$out/options"
+echo $$ > "$out/ready.tmp" && mv -f "$out/ready.tmp" "$out/ready"
 if [ "$FAKE_GAME" = fail ]; then
     echo "fake game: failing at once"
     exit 3
 fi
 echo "fake game: running"
+if [ "$FAKE_GAME" = stubborn ]; then
+    while :; do sleep 1; done
+fi
 exec sleep 120
 )";
 
@@ -208,6 +256,20 @@ struct World {
     QString settingsPath() const { return root.filePath(QStringLiteral("config/tavern/settings.json")); }
     QString record() const { return home() + QStringLiteral("/fake-game"); }
 
+    // Before a start: the previous start's record goes, so the next one
+    // read is this start's.
+    void forgetRecord() const { QDir(record()).removeRecursively(); }
+    // Waits for the record of the start that followed forgetRecord(): its
+    // last file, "ready", is there.
+    bool recordReady() const
+    {
+        QElapsedTimer clock;
+        clock.start();
+        while (!QFileInfo::exists(record() + QStringLiteral("/ready")) && clock.elapsed() < 20000)
+            QTest::qWait(20);
+        return QFileInfo::exists(record() + QStringLiteral("/ready"));
+    }
+
     RealBackend::Options options() const
     {
         RealBackend::Options options;
@@ -235,9 +297,20 @@ struct World {
         return made;
     }
 
-    // A saved login: the token file in the game directory (src/game reads
-    // presence from its size alone; the fake game never decrypts it).
-    bool logIn() const { return writeFile(game() + QStringLiteral("/token"), QByteArray(32, 't')); }
+    // A saved login, made as a login saves it (src/game writeTokenFile: a
+    // made-up token encrypted for this user, beside the game directory, the
+    // link in it when it is there), so that logout recognises it as
+    // Tavern's (DRAFT-41).
+    bool logIn() const
+    {
+        auto user = game::currentGameUser();
+        auto token = game::tokenFromCallback("blizzard-hearthstone://localhost:0/?ST=EU-FICTIONAL-WINDOW-TOKEN");
+        if (!user || !token)
+            return false;
+        auto profile = game::makeGameProfile(game(), home(), user.value());
+        QDir().mkpath(QFileInfo(game()).absolutePath());
+        return profile && game::writeTokenFile(profile.value(), token.value()).ok();
+    }
 
     void failPatchService()
     {
@@ -392,6 +465,7 @@ private slots:
         serveBuild(world.server, world.second);
         QList<Backend::InstallState> seen;
         connect(backend.get(), &Backend::stateChanged, this, [&] { seen.append(backend->installState()); });
+        world.forgetRecord();
         window.click("primaryButton");
         QTRY_COMPARE_WITH_TIMEOUT(backend->gameState(), Backend::GameState::Running, 30000);
         QVERIFY2(hasKind(seen, Backend::InstallState::Installing), "Play did not install the update first");
@@ -399,7 +473,7 @@ private slots:
         QCOMPARE(md5Hex(readFile(world.game() + "/Data/OSX/new.unity3d")), md5Hex(world.second.files.last().content));
         QTRY_COMPARE(window.text("headline"), QString("Hearthstone is running"));
 
-        QTRY_VERIFY(QFileInfo::exists(world.record() + "/options"));
+        QVERIFY(world.recordReady());
         const QByteArray env = readFile(world.record() + "/env");
         QVERIFY2(env.contains("\nTAVERN_PREFIXED=yes\n"), env.constData());
         QVERIFY(env.contains("\nEXTRA_ONE=1\n"));
@@ -590,9 +664,10 @@ private slots:
         // A profile the game has never started with (no clientOptionsVersion):
         // the master and music volumes are written as the game's migration
         // will turn them into the chosen ones (src/game/gameoptions.h).
+        world.forgetRecord();
         QVERIFY(backend->run(Backend::Action::Play));
         QTRY_COMPARE_WITH_TIMEOUT(backend->gameState(), Backend::GameState::Running, 20000);
-        QTRY_VERIFY(QFileInfo::exists(world.record() + "/options"));
+        QVERIFY(world.recordReady());
         QByteArray options = readFile(world.record() + "/options");
         for (const char *line : {"soundvolume=0.2012\n", "musicvolume=0.0\n", "dialogvolume=0.55\n", "soundmonoenabled=True\n",
                                  "ScreenshakeEnabled=False\n", "streamerMode=True\n", "SignatureDisplayPreference=3\n"})
@@ -634,9 +709,10 @@ private slots:
         QVERIFY(game("ambienceVolume", QVariant()));
         QVERIFY(settings.change(Settings::Field::ScreenMode, int(SettingsValues::ScreenMode::Game)).ok());
         QVERIFY(settings.change(Settings::Field::WindowSize, "").ok());
+        world.forgetRecord();
         QVERIFY(backend->run(Backend::Action::Play));
         QTRY_COMPARE_WITH_TIMEOUT(backend->gameState(), Backend::GameState::Running, 20000);
-        QTest::qWait(300);
+        QVERIFY(world.recordReady());
         QCOMPARE(readFile(path), QByteArray(played).replace("ambiencevolume=1\n", ""));
         QVERIFY(!readFile(world.record() + "/args").contains("-screen-"));
         stopGame(*backend);
@@ -743,6 +819,146 @@ private slots:
         QTRY_VERIFY(!processAlive(pid));
     }
 
+    // DRAFT-56: the start-up check shows the disk at once and then waits for
+    // the patch service; an install started meanwhile ends well, and the
+    // check's late answer (read from the disk before the install) must not
+    // put "not installed" back.
+    void aLateStartUpCheckDoesNotUndoAnInstall()
+    {
+        World world;
+        const QByteArray versions = world.first.whole.value("/hsb/versions");
+        QVERIFY(!versions.isEmpty());
+        world.server.route("/hsb/versions", QList<Script>{Script{.body = versions, .headerDelayMs = 1200}, Script{.body = versions}});
+        auto backend = world.backend();
+        QList<Backend::InstallState> seen;
+        connect(backend.get(), &Backend::stateChanged, this, [&] { seen.append(backend->installState()); });
+        QTRY_COMPARE_WITH_TIMEOUT(backend->installState(), Backend::InstallState::NotInstalled, 10000);
+        QTRY_COMPARE(world.server.hitCount("/hsb/versions"), 1);
+        QVERIFY(backend->availableVersion().isEmpty());
+        QVERIFY(backend->run(Backend::Action::Install));
+        QTRY_COMPARE_WITH_TIMEOUT(backend->installState(), Backend::InstallState::Installed, 20000);
+        seen.clear();
+        // Past the late answer, and every job done.
+        QTest::qWait(1500);
+        QTRY_VERIFY_WITH_TIMEOUT(settled(*backend), 20000);
+        QCOMPARE(backend->installState(), Backend::InstallState::Installed);
+        QVERIFY2(!seen.contains(Backend::InstallState::NotInstalled), "a late answer showed the game as not installed");
+        QCOMPARE(backend->installedVersion(), QString("1.0.0.100"));
+        QCOMPARE(backend->errorKind(), Backend::ErrorKind::NoError);
+    }
+
+    // DRAFT-52: closing the window while the patch service has taken the
+    // version check's connection and never answers: the backend goes at
+    // once instead of waiting out the timeouts and the retry.
+    void closingDoesNotWaitForTheVersionCheck()
+    {
+        World world;
+        world.server.route("/hsb/versions", Script{.headerDelayMs = 600000});
+        auto backend = world.backend();
+        QTRY_COMPARE_WITH_TIMEOUT(backend->installState(), Backend::InstallState::NotInstalled, 10000);
+        QTRY_COMPARE(world.server.hitCount("/hsb/versions"), 1);
+        QElapsedTimer clock;
+        clock.start();
+        backend.reset();
+        const qint64 took = clock.elapsed();
+        qInfo().noquote() << "closing with a version check that never ends took" << took << "ms";
+        QVERIFY2(took < 500, qPrintable(QString::number(took)));
+        // The same while Play's check waits.
+        World second;
+        auto playing = second.backend();
+        QTRY_COMPARE_WITH_TIMEOUT(playing->installState(), Backend::InstallState::NotInstalled, 10000);
+        QVERIFY(playing->run(Backend::Action::Install));
+        QTRY_COMPARE_WITH_TIMEOUT(playing->installState(), Backend::InstallState::Installed, 20000);
+        QVERIFY(second.logIn());
+        QTRY_COMPARE(playing->loginState(), Backend::LoginState::LoggedIn);
+        QVERIFY(settled(*playing));
+        second.server.route("/hsb/versions", Script{.headerDelayMs = 600000});
+        const int asked = second.server.hitCount("/hsb/versions");
+        QVERIFY(playing->run(Backend::Action::Play));
+        QTRY_COMPARE(second.server.hitCount("/hsb/versions"), asked + 1);
+        clock.restart();
+        playing.reset();
+        QVERIFY2(clock.elapsed() < 500, qPrintable(QString::number(clock.elapsed())));
+    }
+
+    // DRAFT-51: a stop is bound to the game it was asked for. A game left
+    // by a Tavern that quit ignores SIGTERM; before the grace period ends
+    // the lock names another game (recorded first, then the old one ends,
+    // so no look at the lock sees a gap): the late kill must not reach it.
+    void aLateKillDoesNotReachTheNextGame()
+    {
+        World world;
+        qint64 first = 0;
+        {
+            auto backend = world.backend();
+            QTRY_COMPARE_WITH_TIMEOUT(backend->installState(), Backend::InstallState::NotInstalled, 10000);
+            QVERIFY(backend->run(Backend::Action::Install));
+            QTRY_COMPARE_WITH_TIMEOUT(backend->installState(), Backend::InstallState::Installed, 20000);
+            QVERIFY(world.logIn());
+            QTRY_COMPARE(backend->loginState(), Backend::LoginState::LoggedIn);
+            QVERIFY(backend->settings()->change(Settings::Field::Environment, "FAKE_GAME=stubborn").ok());
+            QVERIFY(backend->settings()->change(Settings::Field::UpdateBeforePlaying, false).ok());
+            QTRY_COMPARE(backend->settings()->saveCount(), 2);
+            world.forgetRecord();
+            QVERIFY(backend->run(Backend::Action::Play));
+            QTRY_COMPARE_WITH_TIMEOUT(backend->gameState(), Backend::GameState::Running, 20000);
+            QVERIFY(world.recordReady());
+            first = backend->gameProcessId();
+        }
+        QVERIFY(processAlive(first));
+        auto backend = world.backend();
+        QTRY_COMPARE_WITH_TIMEOUT(backend->gameState(), Backend::GameState::Running, 10000);
+        QCOMPARE(backend->gameProcessId(), first);
+        QVERIFY(backend->run(Backend::Action::Stop));
+        QTest::qWait(300);
+        QVERIFY2(processAlive(first), "the stubborn game ended on SIGTERM");
+
+        QProcess next;
+        next.setUnixProcessParameters(QProcess::UnixProcessFlag::CreateNewSession);
+        next.start(QStringLiteral("sleep"), {QStringLiteral("60")});
+        QVERIFY(next.waitForStarted());
+        const qint64 nextPid = next.processId();
+        QVERIFY(writeLockRecord(world.game(), nextPid));
+        ::kill(-pid_t(first), SIGKILL);
+        QTRY_VERIFY(!processAlive(first) || processState(first) == 'Z');
+        QTRY_COMPARE_WITH_TIMEOUT(backend->gameProcessId(), nextPid, 5000);
+        // Past the grace period (2 s) of the stop asked for the first game.
+        QTest::qWait(2500);
+        const bool survived = processAlive(nextPid) && processState(nextPid) != 'Z';
+        ::kill(-pid_t(nextPid), SIGKILL);
+        next.waitForFinished(5000);
+        QVERIFY2(survived, "the kill meant for the first game reached the next one");
+    }
+
+    // Review N6: the check before a start wants each of the six player
+    // files in the marker exactly once; a marker that names one twice at the
+    // cost of another is a changed player, even when the twice-named one is
+    // fine and the missing one is gone from the disk.
+    void aPlayerMarkerNamingAFileTwiceIsRefused()
+    {
+        World world;
+        auto backend = world.backend();
+        QTRY_COMPARE_WITH_TIMEOUT(backend->installState(), Backend::InstallState::NotInstalled, 10000);
+        QVERIFY(backend->run(Backend::Action::Install));
+        QTRY_COMPARE_WITH_TIMEOUT(backend->installState(), Backend::InstallState::Installed, 20000);
+        QVERIFY(world.logIn());
+        QVERIFY(settled(*backend));
+        const launch::PreflightReport before = launch::checkLaunchable(world.game(), launch::LaunchPurpose::Play);
+        QVERIFY2(before.launchable(), before.problems.empty() ? "" : qPrintable(before.problems.front().message));
+        const QString markerPath = world.game() + "/.tavern-unity-player.json";
+        QJsonObject marker = QJsonDocument::fromJson(readFile(markerPath)).object();
+        QJsonArray files = marker.value("files").toArray();
+        QCOMPARE(files.size(), 6);
+        const QString dropped = files.at(1).toObject().value("path").toString();
+        files[1] = files.at(0);
+        marker.insert("files", files);
+        QVERIFY(writeFile(markerPath, QJsonDocument(marker).toJson()));
+        QVERIFY(QFile::remove(world.game() + "/" + dropped));
+        const launch::PreflightReport report = launch::checkLaunchable(world.game(), launch::LaunchPurpose::Play);
+        QVERIFY2(!report.launchable(), qPrintable(dropped + " is gone, yet the game counts as launchable"));
+        QCOMPARE(report.problems.front().kind, launch::LaunchError::PlayerChanged);
+    }
+
     // The options file rules of src/game/gameoptions.h: only changed
     // settings are written, the player's own change in the game stays,
     // unknown lines and their order stay, "game decides" removes the key.
@@ -826,14 +1042,17 @@ private slots:
         QTRY_COMPARE(backend->loginState(), Backend::LoginState::LoggingIn);
         QTRY_VERIFY(window.item("loginView") && window.item("loginView")->isVisible());
         QVERIFY(!window.item("mainPage")->isEnabled());
-        QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(game::tokenFilePath(world.game())), 30000);
+        // Kept beside the game directory, which is not made for it
+        // (src/game/tokenplace.h, DRAFT-43): the installer makes it.
+        QTRY_VERIFY_WITH_TIMEOUT(game::tokenFilePresent(world.game()), 30000);
+        QVERIFY(!QFileInfo::exists(world.game()));
         // "Logged in" stays a moment, then the window moves on by itself.
         QTRY_COMPARE(window.text("panelTitle"), QString("Logged in"));
         QTRY_COMPARE_WITH_TIMEOUT(backend->loginState(), Backend::LoginState::LoggedIn, 5000);
         QTRY_VERIFY(!window.item("loginPage")->isVisible());
         QCOMPARE(backend->errorKind(), Backend::ErrorKind::NoError);
         // The token is saved encrypted for this user (doc-7), never as sent.
-        const QByteArray saved = readFile(game::tokenFilePath(world.game()));
+        const QByteArray saved = readFile(game::tokenStorePath(world.game()));
         QVERIFY(!saved.isEmpty());
         QVERIFY(!saved.contains(site.tokenFor("redirectjs")));
         QVERIFY(browser.urls.isEmpty());
@@ -895,6 +1114,10 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(backend->loginState(), Backend::LoginState::LoggedIn, 5000);
         QVERIFY(QFileInfo::exists(game::tokenFilePath(world.game())));
 
+        // DRAFT-41: logout recognises a game directory by the installer's
+        // state file; the name src/game looks for is the installer's.
+        QCOMPARE(install::statePath(world.game()), world.game() + "/.tavern/install.json");
+        QCOMPARE(game::gameDirectoryKind(world.game()), game::GameDirectoryKind::Installed);
         // `tavern logout`, without a display.
         command.start(QStringLiteral(TAVERN_BINARY), {QStringLiteral("logout"), QStringLiteral("--game-dir"), world.game(),
                                                       QStringLiteral("--json")});

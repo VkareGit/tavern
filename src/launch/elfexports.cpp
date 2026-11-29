@@ -44,6 +44,11 @@ Result<QSet<QString>> readElfExports(QByteArrayView image)
     const auto shnum = le(image, 0x3C, 2);
     if (!shoff || !shentsize || !shnum || *shentsize != sectionSize)
         return malformed(QStringLiteral("bad section header table"));
+    // The whole table inside the file before any index into it (review N3):
+    // then no offset computed below can wrap around.
+    const quint64 fileSize = quint64(image.size());
+    if (*shoff > fileSize || *shnum > (fileSize - *shoff) / sectionSize)
+        return malformed(QStringLiteral("the section header table is outside the file"));
 
     struct Header {
         quint32 type = 0;
@@ -67,7 +72,8 @@ Result<QSet<QString>> readElfExports(QByteArrayView image)
             return malformed(QStringLiteral("truncated section header %1").arg(i));
         if (symbols->type != shtDynsym)
             continue;
-        if (symbols->entsize != symbolSize || symbols->link >= *shnum)
+        if (symbols->entsize != symbolSize || symbols->link >= *shnum || symbols->offset > fileSize
+            || symbols->size > fileSize - symbols->offset)
             return malformed(QStringLiteral("bad .dynsym section"));
         const auto strings = header(symbols->link);
         if (!strings || strings->type != shtStrtab || strings->offset > quint64(image.size()) ||
@@ -94,7 +100,12 @@ Result<QSet<QString>> readElfExports(QByteArrayView image)
             const qsizetype end = rest.indexOf('\0');
             if (end < 0)
                 return malformed(QStringLiteral("unterminated symbol name"));
-            exports.insert(QString::fromUtf8(rest.first(end)));
+            // A symbol without a name is nothing dlsym could find (found by
+            // fuzz_elfexports). The test is on the text: fromUtf8 drops a
+            // leading byte order mark, so "\xef\xbb\xbf" comes out empty too.
+            const QString text = QString::fromUtf8(rest.first(end));
+            if (!text.isEmpty())
+                exports.insert(text);
         }
         return exports;
     }

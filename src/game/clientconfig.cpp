@@ -91,9 +91,14 @@ GameResult<QByteArray> clientConfigText(Region region, QStringView locale, QByte
     text += "Aurora.Env.Override=1\n";
     text += "Aurora.Env=" + hostOf(region).toLatin1() + '\n';
     text += "Localization.Locale=" + locale.toLatin1() + '\n';
-    for (const QByteArray &line : splitLines(existing)) {
+    for (QByteArray line : splitLines(existing)) {
         if (line.trimmed().isEmpty() || isManaged(line))
             continue;
+        // A line that ended "\r\r\n" still ends in "\r" after splitLines;
+        // copied as it is, it would come out as a CRLF line, and the next
+        // regeneration would change the file again (found by fuzz_gamefiles).
+        while (line.endsWith('\r'))
+            line.chop(1);
         text += line + '\n';
     }
     return text;

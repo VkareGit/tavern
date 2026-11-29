@@ -31,6 +31,16 @@ LaunchStatus checkPlayerFiles(const QString &gameDir, const unity::InstalledPlay
     if (installed.files.size() != unity::playerFiles.size())
         return makeLaunchFailure(LaunchError::PlayerChanged,
                                  QStringLiteral("the player marker lists %1 files, not %2").arg(installed.files.size()).arg(unity::playerFiles.size()));
+    // Each of the six exactly once (review N6): a marker that names one
+    // twice at the cost of another would leave that other unchecked.
+    for (const unity::PlayerFile &expected : unity::playerFiles) {
+        qsizetype times = 0;
+        for (const unity::ExtractedFile &file : installed.files)
+            times += file.target == QLatin1String(expected.target) ? 1 : 0;
+        if (times != 1)
+            return makeLaunchFailure(LaunchError::PlayerChanged,
+                                     QStringLiteral("the player marker lists %1 %2 times, not once").arg(QLatin1String(expected.target)).arg(times));
+    }
     for (const unity::ExtractedFile &file : installed.files) {
         const QString path = QDir(gameDir).filePath(file.target);
         struct stat status {};

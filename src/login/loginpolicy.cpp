@@ -98,14 +98,37 @@ Verdict classify(const LoginPolicy &policy, const QUrl &url, bool mainFrame)
     return Verdict::Blocked;
 }
 
-QString describeForLog(const QUrl &url)
+QString describeForLog(const LoginPolicy &policy, const QUrl &url)
 {
-    QString text = url.scheme().toLower() + QStringLiteral("://") + url.host();
+    const QString scheme = url.scheme().toLower();
+    static const QStringList knownSchemes = {QStringLiteral("https"), QStringLiteral("http"), QStringLiteral("data"),
+                                             QStringLiteral("blob"),  QStringLiteral("about"), QString::fromLatin1(callbackScheme),
+                                             QString::fromLatin1(aliasCallbackScheme)};
+    QString text = knownSchemes.contains(scheme) ? scheme : QStringLiteral("other");
+    if (scheme == QLatin1String("data") || scheme == QLatin1String("blob") || scheme == QLatin1String("about"))
+        return text + QLatin1Char(':');
+    text += QStringLiteral("://");
+    const QString host = url.host();
+    const bool callback = isCallbackScheme(url);
+    const bool known = (callback && host.compare(QLatin1String("localhost"), Qt::CaseInsensitive) == 0)
+                    || (!callback && (hostMatches(host, policy.siteDomains) || hostMatches(host, policy.identityProviderDomains)
+                                      || (!policy.accountHost.isEmpty() && host.compare(policy.accountHost, Qt::CaseInsensitive) == 0)));
+    text += host.isEmpty() ? QString() : known ? host.toLower() : QStringLiteral("<other host>");
     if (url.port() >= 0)
         text += QLatin1Char(':') + QString::number(url.port());
-    if (!isCallbackScheme(url))
-        text += url.path(QUrl::FullyEncoded);
-    return text;
+    if (callback)
+        return text;
+    const QString path = url.path();
+    if (path.isEmpty())
+        return text;
+    if (path == QLatin1String("/"))
+        return text + QLatin1Char('/');
+    const bool account = !policy.accountHost.isEmpty() && host.compare(policy.accountHost, Qt::CaseInsensitive) == 0;
+    if (account && !policy.linkingPathPrefix.isEmpty() && path.startsWith(policy.linkingPathPrefix, Qt::CaseInsensitive))
+        return text + QStringLiteral(" (linking path)");
+    if (account && !policy.creationPathPrefix.isEmpty() && path.startsWith(policy.creationPathPrefix, Qt::CaseInsensitive))
+        return text + QStringLiteral(" (creation path)");
+    return text + QStringLiteral(" (path)");
 }
 
 QString displayHost(const QUrl &url)

@@ -226,7 +226,12 @@ public:
     // A new off-the-record profile for the view `owner`; it is deleted once
     // that view has gone.
     Q_INVOKABLE QQuickWebEngineProfile *createWebProfile(QObject *owner);
-    Q_INVOKABLE void handleNavigation(QWebEngineNavigationRequest *request);
+    // `view` is the WebEngineView the request came from: a callback counts
+    // only from the main frame of the view of this session's profile, by a
+    // new navigation, not history or a reload (DRAFT-47); a new
+    // window never ends the login, since its request does not say which
+    // frame asked for it.
+    Q_INVOKABLE void handleNavigation(QWebEngineNavigationRequest *request, QObject *view = nullptr);
     Q_INVOKABLE void handleNewWindow(QWebEngineNewWindowRequest *request);
     Q_INVOKABLE void handleLoading(const QWebEngineLoadingInfo &info);
     Q_INVOKABLE void handleRenderProcessEnded(int terminationStatus, int exitCode);

@@ -3,6 +3,7 @@
 #include "logincallback.h"
 
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QLocalServer>
@@ -10,11 +11,13 @@
 #include <QLoggingCategory>
 #include <QTimer>
 
+#include <cerrno>
 #include <cstring>
 #include <memory>
 #include <string>
 
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
 
@@ -83,12 +86,55 @@ CallbackArgument CallbackArgument::extract(int argc, char **argv)
     return argument;
 }
 
+QString checkCallbackPlace(const QString &socketPath, bool socketMustExist)
+{
+    const QString directory = QFileInfo(socketPath).absolutePath();
+    struct stat info {};
+    // lstat: a symlink in a shared place could be pointed elsewhere later.
+    if (::lstat(QFile::encodeName(directory).constData(), &info) != 0)
+        return QStringLiteral("%1 cannot be read: %2").arg(directory, QString::fromLocal8Bit(std::strerror(errno)));
+    if (!S_ISDIR(info.st_mode))
+        return QStringLiteral("%1 is not a directory").arg(directory);
+    if (info.st_uid != ::getuid())
+        return QStringLiteral("%1 belongs to another user").arg(directory);
+    if ((info.st_mode & (S_IRWXG | S_IRWXO)) != 0)
+        return QStringLiteral("other users may use %1 (mode %2)").arg(directory).arg(info.st_mode & 07777, 4, 8, QLatin1Char('0'));
+    if (!socketMustExist)
+        return {};
+    struct stat socket {};
+    if (::lstat(QFile::encodeName(socketPath).constData(), &socket) != 0)
+        return {};  // Nothing listens: the connection says so.
+    if (!S_ISSOCK(socket.st_mode))
+        return QStringLiteral("%1 is not a socket").arg(socketPath);
+    if (socket.st_uid != ::getuid())
+        return QStringLiteral("%1 belongs to another user").arg(socketPath);
+    return {};
+}
+
+QString checkCallbackPeer(qintptr descriptor, uid_t expectedUid)
+{
+    struct ucred peer {};
+    socklen_t length = sizeof peer;
+    if (::getsockopt(static_cast<int>(descriptor), SOL_SOCKET, SO_PEERCRED, &peer, &length) != 0 || length != sizeof peer)
+        return QStringLiteral("the system does not say which user the other end runs as");
+    if (peer.uid != expectedUid)
+        return QStringLiteral("the other end runs as another user (uid %1)").arg(peer.uid);
+    return {};
+}
+
 Delivery deliverCallback(std::span<const unsigned char> encodedUrl, const QString &socketPath, int timeoutMs)
 {
     Delivery delivery;
     if (socketPath.isEmpty()) {
         delivery.status = Delivery::Status::NotWaiting;
         delivery.detail = QStringLiteral("the session has no XDG_RUNTIME_DIR");
+        return delivery;
+    }
+    // DRAFT-48: who receives the address is checked before any of it is
+    // sent.
+    if (const QString refused = checkCallbackPlace(socketPath, true); !refused.isEmpty()) {
+        delivery.status = Delivery::Status::Refused;
+        delivery.detail = refused;
         return delivery;
     }
     QLocalSocket socket;
@@ -99,6 +145,12 @@ Delivery deliverCallback(std::span<const unsigned char> encodedUrl, const QStrin
                               ? Delivery::Status::NotWaiting
                               : Delivery::Status::Failed;
         delivery.detail = socket.errorString();
+        return delivery;
+    }
+    if (const QString refused = checkCallbackPeer(socket.socketDescriptor(), ::getuid()); !refused.isEmpty()) {
+        socket.abort();
+        delivery.status = Delivery::Status::Refused;
+        delivery.detail = refused;
         return delivery;
     }
     socket.write(callbackProtocolHeader);
@@ -170,6 +222,13 @@ CallbackCommandResult runCallbackCommand(const CallbackArgument &argument, const
             json.insert(QStringLiteral("reason"), QStringLiteral("channel-failed"));
             result.sentence = QStringLiteral("Could not hand the login to the Tavern window: %1.").arg(delivery.detail);
             break;
+        case Delivery::Status::Refused:
+            json.insert(QStringLiteral("state"), QStringLiteral("failed"));
+            json.insert(QStringLiteral("reason"), QStringLiteral("channel-not-private"));
+            result.sentence = QStringLiteral("The login was not handed over, because the place it would go is not "
+                                             "private to you: %1. Check XDG_RUNTIME_DIR.")
+                                  .arg(delivery.detail);
+            break;
         }
         if (!delivery.detail.isEmpty())
             json.insert(QStringLiteral("detail"), delivery.detail);
@@ -197,6 +256,12 @@ bool CallbackListener::listen(const QString &path, QString *error)
     if (path.isEmpty()) {
         if (error)
             *error = QStringLiteral("the session has no XDG_RUNTIME_DIR");
+        return false;
+    }
+    // Not in a directory others may use (DRAFT-48).
+    if (const QString refused = checkCallbackPlace(path, false); !refused.isEmpty()) {
+        if (error)
+            *error = refused;
         return false;
     }
     // Another window waiting for its own login keeps its socket.
@@ -249,10 +314,7 @@ void CallbackListener::accept()
         // closing the server does not take an open connection with it.
         socket->setParent(this);
         // Only a process of this user may hand in a login.
-        struct ucred peer {};
-        socklen_t length = sizeof peer;
-        if (getsockopt(static_cast<int>(socket->socketDescriptor()), SOL_SOCKET, SO_PEERCRED, &peer, &length) != 0
-            || peer.uid != getuid()) {
+        if (!checkCallbackPeer(socket->socketDescriptor(), ::getuid()).isEmpty()) {
             qCWarning(lcLoginChannel) << "refused a callback from another user";
             socket->abort();
             socket->deleteLater();

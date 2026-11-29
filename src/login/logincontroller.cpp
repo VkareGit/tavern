@@ -270,7 +270,7 @@ void LoginController::stopWaiting()
 
 bool LoginController::openExternally(const QUrl &url)
 {
-    qCInfo(lcLogin).noquote() << "opening in the system browser:" << describeForLog(url);
+    qCInfo(lcLogin).noquote() << "opening in the system browser:" << describeForLog(m_options.policy, url);
     return QDesktopServices::openUrl(url);
 }
 
@@ -286,7 +286,7 @@ void LoginController::start()
     m_currentHost.clear();
     m_currentSecure = false;
     emit pageChanged();
-    qCInfo(lcLogin).noquote() << "login started in the window:" << describeForLog(m_options.policy.loginUrl);
+    qCInfo(lcLogin).noquote() << "login started in the window:" << describeForLog(m_options.policy, m_options.policy.loginUrl);
     setState(State::Browsing);
 }
 
@@ -316,12 +316,15 @@ void LoginController::logOut()
         fail(Failure::NoProfile, {});
         return;
     }
-    const auto removed = game::removeTokenFile(m_profile->gameDirectory);
+    const auto removed = game::removeTokenFile(m_profile->gameDirectory, m_profile->user.name());
     if (!removed.ok()) {
         fail(Failure::LogoutFailed, removed.failure().message);
         return;
     }
-    qCInfo(lcLogin) << "logged out: the token file is removed";
+    if (removed.value())
+        qCInfo(lcLogin) << "logged out: the token file is removed";
+    else
+        qCInfo(lcLogin) << "logged out: there was no saved login";
     setState(State::Idle);
 }
 
@@ -436,13 +439,13 @@ QQuickWebEngineProfile *LoginController::createWebProfile(QObject *owner)
     return profile;
 }
 
-void LoginController::handleNavigation(QWebEngineNavigationRequest *request)
+void LoginController::handleNavigation(QWebEngineNavigationRequest *request, QObject *view)
 {
     if (!request)
         return;
     const QUrl url = request->url();
     qCDebug(lcLogin).noquote() << "navigation" << int(request->navigationType())
-                               << (request->isMainFrame() ? "main" : "frame") << describeForLog(url);
+                               << (request->isMainFrame() ? "main" : "frame") << describeForLog(m_options.policy, url);
     if (m_state != State::Browsing) {
         request->reject();
         return;
@@ -459,24 +462,42 @@ void LoginController::handleNavigation(QWebEngineNavigationRequest *request)
             qCWarning(lcLogin) << "a frame inside the page tried to open the login callback; ignored";
             return;
         }
+        // And only the page of this session's view: a view with another
+        // profile (or none named) is not the login the user started.
+        QQuickWebEngineProfile *profile = view ? view->property("profile").value<QQuickWebEngineProfile *>() : nullptr;
+        if (!profile || profile != m_webProfile) {
+            qCWarning(lcLogin) << "the login callback came from a view that is not this login's; ignored";
+            return;
+        }
+        // A new navigation of the page: a redirect, a link, a form, a
+        // script, or a server's redirect of an address the view loaded
+        // (Chromium reports a 302 to the callback with the type of the load
+        // it ends: Typed for the start address, measured in tests/login).
+        // Not history or a reload, which only repeat an earlier address.
+        using Type = QWebEngineNavigationRequest::NavigationType;
+        const Type type = request->navigationType();
+        if (type == Type::BackForwardNavigation || type == Type::ReloadNavigation) {
+            qCWarning(lcLogin) << "the login callback came by navigation type" << int(type) << "; ignored";
+            return;
+        }
         QByteArray encoded = url.toEncoded();
         finishWithCallback(encoded, QStringLiteral("web-view"));
         return;
     }
     case Verdict::LinkingDeadEnd:
         request->reject();
-        qCInfo(lcLogin).noquote() << "the login went to account linking:" << describeForLog(url);
-        fail(Failure::AccountLinkingRequired, describeForLog(url));
+        qCInfo(lcLogin).noquote() << "the login went to account linking:" << describeForLog(m_options.policy, url);
+        fail(Failure::AccountLinkingRequired, describeForLog(m_options.policy, url));
         return;
     case Verdict::CreationDeadEnd:
         request->reject();
-        qCInfo(lcLogin).noquote() << "the login went to account creation:" << describeForLog(url);
-        fail(Failure::AccountCreationStarted, describeForLog(url));
+        qCInfo(lcLogin).noquote() << "the login went to account creation:" << describeForLog(m_options.policy, url);
+        fail(Failure::AccountCreationStarted, describeForLog(m_options.policy, url));
         return;
     case Verdict::Blocked:
         request->reject();
         qCInfo(lcLogin).noquote() << "blocked" << (request->isMainFrame() ? "a page:" : "a frame:")
-                                  << describeForLog(url);
+                                  << describeForLog(m_options.policy, url);
         if (request->isMainFrame())
             setNotice(Notice::BlockedPage, url);
         return;
@@ -491,11 +512,14 @@ void LoginController::handleNewWindow(QWebEngineNewWindowRequest *request)
     const QUrl url = request->requestedUrl();
     const Verdict verdict = classify(m_options.policy, url, true);
     if (verdict == Verdict::Callback) {
-        QByteArray encoded = url.toEncoded();
-        finishWithCallback(encoded, QStringLiteral("web-view"));
+        // DRAFT-47: a new window's request does not say which frame asked
+        // for it, so a frame of another site could hand in a token of its
+        // choice this way. The login goes on; the page's own redirect or
+        // the system browser ends it.
+        qCWarning(lcLogin) << "the page asked for the login callback in a new window; ignored";
         return;
     }
-    qCInfo(lcLogin).noquote() << "the page asked for a new window:" << describeForLog(url);
+    qCInfo(lcLogin).noquote() << "the page asked for a new window:" << describeForLog(m_options.policy, url);
     // An identity provider opened as a popup goes on in the same view; any
     // other page (the privacy policy, support) is offered to the browser.
     const QString host = url.host();
@@ -517,7 +541,7 @@ void LoginController::handleLoading(const QWebEngineLoadingInfo &info)
     if (m_state != State::Browsing)
         return;
     const QUrl url = info.url();
-    qCDebug(lcLogin).noquote() << "loading" << int(info.status()) << info.errorCode() << describeForLog(url);
+    qCDebug(lcLogin).noquote() << "loading" << int(info.status()) << info.errorCode() << describeForLog(m_options.policy, url);
     if (isCallbackScheme(url))
         return;
     switch (info.status()) {

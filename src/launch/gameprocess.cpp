@@ -126,15 +126,21 @@ qint64 GameProcess::elapsedMs() const
 
 void GameProcess::signalGroup(int signal)
 {
-    // The child called setsid, so its process group id is its pid.
-    if (m_pid > 0)
-        ::kill(-static_cast<pid_t>(m_pid), signal);
+    // The child called setsid, so its process group id is its pid; the
+    // reference sends only while that id is still the game's group (also
+    // after QProcess has collected the child, when a prefix's children may
+    // be left in it).
+    if (m_ref)
+        m_ref->signalGroup(signal);
 }
 
 void GameProcess::onStarted()
 {
     m_clock.start();
     m_pid = m_process.processId();
+    // Our own child: it cannot be collected (and its number reused) before
+    // QProcess does, which happens later, on this thread.
+    m_ref = ProcessRef::open(m_pid);
     emit started(m_pid);
 }
 

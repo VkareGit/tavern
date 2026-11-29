@@ -10,6 +10,7 @@
 #      dllmap lines point at them
 #   4. the generated CoreFoundation source with a behaviour test, built with
 #      AddressSanitizer and UndefinedBehaviorSanitizer
+#   5. the same test built with ThreadSanitizer, when the compiler has it
 #
 # The last line is a summary for bin/check. The game itself is started only by
 # stubs/game-test (it needs the reference install and the network).
@@ -62,10 +63,29 @@ if [ "$built" = 1 ]; then
         cat "$DIR/cc.log"
         failed="$failed corefoundation-build"
     fi
+
+    # The same test under ThreadSanitizer, for the threads that share one
+    # object (DRAFT-53); skipped, and said so, where the compiler has no TSan.
+    echo "== 5. CoreFoundation behaviour (TSan)"
+    if "$CC" -std=c11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror -Wno-unused-function -fsanitize=thread \
+        -I"$DIR/out/src" -o "$DIR/test_corefoundation_tsan" \
+        "$STUBS/tests/test_corefoundation.c" "$DIR/out/src/CoreFoundation.c" -lpthread \
+        >"$DIR/cc-tsan.log" 2>&1; then
+        if TSAN_OPTIONS="halt_on_error=1:exitcode=66" "$DIR/test_corefoundation_tsan" >"$DIR/tsan.log" 2>&1; then
+            echo "tsan: $(tail -n 1 "$DIR/tsan.log"), no race reported"
+            tsan=", TSan"
+        else
+            cat "$DIR/tsan.log"
+            failed="$failed corefoundation-tsan"
+        fi
+    else
+        echo "tsan: not available with $CC (see $DIR/cc-tsan.log); skipped"
+        tsan=", TSan skipped"
+    fi
 fi
 
 if [ -n "$failed" ]; then
     echo "stubs/test: FAILED:$failed"
     exit 1
 fi
-echo "stubs/test: OK (unit, build, exports, CoreFoundation behaviour)"
+echo "stubs/test: OK (unit, build, exports, CoreFoundation behaviour${tsan:-})"

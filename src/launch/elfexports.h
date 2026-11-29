@@ -22,7 +22,8 @@
 namespace tavern::launch {
 
 // Names of the defined symbols with global or weak binding and default or
-// protected visibility: the ones dlsym can find from outside.
+// protected visibility: the ones dlsym can find from outside. A symbol with
+// an empty name is left out.
 Result<QSet<QString>> readElfExports(QByteArrayView image);
 
 // The same for a file; Io when it cannot be read.
