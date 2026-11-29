@@ -7,6 +7,7 @@
 #include "elfexports.h"
 #include "md5.h"
 #include "ensureplayer.h"
+#include "monoconfig.h"
 #include "playerextract.h"
 
 #include <QDir>
@@ -269,10 +270,9 @@ LaunchResult<StandInInstallReport> installStandIns(const QString &builtDir, cons
     if (!built)
         return built.failure();
     const QString configPath = QDir(gameDir).filePath(QLatin1String(monoConfigPath));
-    if (!QFileInfo(QDir(gameDir).filePath(QLatin1String(pluginsDir))).isDir() || !QFileInfo(configPath).isFile())
-        return makeLaunchFailure(LaunchError::GameDataMissing,
-                                 QStringLiteral("%1 does not look like a game directory with a Unity player (%2, %3)")
-                                     .arg(gameDir, QLatin1String(pluginsDir), QLatin1String(monoConfigPath)),
+    if (!QFileInfo(configPath).isFile())
+        return makeLaunchFailure(LaunchError::PlayerMissing,
+                                 QStringLiteral("%1 has no Unity player (%2 is missing)").arg(gameDir, QLatin1String(monoConfigPath)),
                                  QStringLiteral("Install the game and the Unity player first."));
 
     // Refuse a set that would leave the game short before touching anything.
@@ -293,7 +293,7 @@ LaunchResult<StandInInstallReport> installStandIns(const QString &builtDir, cons
     auto config = readFile(configPath, maxConfigBytes, LaunchError::PlayerMissing);
     if (!config)
         return config.failure();
-    const auto updated = withDllmapBlock(*config, built->dllmapLines);
+    const auto updated = unity::withDllmapBlock(*config, built->dllmapLines);
     if (!updated)
         return makeLaunchFailure(LaunchError::PlayerChanged, QStringLiteral("%1 has no <configuration> element").arg(configPath));
     struct stat configStat {};
@@ -305,54 +305,91 @@ LaunchResult<StandInInstallReport> installStandIns(const QString &builtDir, cons
     for (const AssemblyImports &assembly : *imports)
         report.importCount += static_cast<int>(assembly.imports.size());
 
-    // 1. No marker while the set is incomplete.
+    // What is already in place stays as it is (same inodes): a library with
+    // the built bytes and mode 0755, the config with this block, a record
+    // with these bytes.
     const QString markerPath = QDir(gameDir).filePath(QLatin1String(standInMarkerName));
+    const QByteArray marker = QJsonDocument(markerJson(*built)).toJson(QJsonDocument::Indented);
+    std::vector<std::size_t> toWrite;
+    for (std::size_t i = 0; i < built->libraries.size(); ++i) {
+        const QString path = pluginPath(gameDir, built->libraries[i].file);
+        struct stat status {};
+        bool same = ::lstat(QFile::encodeName(path).constData(), &status) == 0 && S_ISREG(status.st_mode)
+                    && status.st_size == built->libraries[i].size && (status.st_mode & 07777) == 0755;
+        if (same) {
+            const auto md5 = unity::md5OfFile(path);
+            same = md5 && toHex(*md5) == built->libraries[i].md5;
+        }
+        if (!same)
+            toWrite.push_back(i);
+    }
     auto previous = readStandInMarker(gameDir);
-    if (QFileInfo::exists(markerPath) && !QFile::remove(markerPath))
-        return fileFailure(QStringLiteral("cannot remove %1").arg(markerPath));
-
-    // 2. Libraries of the previous set that the new one drops.
-    if (previous) {
+    QStringList dropped;
+    if (previous)
         for (const StandInLibrary &old : previous->libraries) {
             const bool kept = std::any_of(built->libraries.begin(), built->libraries.end(),
                                           [&](const StandInLibrary &library) { return library.file == old.file; });
-            const QString path = pluginPath(gameDir, old.file);
-            if (!kept && QFileInfo::exists(path)) {
-                if (!QFile::remove(path))
-                    return fileFailure(QStringLiteral("cannot remove %1").arg(path));
-                report.removed.append(old.file);
-            }
+            if (!kept && QFileInfo::exists(pluginPath(gameDir, old.file)))
+                dropped.append(old.file);
         }
+    const auto currentMarker = game::readSmallFile(markerPath, maxManifestBytes);
+    bool markerSame = currentMarker && QByteArrayView(currentMarker.value()) == QByteArrayView(marker);
+    const bool configSame = *updated == *config;
+
+    if (!toWrite.empty() || !dropped.isEmpty() || !configSame || !markerSame) {
+        // 1. No marker while the set is incomplete.
+        if (QFileInfo::exists(markerPath) && !QFile::remove(markerPath))
+            return fileFailure(QStringLiteral("cannot remove %1").arg(markerPath));
+        markerSame = false;
+
+        // 2. Libraries of the previous set that the new one drops.
+        for (const QString &file : std::as_const(dropped)) {
+            if (!QFile::remove(pluginPath(gameDir, file)))
+                return fileFailure(QStringLiteral("cannot remove %1").arg(pluginPath(gameDir, file)));
+            report.removed.append(file);
+        }
+
+        // 3. The libraries.
+        const QString plugins = QDir(gameDir).filePath(QLatin1String(pluginsDir));
+        if (!QDir().mkpath(plugins))
+            return fileFailure(QStringLiteral("cannot create %1").arg(plugins));
+        for (const std::size_t i : toWrite) {
+            auto bytes = readFile(builtPaths[i], maxLibraryBytes, LaunchError::StandInMissing);
+            if (!bytes)
+                return bytes.failure();
+            if (toHex(md5Of(*bytes)) != built->libraries[i].md5)
+                return makeLaunchFailure(LaunchError::StandInChanged, QStringLiteral("%1 changed while installing").arg(builtPaths[i]));
+            if (auto written = writeFile(pluginPath(gameDir, built->libraries[i].file), *bytes, 0755); !written)
+                return written.failure();
+        }
+
+        // 4. The dllmap block, keeping the config's mode.
+        if (!configSame)
+            if (auto written = writeFile(configPath, *updated, configStat.st_mode & 07777); !written)
+                return written.failure();
     }
 
-    // 3. The libraries.
-    for (std::size_t i = 0; i < built->libraries.size(); ++i) {
-        auto bytes = readFile(builtPaths[i], maxLibraryBytes, LaunchError::StandInMissing);
-        if (!bytes)
-            return bytes.failure();
-        if (toHex(md5Of(*bytes)) != built->libraries[i].md5)
-            return makeLaunchFailure(LaunchError::StandInChanged, QStringLiteral("%1 changed while installing").arg(builtPaths[i]));
-        if (auto written = writeFile(pluginPath(gameDir, built->libraries[i].file), *bytes, 0755); !written)
-            return written.failure();
-    }
-
-    // 4. The dllmap block, keeping the config's mode. The Unity player's
-    //    marker then records the config as it now is, so the next
-    //    ensurePlayer sees an intact player instead of reinstalling it
-    //    and wiping the block (draft-9).
-    if (*updated != *config) {
-        if (auto written = writeFile(configPath, *updated, configStat.st_mode & 07777); !written)
-            return written.failure();
-    }
-    if (QFileInfo::exists(QDir(gameDir).filePath(QLatin1String(unity::playerMarkerName)))) {
-        if (auto refreshed = unity::refreshPlayerMarker(gameDir, QLatin1String(monoConfigPath)); !refreshed)
-            return fileFailure(QStringLiteral("recording the new Mono config in the player marker: %1").arg(refreshed.error().message));
+    // The Unity player's marker records the config without the block
+    // (ensureplayer.h), so ensurePlayer keeps the player and never wipes or
+    // re-downloads it for the block's sake (draft-9). A marker of the
+    // earlier rule (the config with a block) is brought to this rule.
+    const QString playerMarker = QDir(gameDir).filePath(QLatin1String(unity::playerMarkerName));
+    if (QFileInfo::exists(playerMarker)) {
+        const auto installed = unity::readPlayerMarker(gameDir);
+        const auto original = unity::withoutDllmapBlock(*updated);
+        bool current = false;
+        if (installed && original)
+            for (const unity::ExtractedFile &file : installed->files)
+                current = current || (file.target == QLatin1String(monoConfigPath) && file.size == original->size() && file.md5 == md5Of(*original));
+        if (!current)
+            if (auto refreshed = unity::refreshPlayerMarker(gameDir, QLatin1String(monoConfigPath)); !refreshed)
+                return fileFailure(QStringLiteral("recording Mono's config in the player marker: %1").arg(refreshed.error().message));
     }
 
     // 5. The marker, last.
-    const QByteArray marker = QJsonDocument(markerJson(*built)).toJson(QJsonDocument::Indented);
-    if (auto written = writeFile(markerPath, marker, 0644); !written)
-        return written.failure();
+    if (!markerSame)
+        if (auto written = writeFile(markerPath, marker, 0644); !written)
+            return written.failure();
     return report;
 }
 
@@ -398,7 +435,7 @@ LaunchStatus checkDllmap(const QString &gameDir, const StandInSet &installed)
     auto config = readFile(path, maxConfigBytes, LaunchError::PlayerMissing);
     if (!config)
         return config.failure();
-    const auto lines = dllmapBlockLines(*config);
+    const auto lines = unity::dllmapBlockLines(*config);
     if (!lines)
         return makeLaunchFailure(LaunchError::DllmapMissing,
                                  QStringLiteral("%1 has no stand-in dllmap block, so Mono cannot find the stand-ins for the game's macOS library paths")
@@ -414,77 +451,6 @@ LaunchStatus checkDllmap(const QString &gameDir, const StandInSet &installed)
                                           absent.isEmpty() ? QString() : QStringLiteral("; missing: ") + absent.join(QLatin1String(" "))));
     }
     return {};
-}
-
-// --- the dllmap block ---------------------------------------------------
-
-std::optional<QByteArray> withoutDllmapBlock(QByteArrayView config)
-{
-    QByteArray text = config.toByteArray();
-    const QByteArrayView begin(dllmapBegin), end(dllmapEnd);
-    for (;;) {
-        const qsizetype at = text.indexOf(begin);
-        if (at < 0)
-            return text;
-        const qsizetype close = text.indexOf(end, at + begin.size());
-        if (close < 0)
-            return std::nullopt;
-        qsizetype from = at;
-        while (from > 0 && (text.at(from - 1) == ' ' || text.at(from - 1) == '\t'))
-            --from;
-        if (from > 0 && text.at(from - 1) == '\n')
-            --from;
-        qsizetype to = close + end.size();
-        while (to < text.size() && (text.at(to) == ' ' || text.at(to) == '\t'))
-            ++to;
-        text.remove(from, to - from);
-    }
-}
-
-std::optional<QByteArray> withDllmapBlock(QByteArrayView config, const QStringList &lines)
-{
-    auto text = withoutDllmapBlock(config);
-    if (!text)
-        return std::nullopt;
-    // `<configuration\b[^>]*>`, as stubgen.py looks for it.
-    qsizetype at = 0;
-    for (;;) {
-        at = text->indexOf("<configuration", at);
-        if (at < 0)
-            return std::nullopt;
-        const qsizetype after = at + qsizetype(sizeof("<configuration") - 1);
-        const char next = after < text->size() ? text->at(after) : '\0';
-        if (!(std::isalnum(static_cast<unsigned char>(next)) || next == '_'))
-            break;
-        at = after;
-    }
-    const qsizetype close = text->indexOf('>', at);
-    if (close < 0)
-        return std::nullopt;
-    QByteArray block = "\n\t" + QByteArray(dllmapBegin);
-    for (const QString &line : lines)
-        block += "\n\t" + line.toUtf8();
-    block += "\n\t" + QByteArray(dllmapEnd);
-    text->insert(close + 1, block);
-    return text;
-}
-
-std::optional<QStringList> dllmapBlockLines(QByteArrayView config)
-{
-    const qsizetype at = config.indexOf(QByteArrayView(dllmapBegin));
-    if (at < 0)
-        return std::nullopt;
-    const qsizetype start = at + qsizetype(sizeof(dllmapBegin) - 1);
-    const qsizetype close = config.indexOf(QByteArrayView(dllmapEnd), start);
-    if (close < 0)
-        return std::nullopt;
-    QStringList lines;
-    for (const QByteArray &line : config.sliced(start, close - start).toByteArray().split('\n')) {
-        const QByteArray trimmed = line.trimmed();
-        if (!trimmed.isEmpty())
-            lines.append(QString::fromUtf8(trimmed));
-    }
-    return lines;
 }
 
 } // namespace tavern::launch

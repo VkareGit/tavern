@@ -9,7 +9,6 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
-#include <QLockFile>
 #include <QRandomGenerator>
 #include <QSet>
 
@@ -24,6 +23,8 @@
 #include "objectstore.h"
 #include "playericon.h"
 #include "playerfiles.h"
+#include "installlock.h"
+#include "monoconfig.h"
 #include "standins.h"
 
 namespace tavern::install {
@@ -85,7 +86,8 @@ Result<Paths> resolvePaths(const QString &gameDir)
     Paths paths;
     paths.game = game;
     paths.parent = info.absolutePath();
-    paths.side = paths.parent + QLatin1String("/.") + name + QLatin1String(".tavern");
+    // The lock lives there too, so its path has one definition.
+    paths.side = launch::sideDirectoryOf(game);
     paths.next = paths.side + QLatin1String("/next");
     paths.previous = paths.side + QLatin1String("/previous");
     paths.cache = paths.side + QLatin1String("/cache");
@@ -195,8 +197,18 @@ private:
     {
         InstallOutcome outcome;
         outcome.error = error;
+        outcome.errorKind = m_errorKind;
         outcome.cancelled = isCancelled(m_settings.cancel);
         return outcome;
+    }
+    // A failure of the launch area, with its kind and what to do.
+    Error launchError(const launch::LaunchFailure &failure)
+    {
+        m_errorKind = launch::nameOf(failure.kind);
+        const ErrorKind kind = failure.kind == launch::LaunchError::FileError ? ErrorKind::Io
+                               : failure.kind == launch::LaunchError::StandInsOutdated ? ErrorKind::Mismatch
+                                                                                       : ErrorKind::Ambiguous;
+        return makeError(kind, failure.action.isEmpty() ? failure.message : failure.message + QLatin1String(". ") + failure.action);
     }
     void say(InstallPhase phase, const QString &message)
     {
@@ -224,6 +236,7 @@ private:
     Result<InstallState> finalState();
     Status commit();
     bool upToDate(const InstallPlan &plan);
+    bool installedStandInsAreBuilt() const;
 
     const InstallSettings &m_settings;
     const KnownFiles *m_known = nullptr;
@@ -242,6 +255,7 @@ private:
     bool m_launchable = false;
     QList<StateFile> m_parts;
     QString m_unityVersion;
+    QString m_errorKind;
 };
 
 Status Run::stageFromLive(const PlannedFile &file)
@@ -326,8 +340,14 @@ Status Run::carryOver()
             // size and time (a changed byte under an unchanged time).
             const bool hashed = m_known && m_known->contains(path) && knownMatch(entry.stat, m_known->value(path));
             const bool intact = hashed ? m_known->value(path).md5 == file.md5 : fastMatch(entry.stat, file);
-            if (!intact)
-                continue; // damaged: the parts step makes it again
+            // The player's files go to ensurePlayer as they are: it checks
+            // them against its own marker, Mono's config without the dllmap
+            // block, so a config that only lost or changed its block is kept
+            // and nothing is downloaded again; a really damaged file it
+            // replaces. Every other damaged part is made again below.
+            const bool player = file.origin == FileOrigin::UnityPlayer || file.origin == FileOrigin::MonoConfig;
+            if (!intact && !player)
+                continue;
         }
         const QString to = staged(path);
         const FileStat there = statPath(to);
@@ -403,13 +423,17 @@ Status Run::makeParts()
     say(InstallPhase::Parts, QStringLiteral("stand-ins, client.config, icon"));
     if (m_settings.standInsDir.isEmpty())
         return makeError(ErrorKind::NotFound, QStringLiteral("no built stand-ins given (stubs/build --out DIR, then --stand-ins DIR)"));
-    const auto standIns = installStandIns(m_settings.standInsDir, m_paths.next);
+    // The one stand-in installer (src/launch/standins.h): the libraries, the
+    // dllmap block, the player marker's entry for the config, the record
+    // the launch check reads. It refuses a set that leaves an import of
+    // this build uncovered, before it writes anything.
+    const auto standIns = launch::installStandIns(m_settings.standInsDir, m_paths.next);
     if (!standIns)
-        return standIns.error();
-    m_report.standIns = standIns->libraries;
-    if (standIns->configChanged || player.report->action != unity::EnsureAction::AlreadyInstalled)
-        if (const Status refreshed = unity::refreshPlayerMarker(m_paths.next, QLatin1String(monoConfigPath)); !refreshed)
-            return refreshed.error().within(QStringLiteral("Unity player marker"));
+        return launchError(standIns.failure()).within(QStringLiteral("stand-ins"));
+    QStringList libraries;
+    for (const launch::StandInLibrary &library : standIns->installed.libraries)
+        libraries.append(QLatin1String(launch::pluginsDir) + u'/' + library.file);
+    m_report.standIns = libraries;
     bool icon = false;
     if (const Status written = writePlayerIcon(m_paths.next); written)
         icon = true;
@@ -424,9 +448,10 @@ Status Run::makeParts()
     // The parts the state records, hashed as they are now.
     QList<std::pair<QString, FileOrigin>> parts;
     for (const unity::ExtractedFile &file : player.report->files)
-        parts.append({file.target, file.target == QLatin1String(monoConfigPath) ? FileOrigin::MonoConfig : FileOrigin::UnityPlayer});
-    for (const QString &library : standIns->libraries)
+        parts.append({file.target, file.target == QLatin1String(unity::monoConfigTarget) ? FileOrigin::MonoConfig : FileOrigin::UnityPlayer});
+    for (const QString &library : std::as_const(libraries))
         parts.append({library, FileOrigin::StandIn});
+    parts.append({QLatin1String(launch::standInMarkerName), FileOrigin::StandInRecord});
     if (icon)
         parts.append({QLatin1String(playerIconTarget), FileOrigin::PlayerIcon});
     QSet<QString> made;
@@ -531,8 +556,36 @@ bool Run::upToDate(const InstallPlan &plan)
         if (it == m_liveFiles.cend() || (*it)->md5 != file.contentKey)
             return false;
     }
-    // A launchable selection needs Tavern's parts too.
-    return !m_launchable || !m_live->unityVersion.isEmpty();
+    // A launchable selection needs Tavern's parts too, with the stand-ins
+    // that were built: new ones (stubs/build after a game update) make a
+    // transaction even when no file of the game changed.
+    if (!m_launchable)
+        return true;
+    if (m_live->unityVersion.isEmpty())
+        return false;
+    return installedStandInsAreBuilt();
+}
+
+bool Run::installedStandInsAreBuilt() const
+{
+    if (m_settings.standInsDir.isEmpty())
+        return true; // nothing to compare with; makeParts would refuse anyway
+    const auto built = launch::readBuiltStandIns(m_settings.standInsDir);
+    if (!built)
+        return false; // let the transaction report it
+    QHash<QString, QString> installed;
+    bool record = false;
+    for (const StateFile &file : m_live->files) {
+        if (file.origin == FileOrigin::StandIn)
+            installed.insert(file.path, toHex(file.md5));
+        record = record || file.origin == FileOrigin::StandInRecord;
+    }
+    if (!record || installed.size() != qsizetype(built->libraries.size()))
+        return false;
+    for (const launch::StandInLibrary &library : built->libraries)
+        if (installed.value(QLatin1String(launch::pluginsDir) + u'/' + library.file) != library.md5)
+            return false;
+    return true;
 }
 
 InstallOutcome Run::execute()
@@ -546,18 +599,20 @@ InstallOutcome Run::execute()
     m_report.gameDir = m_paths.game;
     m_report.dryRun = m_settings.dryRun;
 
-    std::unique_ptr<QLockFile> lock;
+    std::optional<launch::InstallLock> lock;
     if (!m_settings.dryRun) {
+        if (!m_settings.lockHeld) {
+            auto taken = launch::InstallLock::acquire(m_paths.game, launch::LockPurpose::Install, QStringLiteral("tavern install"));
+            if (!taken)
+                return failed(launchError(taken.failure()));
+            lock.emplace(std::move(taken).value());
+            if (lock->tookOver())
+                say(InstallPhase::Resolve, QStringLiteral("took over the lock left by process %1 (%2), which is gone")
+                                               .arg(lock->tookOver()->pid)
+                                               .arg(launch::nameOf(lock->tookOver()->purpose)));
+        }
         if (const Status made = makeDirectories(m_paths.side); !made)
             return failed(made.error());
-        lock = std::make_unique<QLockFile>(m_paths.side + QLatin1String("/lock"));
-        lock->setStaleLockTime(0);
-        if (!lock->tryLock(0)) {
-            qint64 pid = 0;
-            QString host, application;
-            lock->getLockInfo(&pid, &host, &application);
-            return failed(makeError(ErrorKind::Ambiguous, QStringLiteral("%1 is being installed by process %2").arg(m_paths.game).arg(pid)));
-        }
         QStringList notes;
         if (const Status recovered = recover(m_paths, notes); !recovered)
             return failed(recovered.error().within(QStringLiteral("recovery")));
@@ -620,7 +675,7 @@ InstallOutcome Run::execute()
                                                                      .arg(m_settings.only.join(QLatin1String(", ")))));
     if (m_settings.dryRun) {
         m_report.elapsedMs = clock.elapsed();
-        return InstallOutcome{m_report, {}, false};
+        return InstallOutcome{m_report, {}, false, {}};
     }
 
     if (upToDate(*m_plan)) {
@@ -853,12 +908,12 @@ InstallOutcome Run::execute()
     if (!m_report.upToDate)
         say(InstallPhase::Done, QStringLiteral("installed Hearthstone %1 in %2").arg(m_report.version, m_paths.game));
     m_store.reset();
-    lock.reset();
+    lock.reset(); // also removes the side directory when it is empty
     // Nothing is left beside the game directory but an empty side directory,
     // which goes too.
     QDir().rmdir(m_paths.cache);
     QDir().rmdir(m_paths.side);
-    return InstallOutcome{m_report, {}, false};
+    return InstallOutcome{m_report, {}, false, {}};
 }
 
 InstallOutcome installWithKnown(const InstallSettings &settings, const KnownFiles *known)
@@ -923,6 +978,24 @@ VerifyOutcome verifyGame(const VerifySettings &settings)
         if (settings.install.onEvent)
             settings.install.onEvent(InstallEvent{InstallPhase::Stage, line});
     };
+    // A repair writes, so the whole run holds the lock; a check alone reads
+    // a tree that is complete at every moment and needs none.
+    std::optional<launch::InstallLock> lock;
+    if (settings.repair) {
+        auto taken = launch::InstallLock::acquire(paths->game, launch::LockPurpose::Repair, QStringLiteral("tavern verify"));
+        if (!taken) {
+            VerifyOutcome outcome;
+            outcome.error = makeError(ErrorKind::Ambiguous, taken.failure().message + QLatin1String(". ") + taken.failure().action
+                                                                + QLatin1String(" ('tavern verify --no-repair' checks without changing anything.)"));
+            outcome.errorKind = launch::nameOf(taken.failure().kind);
+            return outcome;
+        }
+        lock.emplace(std::move(taken).value());
+        if (lock->tookOver())
+            say(QStringLiteral("took over the lock left by process %1 (%2), which is gone")
+                    .arg(lock->tookOver()->pid)
+                    .arg(launch::nameOf(lock->tookOver()->purpose)));
+    }
     VerifyReport report;
     report.gameDir = paths->game;
     auto state = readInstallState(paths->game);
@@ -934,6 +1007,7 @@ VerifyOutcome verifyGame(const VerifySettings &settings)
     // the build the patch service names.
     QList<StateFile> files;
     InstallSettings repair = settings.install;
+    repair.lockHeld = true;
     if (live) {
         report.version = live->version;
         files = live->files;
@@ -1030,6 +1104,7 @@ VerifyOutcome verifyGame(const VerifySettings &settings)
             if (!repaired.ok()) {
                 VerifyOutcome outcome;
                 outcome.error = repaired.error;
+                outcome.errorKind = repaired.errorKind;
                 outcome.cancelled = repaired.cancelled;
                 return outcome;
             }
@@ -1045,7 +1120,7 @@ VerifyOutcome verifyGame(const VerifySettings &settings)
         report.stateRefreshed = true;
     }
     report.elapsedMs = clock.elapsed();
-    return VerifyOutcome{report, {}, false};
+    return VerifyOutcome{report, {}, false, {}};
 }
 
 } // namespace tavern::install

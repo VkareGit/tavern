@@ -28,13 +28,23 @@ struct CommandContext {
     QTextStream &err;
 };
 
+// One option a command takes, for help: "--game-dir", "DIR" (empty for a
+// flag), "the game directory".
+struct CommandOption {
+    QLatin1StringView name;
+    QLatin1StringView argument;
+    QLatin1StringView description;
+};
+
 // A command that lives outside the engine library (the installer, which
 // links the download layer the engine does not know). The program that
-// links it hands it to runCommandLine, and help lists it with the others.
+// links it hands it to runCommandLine, and help lists it with the others,
+// with every option it takes.
 struct ExtraCommand {
     QLatin1StringView name;
     QLatin1StringView summary;
     int (*run)(const CommandContext &context);
+    std::span<const CommandOption> options{};
 };
 
 // Runs one command line. `arguments` excludes the program name; output and
@@ -48,6 +58,8 @@ int runCommandLine(const QStringList &arguments, QTextStream &out, QTextStream &
 // or {"error": ...}) with status 1, or the result (JSON object or text) to
 // standard output with status 0.
 int commandFailed(const CommandContext &context, const QString &message);
+// The same with more fields in the JSON error object (e.g. "kind").
+int commandFailed(const CommandContext &context, const QString &message, const QJsonObject &details);
 int commandSucceeded(const CommandContext &context, const QJsonObject &json, const QString &text);
 
 } // namespace tavern

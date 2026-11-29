@@ -8,6 +8,7 @@ INCLUDEPATH += $$PWD $$TAVERN_ROOT/src/engine
 HEADERS += \
     $$PWD/cpio.h \
     $$PWD/gzipstream.h \
+    $$PWD/monoconfig.h \
     $$PWD/playerextract.h \
     $$PWD/playerfiles.h \
     $$PWD/releaseapi.h \
@@ -17,6 +18,7 @@ HEADERS += \
 SOURCES += \
     $$PWD/cpio.cpp \
     $$PWD/gzipstream.cpp \
+    $$PWD/monoconfig.cpp \
     $$PWD/playerextract.cpp \
     $$PWD/playerfiles.cpp \
     $$PWD/releaseapi.cpp \

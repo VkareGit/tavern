@@ -11,7 +11,8 @@ QT = core network testlib
 CONFIG += testcase
 
 INCLUDEPATH += $$TAVERN_ROOT/tests/net $$TAVERN_ROOT/tests/unity
-DEFINES += TAVERN_SOURCE_ROOT=\\\"$$TAVERN_ROOT\\\" TAVERN_BINARY=\\\"$$clean_path($$OUT_PWD/../../tavern)\\\"
+DEFINES += TAVERN_SOURCE_ROOT=\\\"$$TAVERN_ROOT\\\" TAVERN_BINARY=\\\"$$clean_path($$OUT_PWD/../../tavern)\\\" \
+    TAVERN_BUILD_ROOT=\\\"$$clean_path($$OUT_PWD/../..)\\\"
 
 HEADERS += syntheticbuild.h $$TAVERN_ROOT/tests/net/testserver.h $$TAVERN_ROOT/tests/unity/testpackages.h
 SOURCES += syntheticbuild.cpp tst_install.cpp $$TAVERN_ROOT/tests/net/testserver.cpp $$TAVERN_ROOT/tests/unity/testpackages.cpp

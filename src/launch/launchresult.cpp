@@ -21,6 +21,9 @@ QString nameOf(LaunchError kind)
     case LaunchError::PrefixNotFound: return QStringLiteral("prefix-not-found");
     case LaunchError::FileError: return QStringLiteral("file-error");
     case LaunchError::StartFailed: return QStringLiteral("start-failed");
+    case LaunchError::GameRunning: return QStringLiteral("game-running");
+    case LaunchError::InstallRunning: return QStringLiteral("install-running");
+    case LaunchError::SelfTestRunning: return QStringLiteral("selftest-running");
     }
     return QStringLiteral("unknown");
 }
@@ -35,14 +38,15 @@ QString defaultActionFor(LaunchError kind)
     case LaunchError::PlayerMissing:
     case LaunchError::PlayerVersionMismatch:
     case LaunchError::PlayerChanged:
-        return QStringLiteral("Install the Unity player again (the install step does it before starting).");
+        return QStringLiteral("Run 'tavern verify --game-dir DIR'; its repair installs the Unity player again.");
     case LaunchError::StandInMissing:
     case LaunchError::StandInChanged:
-        return QStringLiteral("Install the stand-ins again (stubs/build, then the install step).");
+        return QStringLiteral("Run 'tavern verify --game-dir DIR'; its repair puts the stand-ins back.");
     case LaunchError::StandInsOutdated:
-        return QStringLiteral("Regenerate the stand-ins from this game (stubs/build --game DIR) and install them.");
+        return QStringLiteral("Regenerate the stand-ins from this game (stubs/build --game DIR --out OUT), then run "
+                              "'tavern install --game-dir DIR --stand-ins OUT'.");
     case LaunchError::DllmapMissing:
-        return QStringLiteral("Install the stand-ins again; that rewrites the dllmap lines in Mono's config.");
+        return QStringLiteral("Run 'tavern verify --game-dir DIR'; its repair writes the dllmap lines into Mono's config again.");
     case LaunchError::ClientConfigMissing:
     case LaunchError::ClientConfigInvalid:
         return QStringLiteral("Write client.config again for your region and language.");
@@ -56,6 +60,12 @@ QString defaultActionFor(LaunchError kind)
         return QStringLiteral("Check the path's permissions and free space.");
     case LaunchError::StartFailed:
         return QStringLiteral("Check that the game's executable is there and executable.");
+    case LaunchError::GameRunning:
+        return QStringLiteral("Close the game first, then try again.");
+    case LaunchError::InstallRunning:
+        return QStringLiteral("Wait until the install, update or repair has finished (or stop it with Ctrl+C), then try again.");
+    case LaunchError::SelfTestRunning:
+        return QStringLiteral("Wait until the self-test has finished (it stops by itself within its timeout), then try again.");
     }
     return {};
 }

@@ -4,12 +4,12 @@
 #include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
-#include <QLockFile>
 #include <QRandomGenerator>
 
 #include <cerrno>
 #include <cstring>
 #include <fcntl.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -285,7 +285,21 @@ Status StoreWriter::commit()
 
 // --- ObjectStore ----------------------------------------------------------
 
-ObjectStore::ObjectStore(QString root, std::unique_ptr<QLockFile> lock) : m_root(std::move(root)), m_lock(std::move(lock)) {}
+// flock(2) on <root>/lock; see objectstore.h. The file is never removed, so
+// every process locks the same inode.
+struct ObjectStore::Lock {
+    int fd = -1;
+    Lock() = default;
+    Lock(const Lock &) = delete;
+    Lock &operator=(const Lock &) = delete;
+    ~Lock()
+    {
+        if (fd >= 0)
+            ::close(fd);
+    }
+};
+
+ObjectStore::ObjectStore(QString root, std::unique_ptr<Lock> lock) : m_root(std::move(root)), m_lock(std::move(lock)) {}
 ObjectStore::ObjectStore(ObjectStore &&) noexcept = default;
 ObjectStore &ObjectStore::operator=(ObjectStore &&) noexcept = default;
 ObjectStore::~ObjectStore() = default;
@@ -297,17 +311,25 @@ Result<ObjectStore> ObjectStore::open(const QString &root)
     const QString absolute = QDir(root).absolutePath();
     if (!QDir().mkpath(absolute))
         return fileError(QStringLiteral("cannot create %1").arg(absolute));
-    auto lock = std::make_unique<QLockFile>(absolute + QLatin1String("/lock"));
-    // Only a dead owner makes a lock stale, never its age: an install may
-    // hold the store for hours.
-    lock->setStaleLockTime(0);
-    if (!lock->tryLock(0)) {
-        qint64 pid = 0;
-        QString host, application;
-        lock->getLockInfo(&pid, &host, &application);
-        return makeError(ErrorKind::Ambiguous,
-                         QStringLiteral("store: %1 is in use by process %2 on %3").arg(absolute).arg(pid).arg(host));
+    // Held as long as the store is open, however long an install takes;
+    // only the end of the owning process frees it.
+    auto lock = std::make_unique<Lock>();
+    const QString lockPath = absolute + QLatin1String("/lock");
+    lock->fd = ::open(QFile::encodeName(lockPath).constData(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0644);
+    if (lock->fd < 0)
+        return fileError(QStringLiteral("cannot open %1").arg(lockPath));
+    if (::flock(lock->fd, LOCK_EX | LOCK_NB) != 0) {
+        const bool busy = errno == EWOULDBLOCK;
+        char owner[32] = {};
+        const ssize_t got = ::pread(lock->fd, owner, sizeof owner - 1, 0);
+        const QByteArray pid = got > 0 ? QByteArray(owner, got).trimmed() : QByteArray("?");
+        if (!busy)
+            return fileError(QStringLiteral("cannot lock %1").arg(lockPath));
+        return makeError(ErrorKind::Ambiguous, QStringLiteral("store: %1 is in use by process %2").arg(absolute, QString::fromLatin1(pid)));
     }
+    const QByteArray pid = QByteArray::number(qint64(::getpid())) + '\n';
+    if (::ftruncate(lock->fd, 0) != 0 || ::pwrite(lock->fd, pid.constData(), std::size_t(pid.size()), 0) != pid.size())
+        return fileError(QStringLiteral("cannot write %1").arg(lockPath));
     for (const StoreArea area : allAreas)
         if (const Status made = ensureDirectory(absolute + u'/' + storeAreaName(area)); !made)
             return made.error();

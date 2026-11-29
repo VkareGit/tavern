@@ -4,6 +4,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QProcess>
 #include <QtTest>
 
 #include "commandline.h"
@@ -150,6 +151,52 @@ private slots:
         QVERIFY(result.out.isEmpty());
         QVERIFY2(parseObject(result.err).value(QStringLiteral("error")).toString().startsWith(QStringLiteral("unknown")),
                  qPrintable(result.err));
+    }
+
+    // --- the tavern program, with every command linked in ---------------------
+    void theProgramListsEveryCommandWithItsOptions()
+    {
+        QProcess tavern;
+        tavern.start(QStringLiteral(TAVERN_BINARY), {QStringLiteral("help"), QStringLiteral("--json")});
+        QVERIFY(tavern.waitForFinished(10000));
+        QCOMPARE(tavern.exitCode(), 0);
+        const QJsonArray commands = parseObject(QString::fromUtf8(tavern.readAllStandardOutput())).value(QStringLiteral("commands")).toArray();
+        QStringList names;
+        for (const QJsonValue &command : commands) {
+            const QJsonObject object = command.toObject();
+            const QString name = object.value(QStringLiteral("name")).toString();
+            names.append(name);
+            // Every command but help and version takes options, and each
+            // has a description.
+            const QJsonArray options = object.value(QStringLiteral("options")).toArray();
+            QVERIFY2(name == QLatin1String("help") || name == QLatin1String("version") || !options.isEmpty(), qPrintable(name));
+            for (const QJsonValue &option : options)
+                QVERIFY2(!option.toObject().value(QStringLiteral("description")).toString().isEmpty(), qPrintable(name));
+        }
+        QCOMPARE(names, (QStringList{QStringLiteral("help"), QStringLiteral("version"), QStringLiteral("plan"), QStringLiteral("store"),
+                                     QStringLiteral("install"), QStringLiteral("verify"), QStringLiteral("launch"), QStringLiteral("selftest")}));
+    }
+
+    void everyCommandReportsErrorsAsJson_data()
+    {
+        QTest::addColumn<QStringList>("arguments");
+        for (const char *command : {"plan", "store", "install", "verify", "launch", "selftest"})
+            QTest::newRow(command) << QStringList{QString::fromLatin1(command), QStringLiteral("--no-such-option"), QStringLiteral("--json")};
+        QTest::newRow("version") << QStringList{QStringLiteral("version"), QStringLiteral("now"), QStringLiteral("--json")};
+        QTest::newRow("launch without a game") << QStringList{QStringLiteral("launch"), QStringLiteral("--check"), QStringLiteral("--game-dir"),
+                                                              QStringLiteral("/nonexistent/hs"), QStringLiteral("--json")};
+    }
+
+    void everyCommandReportsErrorsAsJson()
+    {
+        QFETCH(QStringList, arguments);
+        QProcess tavern;
+        tavern.start(QStringLiteral(TAVERN_BINARY), arguments);
+        QVERIFY(tavern.waitForFinished(10000));
+        QCOMPARE(tavern.exitCode(), 1);
+        QVERIFY(tavern.readAllStandardOutput().isEmpty());
+        const QJsonObject error = parseObject(QString::fromUtf8(tavern.readAllStandardError()).trimmed());
+        QVERIFY2(!error.value(QStringLiteral("error")).toString().isEmpty(), qPrintable(arguments.join(u' ')));
     }
 };
 

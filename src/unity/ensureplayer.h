@@ -137,14 +137,20 @@ struct InstalledPlayer {
 Result<InstalledPlayer> readPlayerMarker(const QString &gameDir);
 
 // Whether the files on disk are the ones the marker lists (exactly the six
-// player files, each a regular file with its size, mode and MD5).
+// player files, each a regular file with its size, mode and MD5). Mono's
+// config is compared with Tavern's dllmap block taken out (monoconfig.h),
+// so the stand-in installer may add, change or lose the block without the
+// player counting as damaged; a marker that recorded the config with a
+// block (written before this rule) still matches while that block is there.
 Status checkInstalledPlayer(const QString &gameDir, const InstalledPlayer &installed);
 
 // Records in the marker the file `target` (one of the six) as it is now on
-// disk: its size, MD5 and mode. For a file Tavern changes on purpose after
-// the install (the dllmap lines in Mono's config, draft 9), so the next
-// ensurePlayer still finds the player intact. The marker is replaced
-// atomically. NotFound without a marker or an entry for `target`.
+// disk: its size, MD5 and mode, and for Mono's config those of the file
+// without Tavern's dllmap block. For a file changed after the install by
+// someone who checked it first; the stand-in installer calls it after
+// writing the block, which turns a marker of the earlier rule into one of
+// this rule. The marker is replaced atomically. NotFound without a marker
+// or an entry for `target`.
 Status refreshPlayerMarker(const QString &gameDir, const QString &target);
 
 } // namespace tavern::unity

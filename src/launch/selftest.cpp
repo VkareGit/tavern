@@ -2,11 +2,14 @@
 
 #include "selftest.h"
 
+#include "installlock.h"
+
 #include "clientconfig.h"
 #include "gameprofile.h"
 
 #include <QDir>
 #include <QElapsedTimer>
+#include <QFileInfo>
 #include <QEventLoop>
 #include <QFile>
 #include <QJsonArray>
@@ -17,6 +20,7 @@
 #include <QTimer>
 
 #include <memory>
+#include <functional>
 #include <optional>
 
 namespace tavern::launch {
@@ -77,7 +81,39 @@ struct AttemptPlan {
     int stallSeconds = 20;
     int settleMs = 2000;
     std::chrono::milliseconds stopGrace{10000};
+    std::function<void(qint64)> onStarted;
 };
+
+// Moves the game's log directories in `names` from <game>/Logs into
+// `target`, and removes <game>/Logs when it did not exist before and is
+// empty now. Returns where each one is now (its old path when it could not
+// be moved).
+QStringList moveGameLogs(const QString &gameDir, const QStringList &names, const QString &target, bool logsExisted)
+{
+    QStringList now;
+    const QString logs = gameDir + QStringLiteral("/Logs");
+    if (!names.isEmpty())
+        QDir().mkpath(target);
+    for (const QString &name : names) {
+        const QString from = logs + u'/' + name;
+        const QString to = target + u'/' + name;
+        // Usually another file system (the work directory is in /tmp): copy
+        // the few small files, then delete.
+        bool moved = QDir().rename(from, to);
+        if (!moved) {
+            QDir().mkpath(to);
+            moved = true;
+            for (const QString &file : QDir(from).entryList(QDir::Files | QDir::Hidden))
+                moved = QFile::copy(from + u'/' + file, to + u'/' + file) && moved;
+            if (moved)
+                QDir(from).removeRecursively();
+        }
+        now.append(moved ? to : from);
+    }
+    if (!logsExisted)
+        QDir().rmdir(logs);
+    return now;
+}
 
 SelfTestAttempt runAttempt(const AttemptPlan &plan)
 {
@@ -150,7 +186,11 @@ SelfTestAttempt runAttempt(const AttemptPlan &plan)
     };
 
     QObject::connect(&poll, &QTimer::timeout, &loop, check);
-    QObject::connect(&process, &GameProcess::started, &loop, [&](qint64) { poll.start(); });
+    QObject::connect(&process, &GameProcess::started, &loop, [&](qint64 pid) {
+        if (plan.onStarted)
+            plan.onStarted(pid);
+        poll.start();
+    });
     QObject::connect(&process, &GameProcess::finished, &loop, [&](const ExitReport &report) {
         check();  // the last lines before the end
         exit = report;
@@ -313,6 +353,21 @@ SelfTestResult runSelfTest(const SelfTestOptions &options)
         return result;
     };
 
+    std::optional<InstallLock> lock;
+    if (options.takeLock) {
+        auto taken = InstallLock::acquire(gameDir, LockPurpose::SelfTest, QStringLiteral("tavern selftest"));
+        if (!taken) {
+            result.refused = taken.failure();
+            result.firstError = taken.failure().message;
+            return finish(SelfTestResult::Verdict::Failed, QStringLiteral("refused: %1").arg(taken.failure().message));
+        }
+        lock.emplace(std::move(taken).value());
+        if (lock->tookOver())
+            result.lockNote = QStringLiteral("took over a stale lock left by pid %1 (%2)")
+                                  .arg(lock->tookOver()->pid)
+                                  .arg(nameOf(lock->tookOver()->purpose));
+    }
+
     // Read as plain JSON: only the one field, so the self-test does not
     // depend on the installer's library.
     if (QFile state(gameDir + QStringLiteral("/.tavern/install.json")); state.open(QIODevice::ReadOnly) && state.size() < 16 * 1024 * 1024)
@@ -366,8 +421,15 @@ SelfTestResult runSelfTest(const SelfTestOptions &options)
     if (auto prepared = prepareLaunch(*spec); !prepared)
         return finish(SelfTestResult::Verdict::Failed, prepared.failure().message);
 
+    const bool logsExisted = QFileInfo(gameDir + QStringLiteral("/Logs")).isDir();
     const QStringList logsBefore = gameLogsIn(gameDir);
-    AttemptPlan plan{*spec, options.timeoutSeconds, options.stallSeconds, options.settleMs, options.stopGrace};
+    AttemptPlan plan{*spec, options.timeoutSeconds, options.stallSeconds, options.settleMs, options.stopGrace, {}};
+    plan.onStarted = [&lock](qint64 pid) {
+        // A lock that cannot record the game still locks; only the
+        // protection after a killed Tavern is lost, so this is not fatal.
+        if (lock)
+            static_cast<void>(lock->setGameProcess(pid));
+    };
 
     QString reason;
     SelfTestResult::Verdict verdict = SelfTestResult::Verdict::Failed;
@@ -402,10 +464,11 @@ SelfTestResult runSelfTest(const SelfTestOptions &options)
     if (result.firstError.isEmpty() && verdict != SelfTestResult::Verdict::Passed)
         result.firstError = firstErrorIn(log.isEmpty() ? last.exit.outputTail : log);
 
-    const QStringList logsAfter = gameLogsIn(gameDir);
-    for (const QString &name : logsAfter)
+    QStringList made;
+    for (const QString &name : gameLogsIn(gameDir))
         if (!logsBefore.contains(name))
-            result.newGameLogs.append(gameDir + QStringLiteral("/Logs/") + name);
+            made.append(name);
+    result.newGameLogs = moveGameLogs(gameDir, made, work + QStringLiteral("/game-logs"), logsExisted);
 
     result.workKept = options.keepWork || verdict != SelfTestResult::Verdict::Passed || !options.workDirectory.isEmpty();
     if (!result.workKept)
@@ -486,6 +549,8 @@ QJsonObject toJson(const SelfTestResult &result)
                        {QStringLiteral("work_dir"), result.workDirectory},
                        {QStringLiteral("work_kept"), result.workKept},
                        {QStringLiteral("new_game_logs"), toJsonArray(result.newGameLogs)},
+                       {QStringLiteral("refused"), result.refused ? QJsonValue(toJson(*result.refused)) : QJsonValue()},
+                       {QStringLiteral("lock_note"), result.lockNote.isEmpty() ? QJsonValue() : QJsonValue(result.lockNote)},
                        {QStringLiteral("total_ms"), result.totalMs}};
 }
 

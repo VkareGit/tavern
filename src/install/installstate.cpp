@@ -28,6 +28,7 @@ QString nameOf(FileOrigin origin)
     case FileOrigin::MonoConfig: return QStringLiteral("mono-config");
     case FileOrigin::StandIn: return QStringLiteral("stand-in");
     case FileOrigin::PlayerIcon: return QStringLiteral("player-icon");
+    case FileOrigin::StandInRecord: return QStringLiteral("stand-in-record");
     }
     return QStringLiteral("unknown");
 }
@@ -35,7 +36,7 @@ QString nameOf(FileOrigin origin)
 std::optional<FileOrigin> originFromName(QStringView name)
 {
     for (const FileOrigin origin : {FileOrigin::Blizzard, FileOrigin::UnityPlayer, FileOrigin::MonoConfig,
-                                    FileOrigin::StandIn, FileOrigin::PlayerIcon})
+                                    FileOrigin::StandIn, FileOrigin::PlayerIcon, FileOrigin::StandInRecord})
         if (name == nameOf(origin))
             return origin;
     return std::nullopt;

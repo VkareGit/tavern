@@ -11,21 +11,35 @@
 //       Checks the install (preflight.h, for play: the token is required),
 //       starts the game as launchspec.h describes and waits for it to end;
 //       Ctrl+C or SIGTERM stops it (SIGTERM, then SIGKILL after 10 s).
-//       --check only runs the check. Status 0 when the game ran and ended
+//       --check only runs the check. While the game runs the command holds
+//       the game directory's lock (installlock.h, purpose Play), so an
+//       install, a repair or a self-test of the same directory is refused;
+//       --check takes no lock. Status 0 when the game ran and ended
 //       with status 0 or was stopped; 1 otherwise (failed check, failed
 //       start, crash). --home defaults to defaultGameHomeRoot().
 //
 //   tavern selftest --game-dir DIR [--timeout SECONDS] [--work DIR] [--keep]
 //                   [--env NAME=VALUE]... [--json]
-//       The headless start test (selftest.h). Status 0 passed, 1 failed,
-//       2 inconclusive.
+//       The headless start test (selftest.h), holding the lock (purpose
+//       SelfTest). Status 0 passed, 1 failed (or refused: the lock is held,
+//       with "kind" in the JSON error), 2 inconclusive.
+//
+// With --json an error is {"error": ..., "kind": ...}; kind is a
+// LaunchError name (launchresult.h), e.g. "game-running", "token-missing".
 
 #include <QStringList>
 #include <QTextStream>
+
+#include <span>
+
+#include "commandline.h"
 
 namespace tavern::launch {
 
 int runLaunchCommand(const QStringList &arguments, bool json, QTextStream &out, QTextStream &err);
 int runSelftestCommand(const QStringList &arguments, bool json, QTextStream &out, QTextStream &err);
+
+// Both, for runCommandLine (src/cli/main.cpp) and help.
+std::span<const ExtraCommand> launchCommands();
 
 } // namespace tavern::launch

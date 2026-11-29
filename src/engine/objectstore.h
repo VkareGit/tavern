@@ -38,9 +38,14 @@
 // manifest of 6.6 MB, 97 archive indexes). It never becomes a second copy of
 // the game.
 //
-// One process at a time: open() takes <root>/lock (a QLockFile, which
-// notices a lock left by a process that died) and fails while another
-// process holds it.
+// One process at a time: open() takes <root>/lock and fails while another
+// process holds it. The lock is a flock(2) on that file, which the kernel
+// drops when its process ends in any way, so a process killed at any moment
+// (even while it was taking the lock) never leaves the store locked. The
+// file holds the owner's process number, for the message only. (A QLockFile
+// did this before; one killed between creating its file and writing its
+// process number into it left a lock that never went stale, measured by
+// tst_store's killedAtRandomMoments under load: "in use by process 0".)
 
 #include <QByteArray>
 #include <QByteArrayView>
@@ -57,7 +62,6 @@
 #include "md5.h"
 #include "result.h"
 
-class QLockFile;
 
 namespace tavern {
 
@@ -188,11 +192,12 @@ public:
     Result<VerifyReport> verify();
 
 private:
-    ObjectStore(QString root, std::unique_ptr<QLockFile> lock);
+    struct Lock;
+    ObjectStore(QString root, std::unique_ptr<Lock> lock);
     Result<int> createTemporary(QString &path) const;
 
     QString m_root;
-    std::unique_ptr<QLockFile> m_lock;
+    std::unique_ptr<Lock> m_lock;
 };
 
 // The proof an object must pass to enter `area` under `key`: the MD5 of the

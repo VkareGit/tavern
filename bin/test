@@ -5,6 +5,7 @@
 #
 #   bin/test
 #   bin/test --clean --dir build/x ARGS
+#   TAVERN_TEST_JOBS=1 bin/test     the binaries one after another
 set -eu
 
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
@@ -28,18 +29,43 @@ esac
 # The project rule: nothing a test starts may open a window on the desktop.
 export QT_QPA_PLATFORM=offscreen
 
+# The launch tests compare their readers with independent ones where the
+# inputs exist: the ELF reader with the stand-ins just built, and, with the
+# reference install (not in git), the import reader with
+# tools/list_native_imports.py (about 3 s).
+export TAVERN_STUBS_DIR="${TAVERN_STUBS_DIR:-$DIR/stubs}"
+REF_MANAGED="$ROOT/reference/game/Bin/Hearthstone_Data/Managed"
+if [ -z "${TAVERN_IMPORTS_JSON:-}" ] && [ -d "$REF_MANAGED" ] &&
+    python3 -I "$ROOT/tools/list_native_imports.py" "$REF_MANAGED" >"$DIR/reference-imports.json" 2>/dev/null; then
+    export TAVERN_IMPORTS_JSON="$DIR/reference-imports.json" TAVERN_MANAGED_DIR="$REF_MANAGED"
+fi
+
 binaries="$(find "$DIR/tests" -type f -name 'tst_*' -perm -u+x | sort)"
 if [ -z "$binaries" ]; then
     echo "bin/test: no test binaries under $DIR/tests" >&2
     exit 1
 fi
 
+# Every binary at once (TAVERN_TEST_JOBS at a time, default one per core):
+# each has its own temporary directories and server ports, and the slowest
+# (the installer's and the download layer's, about 7 s each) set the time,
+# not the sum. Each one's output goes to a log of its own and is printed in
+# name order afterwards, so the report reads as if they ran one by one.
+JOBS="${TAVERN_TEST_JOBS:-$(nproc)}"
+LOGDIR="$DIR/test-logs"
+rm -rf -- "$LOGDIR"
+mkdir -p "$LOGDIR"
+printf '%s\n' $binaries | xargs -P "$JOBS" -I '{}' sh -c \
+    'name="$(basename "$1")"; "$1" >"$2/$name.log" 2>&1 || : >"$2/$name.failed"' run-one '{}' "$LOGDIR"
+
 count=0
 failed=""
 for binary in $binaries; do
     count=$((count + 1))
-    if ! "$binary"; then
-        failed="$failed $(basename "$binary")"
+    name="$(basename "$binary")"
+    cat "$LOGDIR/$name.log"
+    if [ -e "$LOGDIR/$name.failed" ] || [ ! -e "$LOGDIR/$name.log" ]; then
+        failed="$failed $name"
     fi
 done
 

@@ -35,6 +35,9 @@
 #include "installstate.h"
 #include "objectstore.h"
 #include "playerfiles.h"
+#include "installlock.h"
+#include "monoconfig.h"
+#include "preflight.h"
 #include "standins.h"
 #include "syntheticbuild.h"
 #include "testpackages.h"
@@ -137,13 +140,54 @@ bool selected(const SyntheticFile &file)
 
 const QByteArray pngBytes = QByteArray("\x89PNG\r\n\x1a\n", 8) + QByteArray(3000, 'p');
 
+// The real stand-ins bin/build made (the stand-in installer reads their ELF
+// exports), and one import they cover, which the synthetic game's
+// Assembly-CSharp.dll makes (its coverage check reads the game's DLLs).
+const QString &standInsDir()
+{
+    static const QString dir = [] {
+        const QString found = builtStandIns();
+        if (found.isEmpty())
+            qFatal("no built stand-ins: run bin/build (it makes <build>/stubs) or set TAVERN_STUBS_DIR");
+        return found;
+    }();
+    return dir;
+}
+
+const SyntheticImport &covered()
+{
+    static const SyntheticImport import = [] {
+        const auto found = coveredImport(standInsDir());
+        if (!found)
+            qFatal("the built stand-ins in %s export nothing", qPrintable(standInsDir()));
+        return *found;
+    }();
+    return import;
+}
+
+// The stand-in libraries of the built set.
+int standInCount()
+{
+    QFile file(standInsDir() + QStringLiteral("/manifest.json"));
+    if (!file.open(QIODevice::ReadOnly))
+        return 0;
+    return int(QJsonDocument::fromJson(file.readAll()).object().value(QStringLiteral("libraries")).toObject().size());
+}
+
+// Tavern's own files in a launchable install: the six player files, the
+// stand-ins, their record and the icon.
+qint64 partsCount()
+{
+    return 6 + standInCount() + 1 + 1;
+}
+
 QList<SyntheticFile> firstFiles()
 {
     const QByteArray shared = randomBytes(30000, 7);
     return {
         {"Hearthstone.app/Contents/Resources/Data/globalgamemanagers", serializedFile(unityVersion, 3000)},
-        {"Hearthstone.app/Contents/Resources/Data/Managed/Assembly-CSharp.dll", randomBytes(200000, 1)},
-        {"Hearthstone.app/Contents/Resources/Data/Managed/mscorlib.dll", randomBytes(90000, 2)},
+        {"Hearthstone.app/Contents/Resources/Data/Managed/Assembly-CSharp.dll", managedAssembly({covered()}, 200000)},
+        {"Hearthstone.app/Contents/Resources/Data/Managed/mscorlib.dll", managedAssembly({}, 90000)},
         {"Hearthstone.app/Contents/Resources/Data/sharedassets1.assets", shared},
         {"Hearthstone.app/Contents/Resources/Data/sharedassets2.assets", shared},
         {"Hearthstone.app/Contents/Resources/PlayerIcon.icns", icnsWith(pngBytes)},
@@ -173,7 +217,7 @@ QList<SyntheticFile> secondFiles()
         if (file.path == "Data/OSX/changed.unity3d")
             copy.content = randomBytes(130000, 50);
         if (file.path == "Hearthstone.app/Contents/Resources/Data/Managed/Assembly-CSharp.dll")
-            copy.content = randomBytes(210000, 51);
+            copy.content = managedAssembly({covered()}, 210000);
         files.append(copy);
     }
     files.append({"Data/OSX/new.unity3d", randomBytes(80000, 52)});
@@ -225,14 +269,7 @@ struct World {
         server.route(unityApiPath(), Script{200, apiAnswer(QLatin1String(unityVersion), url, package.size(),
                                                            QCryptographicHash::hash(package, QCryptographicHash::Md5))});
         server.route(unityPackagePath(), Script{200, package});
-        standIns = root.filePath(QStringLiteral("stubs"));
-        writeFile(standIns + QStringLiteral("/manifest.json"),
-                  R"({"libraries": {"CoreFoundation": {"file": "libCoreFoundation.so", "target": "CoreFoundation"},
-                                    "NativeApiMac": {"file": "libNativeApiMac.so", "target": "NativeApiMac"}}})");
-        writeFile(standIns + QStringLiteral("/lib/libCoreFoundation.so"), "\x7f" "ELF a CoreFoundation stand-in");
-        writeFile(standIns + QStringLiteral("/lib/libNativeApiMac.so"), "\x7f" "ELF a NativeApiMac stand-in");
-        writeFile(standIns + QStringLiteral("/dllmap.xml"),
-                  "<dllmap dll=\"/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation\" target=\"CoreFoundation\" os=\"!windows\"/>\n");
+        standIns = standInsDir();
     }
 
     QString game() const { return root.filePath(QStringLiteral("games/hs")); }
@@ -525,6 +562,10 @@ private slots:
     void onlyAndDryRun();
     void jsonProgressLines();
     void ensurePlayerCanBeCancelled();
+    void verifyRepairsStandInsAndTheBlockWithoutDownloads();
+    void outdatedStandInsAreRefused();
+    void newStandInsMakeATransaction();
+    void theLockKeepsInstallsAwayFromTheGame();
 };
 
 void TestInstall::firstInstallMatchesTheManifest()
@@ -553,7 +594,7 @@ void TestInstall::firstInstallMatchesTheManifest()
     QCOMPARE(modeOf(world.game() + QStringLiteral("/Bin/Hearthstone_Data/Plugins/libCoreFoundation.so")), 0755u);
     QCOMPARE(readFile(world.game() + QStringLiteral("/Bin/Hearthstone_Data/Plugins/libNativeApiMac.so")),
              readFile(world.standIns + QStringLiteral("/lib/libNativeApiMac.so")));
-    const QByteArray config = readFile(world.game() + u'/' + QLatin1String(monoConfigPath));
+    const QByteArray config = readFile(world.game() + u'/' + QLatin1String(unity::monoConfigTarget));
     QVERIFY(config.contains("<configuration>\n\t<!-- tavern stand-ins: begin"));
     QVERIFY(config.contains("target=\"CoreFoundation\""));
     QCOMPARE(readFile(world.game() + QStringLiteral("/client.config")),
@@ -570,7 +611,14 @@ void TestInstall::firstInstallMatchesTheManifest()
     QVERIFY(state && state->has_value());
     QCOMPARE((*state)->generation, 1);
     QCOMPARE((*state)->unityVersion, QLatin1String(unityVersion));
-    QCOMPARE((*state)->files.size(), contentFilesOf(world.first) + 6 + 2 + 1);
+    QCOMPARE((*state)->files.size(), contentFilesOf(world.first) + partsCount());
+    // The launch check reads the stand-in installer's record: an install
+    // made by the installer is launchable (here without a token, as the
+    // self-test starts it).
+    const launch::PreflightReport preflight = launch::checkLaunchable(world.game(), launch::LaunchPurpose::SelfTest);
+    QVERIFY2(preflight.launchable(), preflight.launchable() ? "" : qPrintable(preflight.problems.front().message));
+    QCOMPARE(preflight.standIns, standInCount());
+    QCOMPARE(preflight.nativeImports, 1);
     QVERIFY(!QFileInfo::exists(world.side()));
     QVERIFY(!QFileInfo::exists(world.game() + QStringLiteral("/.tavern/staging.json")));
     auto store = ObjectStore::open(world.store());
@@ -582,27 +630,42 @@ void TestInstall::firstInstallMatchesTheManifest()
 
 void TestInstall::standInsMatchStubgen()
 {
-    // stubs/stubgen.py install on one copy, installStandIns on another: the
-    // same bytes (stubgen.py needs Plugins/ to exist; Tavern makes it).
-    World world;
+    // stubs/stubgen.py install on one copy, the stand-in installer on
+    // another: the same libraries and the same config bytes (stubgen.py
+    // needs Plugins/ to exist; Tavern makes it). Tavern also writes its
+    // record, which stubgen.py does not, and keeps a CRLF config's bytes
+    // where stubgen.py would rewrite the line ends, so the config here has
+    // the package's LF ends.
     QTemporaryDir dir;
-    const QByteArray config = "<?xml version=\"1.0\"?>\r\n<configuration>\r\n\t<dllmap dll=\"x\" target=\"y\"/>\r\n</configuration>\r\n";
+    const QByteArray config = "<?xml version=\"1.0\"?>\n<configuration>\n\t<dllmap dll=\"x\" target=\"y\"/>\n</configuration>\n";
     for (const QString &copy : {QStringLiteral("python"), QStringLiteral("tavern")}) {
-        QVERIFY(writeFile(dir.filePath(copy + u'/' + QLatin1String(monoConfigPath)), config));
-        QVERIFY(QDir().mkpath(dir.filePath(copy + u'/' + QLatin1String(pluginsDirectory))));
+        QVERIFY(writeFile(dir.filePath(copy + u'/' + QLatin1String(unity::monoConfigTarget)), config));
+        QVERIFY(writeFile(dir.filePath(copy + QStringLiteral("/Bin/Hearthstone_Data/Managed/Assembly-CSharp.dll")), managedAssembly({covered()})));
     }
+    QVERIFY(QDir().mkpath(dir.filePath(QStringLiteral("python/") + QLatin1String(launch::pluginsDir))));
+    QByteArray previous;
     for (int round = 0; round < 2; ++round) {
         QProcess python;
         python.start(QStringLiteral("python3"), {QStringLiteral("-I"), QStringLiteral(TAVERN_SOURCE_ROOT "/stubs/stubgen.py"),
-                                                 QStringLiteral("install"), world.standIns, dir.filePath(QStringLiteral("python"))});
+                                                 QStringLiteral("install"), standInsDir(), dir.filePath(QStringLiteral("python"))});
         QVERIFY(python.waitForFinished(30000));
         QCOMPARE(python.exitCode(), 0);
-        const auto ours = installStandIns(world.standIns, dir.filePath(QStringLiteral("tavern")));
-        VERIFY_OK(ours);
-        QCOMPARE(ours->configChanged, round == 0);
-        QCOMPARE(treeOf(dir.filePath(QStringLiteral("tavern"))), treeOf(dir.filePath(QStringLiteral("python"))));
+        const auto ours = launch::installStandIns(standInsDir(), dir.filePath(QStringLiteral("tavern")));
+        QVERIFY2(ours.ok(), ours.ok() ? "" : qPrintable(ours.failure().message));
+        QCOMPARE(int(ours->installed.libraries.size()), standInCount());
+        QStringList expected = treeOf(dir.filePath(QStringLiteral("python")));
+        expected.append(QLatin1String(launch::standInMarkerName));
+        expected.sort();
+        QCOMPARE(treeOf(dir.filePath(QStringLiteral("tavern"))), expected);
         for (const QString &file : treeOf(dir.filePath(QStringLiteral("python"))))
             QCOMPARE(readFile(dir.filePath(QStringLiteral("tavern/") + file)), readFile(dir.filePath(QStringLiteral("python/") + file)));
+        // Running it twice changes nothing.
+        const QByteArray now = readFile(dir.filePath(QStringLiteral("tavern/") + QLatin1String(unity::monoConfigTarget)));
+        if (round == 1)
+            QCOMPARE(now, previous);
+        previous = now;
+        // The block comes out byte for byte.
+        QCOMPARE(unity::withoutDllmapBlock(now).value(), config);
     }
 }
 
@@ -655,7 +718,7 @@ void TestInstall::verifyFetchesNothing()
         QVERIFY2(outcome.ok(), qPrintable(outcome.error.message));
         QVERIFY(outcome.report->problems.isEmpty());
         QVERIFY(!outcome.report->repair);
-        QCOMPARE(outcome.report->checked, qint64(contentFilesOf(world.first) + 9));
+        QCOMPARE(outcome.report->checked, qint64(contentFilesOf(world.first) + partsCount()));
         QCOMPARE(outcome.report->fast, deep ? 0 : outcome.report->checked);
         QCOMPARE(outcome.report->hashed, deep ? outcome.report->checked : 0);
     }
@@ -1127,6 +1190,148 @@ void TestInstall::ensurePlayerCanBeCancelled()
     unity::EnsureOptions plain = world.settings().unity;
     const unity::EnsureOutcome done = unity::ensurePlayer(game.path(), cache.path(), plain);
     QVERIFY2(done.ok(), qPrintable(done.error.message));
+}
+
+void TestInstall::verifyRepairsStandInsAndTheBlockWithoutDownloads()
+{
+    // The stand-ins, their record and Mono's config with its dllmap block are
+    // managed files: tavern verify finds each one damaged and its repair puts
+    // it back from the built stand-ins, without asking the network for the
+    // game or the Unity package (the player counts as intact without the
+    // block, src/unity/monoconfig.h).
+    World world;
+    VERIFY_INSTALLED(installGame(world.settings()));
+    const QString game = world.game();
+    const QString config = game + u'/' + QLatin1String(unity::monoConfigTarget);
+    const QString standIn = game + QStringLiteral("/Bin/Hearthstone_Data/Plugins/libSecurity.so");
+    const QString record = game + u'/' + QLatin1String(launch::standInMarkerName);
+    const QByteArray configBefore = readFile(config);
+    const QByteArray recordBefore = readFile(record);
+    QVERIFY(configBefore.contains(unity::dllmapBegin));
+
+    QVERIFY(QFile::remove(standIn));
+    QVERIFY(QFile::remove(record));
+    QVERIFY(writeFile(config, unity::withoutDllmapBlock(configBefore).value()));
+    // The launch check sees it too.
+    const launch::PreflightReport broken = launch::checkLaunchable(game, launch::LaunchPurpose::SelfTest);
+    QVERIFY(!broken.launchable());
+    QCOMPARE(launch::nameOf(broken.problems.front().kind), QStringLiteral("stand-in-missing"));
+
+    const ContentTraffic before = world.traffic();
+    const int packageHits = world.server.hitCount(unityPackagePath());
+    const int apiHits = world.server.hitCount(unityApiPath());
+    VerifySettings settings;
+    settings.install = world.settings();
+    settings.repair = false;
+    VerifyOutcome outcome = verifyGame(settings);
+    QVERIFY(outcome.ok());
+    QStringList found;
+    for (const FileProblem &problem : outcome.report->problems)
+        found << nameOf(problem.origin) + u':' + problem.kind;
+    found.sort();
+    QCOMPARE(found, (QStringList{QStringLiteral("mono-config:size"), QStringLiteral("stand-in-record:missing"), QStringLiteral("stand-in:missing")}));
+
+    settings.repair = true;
+    outcome = verifyGame(settings);
+    QVERIFY2(outcome.ok(), qPrintable(outcome.error.message));
+    QVERIFY(outcome.report->repair);
+    QCOMPARE(outcome.report->repair->unityAction, QStringLiteral("already-installed"));
+    QCOMPARE(outcome.report->repair->fetchObjects, 0);
+    QCOMPARE(readFile(config), configBefore);
+    QCOMPARE(readFile(record), recordBefore);
+    QCOMPARE(readFile(standIn), readFile(standInsDir() + QStringLiteral("/lib/libSecurity.so")));
+    QCOMPARE(world.traffic().requests, before.requests);
+    QCOMPARE(world.server.hitCount(unityPackagePath()), packageHits);
+    QCOMPARE(world.server.hitCount(unityApiPath()), apiHits);
+    checkInstalledBuild(world, world.first);
+    QVERIFY(launch::checkLaunchable(game, launch::LaunchPurpose::SelfTest).launchable());
+    // The player's marker and the block keep agreeing: ensurePlayer finds
+    // the player intact with the block in place.
+    const auto marker = unity::readPlayerMarker(game);
+    QVERIFY(marker.ok());
+    QVERIFY(unity::checkInstalledPlayer(game, *marker).ok());
+}
+
+void TestInstall::outdatedStandInsAreRefused()
+{
+    // An update whose DLL imports a function the built stand-ins lack:
+    // refused before the switch, with its kind; the previous install stays.
+    World world;
+    VERIFY_INSTALLED(installGame(world.settings()));
+    QList<SyntheticFile> files = secondFiles();
+    for (SyntheticFile &file : files)
+        if (file.path == "Hearthstone.app/Contents/Resources/Data/Managed/Assembly-CSharp.dll")
+            file.content = managedAssembly({covered(), {covered().module, "TavernNoSuchFunction"}}, 1000);
+    const SyntheticBuild outdated = makeBuild(files, QStringLiteral("1.0.1.102"), 102, &world.first);
+    serveBuild(world.server, outdated);
+    const InstallOutcome outcome = installGame(world.settings());
+    QVERIFY(!outcome.ok());
+    QCOMPARE(outcome.errorKind, QStringLiteral("stand-ins-outdated"));
+    QVERIFY2(outcome.error.message.contains(QStringLiteral("TavernNoSuchFunction")), qPrintable(outcome.error.message));
+    checkInstalledBuild(world, world.first);
+}
+
+void TestInstall::newStandInsMakeATransaction()
+{
+    // stubs/build after a game update gives new stand-ins: the next install
+    // puts them in although no game file changed.
+    World world;
+    VERIFY_INSTALLED(installGame(world.settings()));
+    QTemporaryDir copy;
+    QProcess cp;
+    cp.start(QStringLiteral("cp"), {QStringLiteral("-a"), standInsDir() + QStringLiteral("/."), copy.path()});
+    QVERIFY(cp.waitForFinished(10000) && cp.exitCode() == 0);
+    const QString library = copy.filePath(QStringLiteral("lib/libSecurity.so"));
+    QByteArray bytes = readFile(library);
+    bytes.append(QByteArray(16, '\0')); // trailing bytes: still the same ELF exports
+    QVERIFY(writeFile(library, bytes));
+    InstallSettings settings = world.settings();
+    settings.standInsDir = copy.path();
+    const InstallOutcome outcome = installGame(settings);
+    VERIFY_INSTALLED(outcome);
+    QVERIFY(!outcome.report->upToDate);
+    QCOMPARE(outcome.report->fetchObjects, 0);
+    QCOMPARE(readFile(world.game() + QStringLiteral("/Bin/Hearthstone_Data/Plugins/libSecurity.so")), bytes);
+    // And then it is up to date.
+    const InstallOutcome again = installGame(settings);
+    VERIFY_INSTALLED(again);
+    QVERIFY(again.report->upToDate);
+}
+
+void TestInstall::theLockKeepsInstallsAwayFromTheGame()
+{
+    World world;
+    VERIFY_INSTALLED(installGame(world.settings()));
+    {
+        // The game runs from the directory (what tavern launch holds).
+        auto playing = launch::InstallLock::acquire(world.game(), launch::LockPurpose::Play, QStringLiteral("tavern launch"));
+        QVERIFY(playing.ok());
+        serveBuild(world.server, world.second);
+        const InstallOutcome update = installGame(world.settings());
+        QVERIFY(!update.ok());
+        QCOMPARE(update.errorKind, QStringLiteral("game-running"));
+        QVERIFY2(update.error.message.contains(QStringLiteral("tavern launch")), qPrintable(update.error.message));
+        VerifySettings verify;
+        verify.install = world.settings();
+        const VerifyOutcome repair = verifyGame(verify);
+        QVERIFY(!repair.ok());
+        QCOMPARE(repair.errorKind, QStringLiteral("game-running"));
+        // A check alone needs no lock.
+        verify.repair = false;
+        QVERIFY(verifyGame(verify).ok());
+        // The command says the same, with the kind in its JSON error.
+        QProcess tavern;
+        tavern.start(QStringLiteral(TAVERN_BINARY), cliArguments(world) << QStringLiteral("--json"));
+        QVERIFY(tavern.waitForFinished(30000));
+        QCOMPARE(tavern.exitCode(), 1);
+        const QJsonObject error = QJsonDocument::fromJson(tavern.readAllStandardError().trimmed()).object();
+        QCOMPARE(error.value(QStringLiteral("kind")).toString(), QStringLiteral("game-running"));
+        checkInstalledBuild(world, world.first);
+    }
+    // The game ended: the update goes ahead.
+    VERIFY_INSTALLED(installGame(world.settings()));
+    checkInstalledBuild(world, world.second);
+    QVERIFY(!QFileInfo::exists(world.side()));
 }
 
 QTEST_GUILESS_MAIN(TestInstall)

@@ -2,7 +2,7 @@
 # programs that link it, and the window will be one more such program later.
 TEMPLATE = subdirs
 
-SUBDIRS = engine net fetch unity game install cli tests
+SUBDIRS = engine net fetch unity game launch install cli tests
 
 engine.subdir = src/engine
 net.subdir = src/net
@@ -11,9 +11,13 @@ fetch.depends = engine net
 unity.subdir = src/unity
 unity.depends = engine net
 game.subdir = src/game
+# Starting the game: the launch check, the stand-in installer, the game
+# directory's lock, the game process and the self-test.
+launch.subdir = src/launch
+launch.depends = engine net unity game
 install.subdir = src/install
-install.depends = engine net fetch unity game
+install.depends = engine net fetch unity game launch
 cli.subdir = src/cli
-cli.depends = engine install
+cli.depends = engine install launch
 tests.subdir = tests
-tests.depends = engine net fetch unity game install cli
+tests.depends = engine net fetch unity game launch install cli

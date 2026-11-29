@@ -95,6 +95,7 @@ private slots:
     void streamingWriter();
     void writerLeavesNothingWhenDropped();
     void secondProcessIsRefused();
+    void anEmptyLockFileIsNoLock();
     void crashMidWriteLeavesNothing();
     void killedAtRandomMoments();
     void pruneKeepsOnlyTheNamedBuild();
@@ -231,12 +232,30 @@ void TestStore::writerLeavesNothingWhenDropped()
 
 void TestStore::secondProcessIsRefused()
 {
-    // QLockFile also locks against other handles in the same process.
+    // The lock also holds against other handles in the same process, and
+    // names the owner.
     auto first = ObjectStore::open(root());
     VERIFY_OK(first);
     const auto second = ObjectStore::open(root());
     QVERIFY(!second);
-    QVERIFY2(second.error().message.contains(QLatin1String("in use by process")), qPrintable(second.error().message));
+    QVERIFY2(second.error().message.contains(QStringLiteral("in use by process %1").arg(::getpid())), qPrintable(second.error().message));
+}
+
+void TestStore::anEmptyLockFileIsNoLock()
+{
+    // What a process killed while taking the lock leaves: the file, created
+    // but not yet written. Nobody holds it, so the store opens (it did not
+    // with QLockFile: "in use by process 0", forever).
+    QVERIFY(QDir().mkpath(root()));
+    QFile lock(root() + QStringLiteral("/lock"));
+    QVERIFY(lock.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    lock.close();
+    VERIFY_OK(ObjectStore::open(root()));
+    // Nor does a file naming a process that is gone.
+    QVERIFY(lock.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    lock.write("999999\n");
+    lock.close();
+    VERIFY_OK(ObjectStore::open(root()));
 }
 
 // A child process writes half an object and dies without any cleanup (no

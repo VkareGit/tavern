@@ -7,6 +7,8 @@
 #   2. test      the Qt Test binaries and the display-less smoke run
 #   3. sanitize  clean build and the same tests under AddressSanitizer and
 #                UndefinedBehaviorSanitizer (separate build directory)
+#   +  killtest  tests/install/kill-test --rounds 5 (KILL_ROUNDS) against the
+#                clean build
 #   4. fuzz      every libFuzzer harness (byte reader, BLTE decoder, text
 #                parsers, encoding table, install manifest, archive index),
 #                FUZZ_SECONDS seconds in all (default 20) split between them,
@@ -114,6 +116,20 @@ else
     report stubs FAIL "stand-in generator tests failed"
 fi
 
+# The kill test (task 27), a short run: SIGKILL at random moments of a first
+# install and an update, then the same command again; the game directory
+# must be absent, the previous or the new build after every kill. The full
+# run is tests/install/kill-test (20 rounds).
+if [ -x "$CHECK/build/tavern" ]; then
+    if stage killtest "$ROOT/tests/install/kill-test" --build "$CHECK/build" --rounds "${KILL_ROUNDS:-5}"; then
+        report killtest PASS "$(sed -n 's/^summary: seed \([0-9]*\), \([0-9]*\) rounds, [0-9]* runs aimed at, \([0-9]*\) kills landed.*/seed \1, \2 rounds, \3 kills/p' "$LOGS/killtest.log"), $(grep -m1 '^  violations' "$LOGS/killtest.log" | sed 's/^ *//') (${elapsed}s)"
+    else
+        report killtest FAIL "a kill left the game directory broken, or the rerun failed"
+    fi
+else
+    report killtest SKIP "not run: the build failed"
+fi
+
 # The game-files module checks things the unit tests cannot: that its token
 # vectors are current, that no test log contains a token, and that the module
 # starts no process.
@@ -132,7 +148,9 @@ else
 fi
 
 # 3. The same tests built with sanitizers. Any report aborts the process
-# (common.pri builds with -fno-sanitize-recover), and leaks count too.
+# (common.pri builds with -fno-sanitize-recover), and leaks count too. Not
+# started alongside stage 1: measured, the two builds slowed each other to
+# twice their time and the timing tests failed under that load.
 export ASAN_OPTIONS="detect_leaks=1:abort_on_error=1:strict_string_checks=1:detect_stack_use_after_return=1"
 export UBSAN_OPTIONS="print_stacktrace=1:halt_on_error=1"
 if stage sanitize "$ROOT/bin/test" --clean --dir "$CHECK/sanitize" CONFIG+=tavern_sanitize; then

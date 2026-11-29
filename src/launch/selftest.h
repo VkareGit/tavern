@@ -20,8 +20,16 @@
 //    file relative to its working directory (doc-8 F1, doc-6 F7), so a
 //    logged-in install's real token is never read, and even if it were, it
 //    is encrypted for the user's own name, not the sandbox name.
-// The only thing it leaves in the game directory is the game's own new
-// Logs/Hearthstone_<time>/ (doc-8 F6), whose path the result names.
+// The game writes its own logs into the game directory, Logs/Hearthstone_<time>/
+// (doc-8 F6). The self-test moves the ones its runs made into
+// <work>/game-logs/ when it ends (and removes Logs/ if it made it), so
+// running it after every update leaves nothing behind in the game directory
+// (draft 22); the result names where they went, and they go with the work
+// directory after a pass unless it is kept.
+//
+// It holds the game directory's lock (installlock.h, purpose SelfTest) for
+// the whole run, so it is refused while the game is played, installed or
+// repaired from that directory, and they are refused while it runs.
 //
 // The stages, in order (doc-8 F8), with the time from the process start to
 // the first line of each:
@@ -53,6 +61,7 @@
 #include <QStringList>
 
 #include <chrono>
+#include <optional>
 #include <vector>
 
 #include "gameprocess.h"
@@ -73,6 +82,9 @@ struct SelfTestOptions {
     std::chrono::milliseconds stopGrace{10000};
     // Added to the game's environment, e.g. MONO_LOG_LEVEL=debug.
     QStringList extraEnvironment;
+    // Take the game directory's lock (installlock.h). Off only for a caller
+    // that holds it already.
+    bool takeLock = true;
 };
 
 struct StageTime {
@@ -108,7 +120,14 @@ struct SelfTestResult {
     bool retried = false;
     QString workDirectory;
     bool workKept = false;
+    // The game's own log directories this run made, where they are now
+    // (moved out of the game directory into <work>/game-logs).
     QStringList newGameLogs;
+    // The lock was held by someone else: nothing was started, and the
+    // verdict says nothing about the install.
+    std::optional<LaunchFailure> refused;
+    // A stale lock left by a process that is gone was taken over.
+    QString lockNote;
     qint64 totalMs = 0;
 };
 

@@ -10,6 +10,7 @@
 #include <QUrl>
 
 #include <algorithm>
+#include <array>
 #include <csignal>
 #include <memory>
 
@@ -356,6 +357,25 @@ int cancelled(const CommandContext &context)
     return 130;
 }
 
+// An error with its kind in the JSON object: the launch area's name when
+// there is one ("game-running", "stand-ins-outdated"), else the engine's.
+int failedWith(const CommandContext &context, const Error &error, const QString &kind)
+{
+    QString name = kind;
+    if (name.isEmpty()) {
+        switch (error.kind) {
+        case ErrorKind::Malformed: name = QStringLiteral("malformed"); break;
+        case ErrorKind::Unsupported: name = QStringLiteral("unsupported"); break;
+        case ErrorKind::Mismatch: name = QStringLiteral("mismatch"); break;
+        case ErrorKind::NotFound: name = QStringLiteral("not-found"); break;
+        case ErrorKind::Ambiguous: name = QStringLiteral("ambiguous"); break;
+        case ErrorKind::TooLarge: name = QStringLiteral("too-large"); break;
+        case ErrorKind::Io: name = QStringLiteral("io"); break;
+        }
+    }
+    return commandFailed(context, error.message, QJsonObject{{QStringLiteral("kind"), name}});
+}
+
 int runInstall(const CommandContext &context)
 {
     std::vector<OptionSpec> specs(std::begin(sharedSpecs), std::end(sharedSpecs));
@@ -377,7 +397,7 @@ int runInstall(const CommandContext &context)
     if (outcome.cancelled || token.cancelled())
         return cancelled(context);
     if (!outcome.ok())
-        return commandFailed(context, outcome.error.message);
+        return failedWith(context, outcome.error, outcome.errorKind);
     QJsonObject json = reportJson(*outcome.report);
     json.insert(QStringLiteral("event"), QStringLiteral("result"));
     return commandSucceeded(context, json, reportText(*outcome.report));
@@ -408,7 +428,7 @@ int runVerify(const CommandContext &context)
     if (outcome.cancelled || token.cancelled())
         return cancelled(context);
     if (!outcome.ok())
-        return commandFailed(context, outcome.error.message);
+        return failedWith(context, outcome.error, outcome.errorKind);
     const VerifyReport &report = *outcome.report;
     QJsonArray problems;
     for (const FileProblem &problem : report.problems)
@@ -457,11 +477,45 @@ int runVerify(const CommandContext &context)
     return commandSucceeded(context, json, text);
 }
 
+constexpr CommandOption sharedOptions[] = {
+    {QLatin1StringView("--game-dir"), QLatin1StringView("DIR"), QLatin1StringView("the game directory (required)")},
+    {QLatin1StringView("--store"), QLatin1StringView("DIR"), QLatin1StringView("the download store (default $XDG_CACHE_HOME/tavern/store)")},
+    {QLatin1StringView("--region"), QLatin1StringView("R"), QLatin1StringView("eu (default), us, kr or cn")},
+    {QLatin1StringView("--locale"), QLatin1StringView("L"), QLatin1StringView("the game's language (default enUS)")},
+    {QLatin1StringView("--stand-ins"), QLatin1StringView("DIR"),
+     QLatin1StringView("the built stand-ins, stubs/build --out DIR (default: stubs/ next to tavern)")},
+    {QLatin1StringView("--parallel"), QLatin1StringView("N"), QLatin1StringView("downloads at once, 1 to 32 (default 8)")},
+    {QLatin1StringView("--only"), QLatin1StringView("PREFIX"), QLatin1StringView("testing aid: only the files under PREFIX (repeatable)")},
+    {QLatin1StringView("--patch-url"), QLatin1StringView("URL"),
+     QLatin1StringView("testing aid: this patch service instead of Blizzard's (repeatable)")},
+    {QLatin1StringView("--cdn-url"), QLatin1StringView("URL"), QLatin1StringView("testing aid: this CDN mirror (repeatable)")},
+    {QLatin1StringView("--unity-api"), QLatin1StringView("URL"), QLatin1StringView("testing aid: this Unity release API")},
+};
+constexpr CommandOption installOnly[] = {
+    {QLatin1StringView("--dry-run"), {}, QLatin1StringView("ask and plan only; write nothing")},
+};
+constexpr CommandOption verifyOnly[] = {
+    {QLatin1StringView("--deep"), {}, QLatin1StringView("hash every file instead of trusting an unchanged size and time")},
+    {QLatin1StringView("--no-repair"), {}, QLatin1StringView("only report; change nothing and take no lock (status 1 on a problem)")},
+};
+
+template <std::size_t N, std::size_t M>
+constexpr std::array<CommandOption, N + M> joined(const CommandOption (&first)[N], const CommandOption (&second)[M])
+{
+    std::array<CommandOption, N + M> all{};
+    for (std::size_t i = 0; i < N; ++i)
+        all[i] = first[i];
+    for (std::size_t i = 0; i < M; ++i)
+        all[N + i] = second[i];
+    return all;
+}
+
+constexpr auto installOptions = joined(sharedOptions, installOnly);
+constexpr auto verifyOptions = joined(sharedOptions, verifyOnly);
+
 constexpr ExtraCommand commands[] = {
-    {QLatin1StringView("install"),
-     QLatin1StringView("Install or update the game: --game-dir DIR [--store DIR] [--region R] [--locale L] [--dry-run]"), runInstall},
-    {QLatin1StringView("verify"),
-     QLatin1StringView("Check an install, repairing what is wrong: --game-dir DIR [--deep] [--no-repair]"), runVerify},
+    {QLatin1StringView("install"), QLatin1StringView("Install or update the game"), runInstall, installOptions},
+    {QLatin1StringView("verify"), QLatin1StringView("Check an install and repair what is wrong"), runVerify, verifyOptions},
 };
 
 } // namespace

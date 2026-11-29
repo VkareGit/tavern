@@ -58,6 +58,13 @@ enum class LaunchError : quint8 {
     FileError,
     // The process could not be started at all (exec failed).
     StartFailed,
+    // The game directory's lock (installlock.h) is held: the game is being
+    // played from it...
+    GameRunning,
+    // ...it is being installed, updated or repaired...
+    InstallRunning,
+    // ...or a self-test is running the game from it.
+    SelfTestRunning,
 };
 
 // A short stable name for each kind, for --json output and tests.

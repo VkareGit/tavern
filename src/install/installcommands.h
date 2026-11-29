@@ -23,6 +23,13 @@
 // Progress (at most one line a second in text) gives files, bytes and the
 // download speed.
 //
+// Both take the game directory's lock (src/launch/installlock.h; verify only
+// when it may repair), so they are refused while the game runs from the
+// directory (kind "game-running"), a self-test runs ("selftest-running") or
+// another install or repair runs ("install-running"). With --json an error
+// is {"error": ..., "kind": ...}: those kinds, "stand-ins-outdated" when the
+// built stand-ins do not cover the build, or the engine's error kind.
+//
 // Exit status: 0 done; 1 failed (or, verify --no-repair, a problem found);
 // 130 cancelled by Ctrl+C or SIGTERM (the transaction stops cleanly; the
 // game directory is as it was and the next run resumes). A second Ctrl+C

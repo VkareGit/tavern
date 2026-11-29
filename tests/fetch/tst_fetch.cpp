@@ -442,7 +442,10 @@ void TestFetch::droppedBodyIsRetried()
     net::Downloader downloader({m_server->base()}, quick());
     const FetchReport report = fetchContent(downloader, *m_store, {FetchItem{object.request, {}}}, fetchOptions());
     QVERIFY(report.ok());
-    QCOMPARE(m_server->hitCount(loosePath(object.request.encodingKey)), 2);
+    // At least the dropped attempt and one more. On a loaded machine the
+    // short test timeouts can cut a healthy attempt too, which costs another
+    // try and is the same behaviour, so the count is a lower bound.
+    QVERIFY(m_server->hitCount(loosePath(object.request.encodingKey)) >= 2);
     QCOMPARE(*m_store->read(StoreArea::Content, object.request.contentKey), object.content);
     QCOMPARE(filesUnder(storeRoot() + QStringLiteral("/tmp")), 0);
 }

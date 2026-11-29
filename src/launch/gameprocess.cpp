@@ -155,7 +155,7 @@ void GameProcess::onFinished(int exitCode, QProcess::ExitStatus status)
         report.outcome = ExitReport::Outcome::Stopped;
         // Children of a prefix may outlive the process Tavern started.
         signalGroup(SIGKILL);
-    } else if (report.runtimeMs < earlyExitMs) {
+    } else if (report.runtimeMs < m_earlyExitMs) {
         report.outcome = ExitReport::Outcome::FailedStart;
     }
     report.playerLog = m_spec.playerLog;

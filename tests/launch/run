@@ -210,8 +210,8 @@ game_evidence() {
     fi
     expect_launchable game-check-ready
     # A second setup, as after an update with nothing new: ensurePlayer keeps
-    # the player (its marker records the config with the block) and the
-    # stand-ins are rewritten identically.
+    # the player (its marker records the config without the block, which
+    # its check takes out) and the stand-ins stay as they are.
     if "$TOOL" setup --game-dir "$G" --stand-ins "$EVIDENCE/stubs" --cache "$EVIDENCE/cache" >"$LOGS/game-setup-again.json" 2>"$LOGS/game-setup-again.log" &&
         [ "$(json "$LOGS/game-setup-again.json" "d['unity_player']['action']+' '+str(d['unity_player']['bytes_downloaded'])")" = "already-installed 0" ]; then
         report game-setup-again PASS "player already-installed, 0 bytes downloaded, block kept"

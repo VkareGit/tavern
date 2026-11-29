@@ -1,0 +1,54 @@
+#!/bin/sh
+# The kill test of task 27, one command: kills `tavern install` with SIGKILL
+# at random moments of a first install and of an update, runs it again until
+# it finishes, and checks after every kill that the game directory is absent,
+# the complete previous build or the complete new build (tavern verify --deep
+# --no-repair), and at the end that the install is right. Prints a line per
+# round and a summary with the numbers; exit status 0 only without a
+# violation. The driver is tests/killtest/main.cpp; see there for details.
+#
+#   tests/install/kill-test                  20 rounds (40 kills), a new seed
+#   tests/install/kill-test --rounds 5       fewer rounds
+#   tests/install/kill-test --seed 1234      repeat a run
+#   options: --build DIR (default build/; the tavern binary, the driver and
+#            the stand-ins come from there, so build it first with
+#            bin/build), --work DIR (default BUILD/kill-test, under build/),
+#            --delay-ms N (per content request, default 15), --keep
+#
+# The game directories live under build/ (the real disk, where the
+# installer's renames and fsyncs matter), never in /tmp.
+set -eu
+
+ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
+BUILD="$ROOT/build"
+WORK=""
+ROUNDS=20
+PASS=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --build) BUILD="$2"; shift 2 ;;
+        --work) WORK="$2"; shift 2 ;;
+        --rounds) ROUNDS="$2"; shift 2 ;;
+        --seed | --delay-ms) PASS="$PASS $1 $2"; shift 2 ;;
+        --keep) PASS="$PASS --keep"; shift ;;
+        -h | --help) sed -n '2,19p' "$0"; exit 0 ;;
+        *) echo "kill-test: unknown argument $1" >&2; exit 2 ;;
+    esac
+done
+case "$BUILD" in /*) ;; *) BUILD="$PWD/$BUILD" ;; esac
+WORK="${WORK:-$BUILD/kill-test}"
+case "$WORK" in /*) ;; *) WORK="$PWD/$WORK" ;; esac
+case "$WORK/" in
+    "$ROOT/build/"*) ;;
+    *) echo "kill-test: the work directory must be under $ROOT/build, got $WORK" >&2; exit 2 ;;
+esac
+DRIVER="$BUILD/tests/killtest/tavern-kill-test"
+for needed in "$BUILD/tavern" "$DRIVER" "$BUILD/stubs/manifest.json"; do
+    if [ ! -e "$needed" ]; then
+        echo "kill-test: $needed is missing; run bin/build${BUILD:+ --dir $BUILD} first" >&2
+        exit 2
+    fi
+done
+# shellcheck disable=SC2086 # PASS holds separate words on purpose
+exec env QT_QPA_PLATFORM=offscreen "$DRIVER" --tavern "$BUILD/tavern" --stand-ins "$BUILD/stubs" --work "$WORK" \
+    --rounds "$ROUNDS" $PASS

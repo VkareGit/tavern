@@ -20,6 +20,7 @@
 
 #include "downloader.h"
 #include "fetch.h"
+#include "monoconfig.h"
 #include "playerfiles.h"
 #include "unityversion.h"
 
@@ -105,6 +106,32 @@ QJsonObject markerJson(const PlayerPackage &package, const std::vector<Extracted
 }
 
 // The set of targets the marker must list: exactly the six, no more.
+// Mono's config as the package shipped it: the file with Tavern's dllmap
+// block taken out. `present` is false for every other file.
+struct FileForm {
+    bool present = false;
+    qint64 size = 0;
+    Md5 md5{};
+    // The file as it is, block and all.
+    qint64 rawSize = 0;
+    Md5 rawMd5{};
+};
+
+Result<FileForm> configWithoutBlock(const QString &path)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return makeError(ErrorKind::NotFound, QStringLiteral("%1: %2").arg(path, file.errorString()));
+    constexpr qint64 maxConfigBytes = 1024 * 1024;
+    if (file.size() > maxConfigBytes)
+        return makeError(ErrorKind::TooLarge, QStringLiteral("%1 is larger than %2 bytes").arg(path).arg(maxConfigBytes));
+    const QByteArray bytes = file.read(maxConfigBytes);
+    const auto original = withoutDllmapBlock(bytes);
+    if (!original)
+        return makeError(ErrorKind::Malformed, QStringLiteral("%1 has a stand-in block without its end marker").arg(path));
+    return FileForm{true, original->size(), md5Of(*original), bytes.size(), md5Of(bytes)};
+}
+
 bool isPlayerTarget(const QString &path)
 {
     for (const PlayerFile &file : playerFiles)
@@ -360,15 +387,22 @@ Status checkInstalledPlayer(const QString &gameDir, const InstalledPlayer &insta
             return makeError(ErrorKind::NotFound, QStringLiteral("%1 is missing").arg(file.target));
         if (!S_ISREG(status.st_mode))
             return makeError(ErrorKind::Mismatch, QStringLiteral("%1 is not a regular file").arg(file.target));
-        if (status.st_size != file.size)
-            return makeError(ErrorKind::Mismatch,
-                             QStringLiteral("%1 has %2 bytes, the marker says %3").arg(file.target).arg(status.st_size).arg(file.size));
         if ((quint32(status.st_mode) & 07777) != file.mode)
             return makeError(ErrorKind::Mismatch, QStringLiteral("%1 has mode %2, the marker says %3")
                                                       .arg(file.target)
                                                       .arg(quint32(status.st_mode) & 07777, 4, 8, QLatin1Char('0'))
                                                       .arg(file.mode, 4, 8, QLatin1Char('0')));
-        auto md5 = md5OfFile(path);
+        // Mono's config counts as the package's when it is, with Tavern's
+        // dllmap block taken out (monoconfig.h); a marker of the earlier
+        // rule recorded it with the block.
+        const auto form = file.target == QLatin1String(monoConfigTarget) ? configWithoutBlock(path) : Result<FileForm>(FileForm{});
+        if (!form)
+            return form.error();
+        const bool asRecorded = form->present && form->rawSize == file.size && form->rawMd5 == file.md5;
+        const qint64 size = asRecorded ? file.size : form->present ? form->size : qint64(status.st_size);
+        if (size != file.size)
+            return makeError(ErrorKind::Mismatch, QStringLiteral("%1 has %2 bytes, the marker says %3").arg(file.target).arg(size).arg(file.size));
+        auto md5 = asRecorded ? Result<Md5>(file.md5) : form->present ? Result<Md5>(form->md5) : md5OfFile(path);
         if (!md5)
             return md5.error();
         if (*md5 != file.md5)
@@ -397,16 +431,20 @@ Status refreshPlayerMarker(const QString &gameDir, const QString &target)
     struct stat status{};
     if (::lstat(QFile::encodeName(filePath).constData(), &status) != 0 || !S_ISREG(status.st_mode))
         return makeError(ErrorKind::NotFound, QStringLiteral("%1 is missing or not a regular file").arg(target));
-    auto md5 = md5OfFile(filePath);
+    const auto form = target == QLatin1String(monoConfigTarget) ? configWithoutBlock(filePath) : Result<FileForm>(FileForm{});
+    if (!form)
+        return form.error();
+    auto md5 = form->present ? Result<Md5>(form->md5) : md5OfFile(filePath);
     if (!md5)
         return md5.error();
+    const qint64 size = form->present ? form->size : qint64(status.st_size);
     QJsonArray files = root.value(QLatin1String("files")).toArray();
     bool found = false;
     for (qsizetype i = 0; i < files.size(); ++i) {
         QJsonObject entry = files.at(i).toObject();
         if (entry.value(QLatin1String("path")).toString() != target)
             continue;
-        entry.insert(QStringLiteral("size"), double(status.st_size));
+        entry.insert(QStringLiteral("size"), double(size));
         entry.insert(QStringLiteral("md5"), md5Hex(*md5));
         entry.insert(QStringLiteral("mode"), QString::number(quint32(status.st_mode) & 07777, 8));
         files.replace(i, entry);

@@ -84,6 +84,9 @@ public:
     qint64 processId() const;
     // Milliseconds since started(), or 0.
     qint64 elapsedMs() const;
+    // A run that ends by itself within this many milliseconds is a failed
+    // start; earlyExitMs unless set (the tests use a shorter one).
+    void setEarlyExitMs(qint64 ms) { m_earlyExitMs = ms; }
     const LaunchSpec &spec() const { return m_spec; }
 
 signals:
@@ -106,6 +109,7 @@ private:
     bool m_stopRequested = false;
     bool m_killed = false;
     bool m_started = false;
+    qint64 m_earlyExitMs = earlyExitMs;
 };
 
 // The last `lines` lines of a text file, at most 64 KiB read from its end.

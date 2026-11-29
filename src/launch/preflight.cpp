@@ -7,6 +7,7 @@
 #include "ensureplayer.h"
 #include "keyvaluelines.h"
 #include "md5.h"
+#include "monoconfig.h"
 #include "playerextract.h"
 #include "playerfiles.h"
 #include "standins.h"
@@ -45,15 +46,14 @@ LaunchStatus checkPlayerFiles(const QString &gameDir, const unity::InstalledPlay
         Md5 actual{};
         qint64 size = status.st_size;
         if (file.target == QLatin1String(monoConfigPath)) {
-            // The marker holds either the package's config (stubgen.py, or
-            // an install before the block) or, after refreshPlayerMarker,
-            // the config with the block; both are Tavern's own state.
+            // The marker holds the package's config; a marker written before
+            // that rule holds the config with the block (ensureplayer.h).
             auto text = game::readSmallFile(path, 1024 * 1024);
             if (!text)
                 return makeLaunchFailure(LaunchError::FileError, text.failure().message);
             actual = md5Of(text.value());
             if (size != file.size || actual != file.md5) {
-                const auto original = withoutDllmapBlock(text.value());
+                const auto original = unity::withoutDllmapBlock(text.value());
                 if (!original)
                     return makeLaunchFailure(LaunchError::DllmapMissing,
                                              QStringLiteral("%1 has a stand-in block without its end marker").arg(file.target));

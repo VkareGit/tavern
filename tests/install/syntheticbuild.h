@@ -94,4 +94,27 @@ ContentTraffic contentTraffic(const TestServer &server, const SyntheticBuild &bu
 // An icns file holding an "ic08" element with `png` and one other element.
 QByteArray icnsWith(const QByteArray &png);
 
+// A native function a managed assembly imports through [DllImport].
+struct SyntheticImport {
+    QByteArray module;
+    QByteArray entryPoint;
+};
+
+// A minimal .NET assembly (a PE32 DLL with a CLI header and metadata) whose
+// only content is one type with one P/Invoke method per import, so the
+// launch area's import reader and the stand-in installer's coverage check
+// see a game that imports exactly `imports`. Written from ECMA-335, 6th
+// edition, partition II: 25 (the PE file), 24.2 (the metadata root, the #~
+// stream and the #Strings heap) and 22 (Module, TypeDef, MethodDef,
+// ModuleRef and ImplMap rows), not from the reader. `padding` bytes of
+// filler after the metadata make different files of the same imports.
+QByteArray managedAssembly(const QList<SyntheticImport> &imports, int padding = 0);
+
+// The stand-ins bin/build made next to the program under test
+// (<build root>/stubs), or $TAVERN_STUBS_DIR; empty when neither exists.
+QString builtStandIns();
+// One import the built stand-ins cover: the first module and the first
+// function of the first library in their manifest.
+std::optional<SyntheticImport> coveredImport(const QString &standInsDir);
+
 } // namespace tavern::test

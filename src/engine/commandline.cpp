@@ -23,15 +23,18 @@ struct Command {
     QLatin1StringView name;
     QLatin1StringView summary;
     int (*run)(const Invocation &invocation);
+    std::span<const CommandOption> options{};
 };
 
-int fail(const Invocation &invocation, const QString &message)
+int fail(const Invocation &invocation, const QString &message, const QJsonObject &details = {})
 {
-    if (invocation.json)
-        invocation.err << QJsonDocument(QJsonObject{{QStringLiteral("error"), message}}).toJson(QJsonDocument::Compact)
-                       << '\n';
-    else
+    if (invocation.json) {
+        QJsonObject object = details;
+        object.insert(QStringLiteral("error"), message);
+        invocation.err << QJsonDocument(object).toJson(QJsonDocument::Compact) << '\n';
+    } else {
         invocation.err << "tavern: " << message << '\n';
+    }
     invocation.err.flush();
     return 1;
 }
@@ -66,15 +69,28 @@ std::span<const ExtraCommand> extraCommands;
 int runPlan(const Invocation &invocation);
 int runStore(const Invocation &invocation);
 
+constexpr CommandOption planOptions[] = {
+    {QLatin1StringView("--region"), QLatin1StringView("R"), QLatin1StringView("the region of the build: eu, us, kr, cn (required)")},
+    {QLatin1StringView("--locale"), QLatin1StringView("L"), QLatin1StringView("the language, e.g. enUS, plPL (required)")},
+    {QLatin1StringView("--fixtures"), QLatin1StringView("DIR"),
+     QLatin1StringView("a recorded build (fixtures/ngdp/<build>), read instead of the network (required)")},
+};
+constexpr CommandOption storeOptions[] = {
+    {QLatin1StringView("status"), {}, QLatin1StringView("what the store holds")},
+    {QLatin1StringView("prune"), {}, QLatin1StringView("delete everything but the kept configurations")},
+    {QLatin1StringView("verify"), {}, QLatin1StringView("hash every stored object")},
+    {QLatin1StringView("--store"), QLatin1StringView("DIR"), QLatin1StringView("the store (default $XDG_CACHE_HOME/tavern/store)")},
+    {QLatin1StringView("--keep-build"), QLatin1StringView("KEY"), QLatin1StringView("prune: the build configuration to keep")},
+    {QLatin1StringView("--keep-cdn"), QLatin1StringView("KEY"), QLatin1StringView("prune: the CDN configuration to keep")},
+};
+
 // Every command Tavern knows, in the order help lists them. A new command is
 // one more line here and one function.
 constexpr Command commands[] = {
     {QLatin1StringView("help"), QLatin1StringView("Show the commands and the options they take"), runHelp},
     {QLatin1StringView("version"), QLatin1StringView("Print Tavern's version"), runVersion},
-    {QLatin1StringView("plan"), QLatin1StringView("List the files an install needs: --region R --locale L --fixtures DIR"),
-     runPlan},
-    {QLatin1StringView("store"),
-     QLatin1StringView("The download store: status | prune [--keep-build KEY --keep-cdn KEY] | verify; --store DIR"), runStore},
+    {QLatin1StringView("plan"), QLatin1StringView("List the files an install needs, from a recorded build"), runPlan, planOptions},
+    {QLatin1StringView("store"), QLatin1StringView("The download store: status | prune | verify"), runStore, storeOptions},
 };
 
 int runVersion(const Invocation &invocation)
@@ -96,25 +112,35 @@ int runHelp(const Invocation &invocation)
         return status;
 
     QJsonArray list;
-    QString text = QStringLiteral("Usage: tavern <command> [--json]\n\n"
+    QString text = QStringLiteral("Usage: tavern <command> [options] [--json]\n\n"
                                   "Installs, updates and starts Hearthstone on Linux.\n\n"
                                   "Commands:\n");
-    for (const Command &command : std::span(commands)) {
-        list.append(QJsonObject{{QStringLiteral("name"), QString(command.name)},
-                                {QStringLiteral("summary"), QString(command.summary)}});
-        text += QStringLiteral("  %1  %2\n").arg(QString(command.name), -10).arg(command.summary);
-    }
-    for (const ExtraCommand &command : extraCommands) {
-        list.append(QJsonObject{{QStringLiteral("name"), QString(command.name)},
-                                {QStringLiteral("summary"), QString(command.summary)}});
-        text += QStringLiteral("  %1  %2\n").arg(QString(command.name), -10).arg(command.summary);
-    }
-    text += QStringLiteral("\nOptions:\n"
+    const auto describe = [&](QLatin1StringView name, QLatin1StringView summary, std::span<const CommandOption> options) {
+        QJsonArray optionList;
+        text += QStringLiteral("  %1  %2\n").arg(QString(name), -10).arg(summary);
+        for (const CommandOption &option : options) {
+            optionList.append(QJsonObject{{QStringLiteral("name"), QString(option.name)},
+                                          {QStringLiteral("argument"), QString(option.argument)},
+                                          {QStringLiteral("description"), QString(option.description)}});
+            const QString spelled = option.argument.isEmpty() ? QString(option.name) : QString(option.name) + u' ' + option.argument;
+            text += spelled.size() <= 22 ? QStringLiteral("      %1  %2\n").arg(spelled, -22).arg(option.description)
+                                         : QStringLiteral("      %1\n      %2  %3\n").arg(spelled, QString(22, u' '), option.description);
+        }
+        list.append(QJsonObject{{QStringLiteral("name"), QString(name)},
+                                {QStringLiteral("summary"), QString(summary)},
+                                {QStringLiteral("options"), optionList}});
+    };
+    for (const Command &command : std::span(commands))
+        describe(command.name, command.summary, command.options);
+    for (const ExtraCommand &command : extraCommands)
+        describe(command.name, command.summary, command.options);
+    text += QStringLiteral("\nOptions of every command:\n"
                            "  --json      Print the result as one JSON object (install and verify:\n"
                            "              one object per line as they go, the result last)\n"
                            "  --help      Same as 'tavern help'\n"
                            "  --version   Same as 'tavern version'\n\n"
-                           "Errors go to standard error and exit with status 1.\n");
+                           "Errors go to standard error and exit with status 1 (with --json as\n"
+                           "{\"error\": ...}, plus \"kind\" where the error has one).\n");
     return succeed(invocation, QJsonObject{{QStringLiteral("commands"), list}}, text);
 }
 
@@ -346,6 +372,11 @@ const Command *findCommand(const QString &name)
 int commandFailed(const CommandContext &context, const QString &message)
 {
     return fail(context, message);
+}
+
+int commandFailed(const CommandContext &context, const QString &message, const QJsonObject &details)
+{
+    return fail(context, message, details);
 }
 
 int commandSucceeded(const CommandContext &context, const QJsonObject &json, const QString &text)

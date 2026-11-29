@@ -6,4 +6,7 @@ TARGET = tst_cli
 QT = core testlib
 CONFIG += testcase
 
+# The tavern program itself, for the checks that need every command linked in.
+DEFINES += TAVERN_BINARY=\\\"$$clean_path($$OUT_PWD/../../tavern)\\\"
+
 SOURCES += tst_cli.cpp

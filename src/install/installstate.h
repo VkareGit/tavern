@@ -15,7 +15,8 @@
 //
 // What is not in it: client.config (the user may add lines to it, card
 // doc-4 and src/game/clientconfig.h), the login token, the Unity player's
-// own marker, and every file the game or the user created. Those are
+// own marker (ensurePlayer checks the player against it), and every file
+// the game or the user created. Those are
 // carried from one version of the tree to the next unchanged.
 //
 // Format (compact JSON, about 140 bytes per file, 0.8 MB for the game):
@@ -60,6 +61,9 @@ enum class FileOrigin : quint8 {
     // Bin/Hearthstone_Data/Resources/UnityPlayer.png, cut out of
     // Blizzard's PlayerIcon.icns (card doc-4).
     PlayerIcon,
+    // <game>/.tavern-stand-ins.json, the stand-in installer's record that
+    // the launch check reads (src/launch/standins.h).
+    StandInRecord,
 };
 
 QString nameOf(FileOrigin origin);

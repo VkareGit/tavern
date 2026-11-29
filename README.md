@@ -4,11 +4,13 @@ A launcher that installs, updates and starts Hearthstone on Linux without
 Battle.net and without Wine. Unofficial, not affiliated with Blizzard, local
 use only.
 
-Status: the engine reads what Blizzard's servers publish. `tavern` is a
-command-line program with no window yet; `tavern plan` lists, offline from a
-recorded build, every file an install needs. The download layer and the
-generator for the macOS stand-in libraries exist; nothing is installed yet.
-See the board (`backlog board`) for where the project stands.
+Status: the command-line program does the whole job. `tavern install`
+downloads the game from Blizzard's servers into an empty directory (13 GB,
+checked file by file against Blizzard's manifest), `tavern verify` checks and
+repairs it, `tavern launch` starts it and `tavern selftest` proves a healthy
+start without a window. The window exists but still runs on a scripted
+backend; logging in from Tavern is not there yet. See the board
+(`backlog board`) for where the project stands.
 
 ## How it will work
 

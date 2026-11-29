@@ -12,10 +12,13 @@
 #include "elfexports.h"
 #include "gameprocess.h"
 #include "gameprofile.h"
+#include "installlock.h"
+#include "launchcommands.h"
 #include "launchspec.h"
 #include "managedimports.h"
 #include "selftest.h"
 #include "standins.h"
+#include "monoconfig.h"
 
 #include <QDir>
 #include <QElapsedTimer>
@@ -28,6 +31,7 @@
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QTextStream>
 #include <QTimer>
 
 #include <csignal>
@@ -85,10 +89,12 @@ struct Run {
 
 // Starts `spec`, optionally calls stop(grace) `stopAfterMs` after the start,
 // and waits (at most 20 s) for the end.
-Run runProcess(const LaunchSpec &spec, int stopAfterMs = -1, std::chrono::milliseconds grace = std::chrono::milliseconds(2000))
+Run runProcess(const LaunchSpec &spec, int stopAfterMs = -1, std::chrono::milliseconds grace = std::chrono::milliseconds(2000),
+               qint64 failedStartWithinMs = earlyExitMs)
 {
     Run run;
     GameProcess process(spec);
+    process.setEarlyExitMs(failedStartWithinMs);
     QEventLoop loop;
     QObject::connect(&process, &GameProcess::started, &loop, [&](qint64 pid) {
         run.pid = pid;
@@ -396,12 +402,17 @@ private slots:
     void aLongRunThatEndsByItselfIsAnExit()
     {
         QTemporaryDir root;
-        // Under earlyExitMs would be a failed start, so this one takes longer.
-        const Run run = runProcess(fakeSpec(root.path(), "sleep 15.5\nexit 0\n"));
+        // Under the failed-start limit would be a failed start, so this one
+        // takes longer. The limit is set to 1.5 s here (the real 15 s would
+        // cost the gate 15 s); the rule is the same.
+        constexpr qint64 limit = 1500;
+        const Run run = runProcess(fakeSpec(root.path(), "sleep 1.7\nexit 0\n"), -1, std::chrono::milliseconds(2000), limit);
         QVERIFY(run.exit);
         QCOMPARE(run.exit->outcome, ExitReport::Outcome::Exited);
         QCOMPARE(run.exit->exitCode, 0);
-        QVERIFY(run.exit->runtimeMs >= earlyExitMs);
+        QVERIFY(run.exit->runtimeMs >= limit);
+        // Well inside the real limit: only the setting made it an exit.
+        QVERIFY(run.exit->runtimeMs < earlyExitMs);
     }
 
     void aMissingProgramFailsToStart()
@@ -423,20 +434,20 @@ private slots:
             config = "<?xml version=\"1.0\"?>\n<configuration>\n\t<dllmap dll=\"libc\" target=\"libc.so.6\" os=\"!windows\"/>\n</configuration>\n";
         const QStringList lines{QStringLiteral("<dllmap dll=\"/a\" target=\"A\" os=\"!windows\"/>"),
                                 QStringLiteral("<dllmap dll=\"/b\" target=\"B\" os=\"!windows\"/>")};
-        const auto with = withDllmapBlock(config, lines);
+        const auto with = unity::withDllmapBlock(config, lines);
         QVERIFY(with);
         QVERIFY(*with != config);
-        QCOMPARE(withoutDllmapBlock(*with).value(), config);
-        QCOMPARE(dllmapBlockLines(*with).value(), lines);
+        QCOMPARE(unity::withoutDllmapBlock(*with).value(), config);
+        QCOMPARE(unity::dllmapBlockLines(*with).value(), lines);
         // Installing again replaces the block instead of adding a second one.
-        const auto twice = withDllmapBlock(*with, lines);
+        const auto twice = unity::withDllmapBlock(*with, lines);
         QCOMPARE(twice.value(), *with);
-        QCOMPARE(with->count(dllmapBegin), 1);
-        QVERIFY(!dllmapBlockLines(config));
+        QCOMPARE(with->count(unity::dllmapBegin), 1);
+        QVERIFY(!unity::dllmapBlockLines(config));
         // A begin without an end is not silently "no block".
-        QVERIFY(!withoutDllmapBlock(QByteArray(dllmapBegin) + "\n<dllmap/>"));
+        QVERIFY(!unity::withoutDllmapBlock(QByteArray(unity::dllmapBegin) + "\n<dllmap/>"));
         // <configurationX> is not the configuration element.
-        QVERIFY(!withDllmapBlock("<configurationX>\n</configurationX>\n", lines));
+        QVERIFY(!unity::withDllmapBlock("<configurationX>\n</configurationX>\n", lines));
     }
 
     // --- coverage -----------------------------------------------------------
@@ -563,6 +574,143 @@ private slots:
         QCOMPARE(exitStatusOf(SelfTestResult::Verdict::Passed), 0);
         QCOMPARE(exitStatusOf(SelfTestResult::Verdict::Failed), 1);
         QCOMPARE(exitStatusOf(SelfTestResult::Verdict::Inconclusive), 2);
+    }
+
+    // --- the game directory's lock (installlock.h) ---------------------------
+    void lockIsExclusiveAndSaysWhoHoldsIt()
+    {
+        QTemporaryDir root;
+        const QString game = root.filePath(QStringLiteral("games/hs"));
+        QCOMPARE(lockPathOf(game), root.filePath(QStringLiteral("games/.hs.tavern/lock")));
+        QVERIFY(!currentLockHolder(game));
+        {
+            auto playing = InstallLock::acquire(game, LockPurpose::Play, QStringLiteral("tavern launch"));
+            QVERIFY(playing.ok());
+            QVERIFY(!playing->tookOver());
+            // Everyone else is refused, each with the holder's kind.
+            for (const LockPurpose purpose : {LockPurpose::Install, LockPurpose::Repair, LockPurpose::Play, LockPurpose::SelfTest}) {
+                auto other = InstallLock::acquire(game, purpose, QStringLiteral("other"));
+                QVERIFY(!other.ok());
+                QCOMPARE(other.failure().kind, LaunchError::GameRunning);
+                QVERIFY2(other.failure().message.contains(QStringLiteral("tavern launch (pid %1").arg(::getpid())),
+                         qPrintable(other.failure().message));
+            }
+            const auto holder = currentLockHolder(game);
+            QVERIFY(holder);
+            QCOMPARE(holder->purpose, LockPurpose::Play);
+            QCOMPARE(holder->pid, qint64(::getpid()));
+        }
+        // Released: the file and the empty side directory are gone.
+        QVERIFY(!QFileInfo::exists(lockPathOf(game)));
+        QVERIFY(!QFileInfo::exists(root.filePath(QStringLiteral("games/.hs.tavern"))));
+        QVERIFY(!currentLockHolder(game));
+        for (const auto &[purpose, kind] : {std::pair{LockPurpose::Install, LaunchError::InstallRunning},
+                                            std::pair{LockPurpose::Repair, LaunchError::InstallRunning},
+                                            std::pair{LockPurpose::SelfTest, LaunchError::SelfTestRunning}}) {
+            auto held = InstallLock::acquire(game, purpose, QStringLiteral("holder"));
+            QVERIFY(held.ok());
+            auto other = InstallLock::acquire(game, LockPurpose::Play, QStringLiteral("tavern launch"));
+            QVERIFY(!other.ok());
+            QCOMPARE(other.failure().kind, kind);
+        }
+    }
+
+    void aLockOfADeadProcessIsTakenOver()
+    {
+        QTemporaryDir root;
+        const QString game = root.filePath(QStringLiteral("hs"));
+        // Another process holds the file's flock (util-linux flock(1)), as a
+        // Tavern would; while it lives the lock is refused.
+        QDir().mkpath(sideDirectoryOf(game));
+        writeFile(lockPathOf(game), R"({"pid": 999999, "purpose": "install", "command": "tavern install", "since": "earlier"})");
+        QProcess holder;
+        holder.start(QStringLiteral("flock"), {QStringLiteral("--nonblock"), QStringLiteral("--no-fork"), lockPathOf(game), QStringLiteral("sleep"), QStringLiteral("30")});
+        QVERIFY(holder.waitForStarted());
+        QTRY_VERIFY_WITH_TIMEOUT(currentLockHolder(game).has_value(), 5000);
+        auto refused = InstallLock::acquire(game, LockPurpose::Install, QStringLiteral("tavern install"));
+        QVERIFY(!refused.ok());
+        QCOMPARE(refused.failure().kind, LaunchError::InstallRunning);
+        QVERIFY2(refused.failure().message.contains(QStringLiteral("pid 999999")), qPrintable(refused.failure().message));
+        // Killed: the kernel drops the flock, the file stays, and the next
+        // acquire takes it over and says whose it was.
+        ::kill(pid_t(holder.processId()), SIGKILL);
+        QVERIFY(holder.waitForFinished());
+        QVERIFY(QFileInfo::exists(lockPathOf(game)));
+        QVERIFY(!currentLockHolder(game));
+        auto taken = InstallLock::acquire(game, LockPurpose::Install, QStringLiteral("tavern install"));
+        QVERIFY(taken.ok());
+        QVERIFY(taken->tookOver());
+        QCOMPARE(taken->tookOver()->pid, 999999);
+        QCOMPARE(taken->tookOver()->purpose, LockPurpose::Install);
+        QVERIFY(readAll(lockPathOf(game)).contains(QStringLiteral("\"pid\":%1").arg(::getpid()).toUtf8()));
+    }
+
+    void aGameThatOutlivesItsTavernKeepsTheLock()
+    {
+        QTemporaryDir root;
+        const QString game = root.filePath(QStringLiteral("hs"));
+        QProcess fakeGame;
+        fakeGame.start(QStringLiteral("sleep"), {QStringLiteral("30")});
+        QVERIFY(fakeGame.waitForStarted());
+        {
+            auto playing = InstallLock::acquire(game, LockPurpose::Play, QStringLiteral("tavern launch"));
+            QVERIFY(playing.ok());
+            QVERIFY(playing->setGameProcess(fakeGame.processId()).ok());
+            // Tavern "dies": the descriptor closes without the release, as
+            // after a SIGKILL.
+            const QByteArray record = readAll(lockPathOf(game));
+            QVERIFY(record.contains(QStringLiteral("\"gamePid\":%1").arg(fakeGame.processId()).toUtf8()));
+            QVERIFY(record.contains("\"gameStart\":\""));
+            std::optional<InstallLock> keep = std::move(playing).value();
+            keep.reset();
+            writeFile(lockPathOf(game), record);
+        }
+        // Nobody holds the flock, but the game it names still runs.
+        auto refused = InstallLock::acquire(game, LockPurpose::Install, QStringLiteral("tavern install"));
+        QVERIFY(!refused.ok());
+        QCOMPARE(refused.failure().kind, LaunchError::GameRunning);
+        QVERIFY(currentLockHolder(game).has_value());
+        // A different process start time under the same pid is not the game.
+        QByteArray reused = readAll(lockPathOf(game));
+        reused.replace("\"gameStart\":\"", "\"gameStart\":\"1");
+        writeFile(lockPathOf(game), reused);
+        QVERIFY(!currentLockHolder(game));
+        writeFile(lockPathOf(game), readAll(lockPathOf(game)).replace("\"gameStart\":\"1", "\"gameStart\":\""));
+        const qint64 gamePid = fakeGame.processId();
+        fakeGame.kill();
+        QVERIFY(fakeGame.waitForFinished());
+        auto taken = InstallLock::acquire(game, LockPurpose::Install, QStringLiteral("tavern install"));
+        QVERIFY(taken.ok());
+        QCOMPARE(taken->tookOver()->gamePid, gamePid);
+    }
+
+    void selfTestIsRefusedWhileTheGameIsPlayed()
+    {
+        QTemporaryDir root;
+        const QString game = makeFakeGame(root.path(), "exit 0\n");
+        auto playing = InstallLock::acquire(game, LockPurpose::Play, QStringLiteral("tavern launch"));
+        QVERIFY(playing.ok());
+        SelfTestOptions options;
+        options.gameDirectory = game;
+        options.workDirectory = root.filePath(QStringLiteral("work"));
+        const SelfTestResult result = runSelfTest(options);
+        QVERIFY(result.refused);
+        QCOMPARE(result.refused->kind, LaunchError::GameRunning);
+        QVERIFY(result.attempts.empty());
+        QVERIFY(!QFileInfo::exists(root.filePath(QStringLiteral("work"))));
+        // The command: status 1 and the kind in the JSON error.
+        QString outText, errText;
+        QTextStream out(&outText), err(&errText);
+        QCOMPARE(runSelftestCommand({QStringLiteral("--game-dir"), game}, true, out, err), 1);
+        err.flush();
+        const QJsonObject error = QJsonDocument::fromJson(errText.trimmed().toUtf8()).object();
+        QCOMPARE(error.value(QStringLiteral("kind")).toString(), QStringLiteral("game-running"));
+        // And launch is refused too, before any check.
+        errText.clear();
+        QCOMPARE(runLaunchCommand({QStringLiteral("--game-dir"), game}, true, out, err), 1);
+        err.flush();
+        QCOMPARE(QJsonDocument::fromJson(errText.trimmed().toUtf8()).object().value(QStringLiteral("kind")).toString(),
+                 QStringLiteral("game-running"));
     }
 };
 

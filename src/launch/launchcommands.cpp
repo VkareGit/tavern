@@ -1,6 +1,7 @@
 #include "launchcommands.h"
 
 #include "gameprocess.h"
+#include "installlock.h"
 #include "gameprofile.h"
 #include "launchspec.h"
 #include "preflight.h"
@@ -70,12 +71,20 @@ int fail(bool json, QTextStream &err, const QString &message, const QJsonObject 
     if (json) {
         QJsonObject object = extra;
         object.insert(QStringLiteral("error"), message);
+        if (!object.contains(QStringLiteral("kind")))
+            object.insert(QStringLiteral("kind"), QStringLiteral("invalid-setting"));
         err << QJsonDocument(object).toJson(QJsonDocument::Compact) << '\n';
     } else {
         err << "tavern: " << message << '\n';
     }
     err.flush();
     return 1;
+}
+
+QJsonObject withKind(QJsonObject object, const QString &kind)
+{
+    object.insert(QStringLiteral("kind"), kind);
+    return object;
 }
 
 QString describeProblems(const PreflightReport &report)
@@ -105,7 +114,7 @@ QString absolute(const QString &path)
 // pipe the event loop watches (a signal handler may only write(2)).
 int signalPipe[2] = {-1, -1};
 
-extern "C" void onStopSignal(int)
+extern "C" void onLaunchStopSignal(int)
 {
     const char byte = 1;
     [[maybe_unused]] const ssize_t written = ::write(signalPipe[1], &byte, 1);
@@ -118,7 +127,7 @@ public:
         if (::pipe2(signalPipe, O_CLOEXEC | O_NONBLOCK) != 0)
             return;
         struct sigaction action {};
-        action.sa_handler = onStopSignal;
+        action.sa_handler = onLaunchStopSignal;
         sigemptyset(&action.sa_mask);
         ::sigaction(SIGINT, &action, &m_oldInt);
         ::sigaction(SIGTERM, &action, &m_oldTerm);
@@ -155,12 +164,26 @@ int runLaunchCommand(const QStringList &arguments, bool json, QTextStream &out, 
         return fail(json, err, QStringLiteral("launch: --game-dir DIR is required"));
     const QString gameDir = absolute(parsed->values.value(QStringLiteral("--game-dir")));
     const QString home = absolute(parsed->values.value(QStringLiteral("--home"), defaultGameHomeRoot()));
+    const bool checkOnly = parsed->flags.contains(QStringLiteral("--check"));
+
+    // Held until the game ends, so nothing installs, repairs or self-tests
+    // this directory under the running game (installlock.h). --check only
+    // reads and takes none.
+    std::optional<InstallLock> lock;
+    if (!checkOnly) {
+        auto taken = InstallLock::acquire(gameDir, LockPurpose::Play, QStringLiteral("tavern launch"));
+        if (!taken)
+            return fail(json, err, QStringLiteral("launch: %1. %2").arg(taken.failure().message, taken.failure().action),
+                        QJsonObject{{QStringLiteral("kind"), nameOf(taken.failure().kind)}});
+        lock.emplace(std::move(taken).value());
+    }
 
     const PreflightReport report = checkLaunchable(gameDir, LaunchPurpose::Play);
     QJsonObject result{{QStringLiteral("preflight"), toJson(report)}};
     if (!report.launchable())
-        return fail(json, err, QStringLiteral("launch: the game cannot be started:\n%1").arg(describeProblems(report)).trimmed(), result);
-    if (parsed->flags.contains(QStringLiteral("--check"))) {
+        return fail(json, err, QStringLiteral("launch: the game cannot be started:\n%1").arg(describeProblems(report)).trimmed(),
+                    QJsonObject{{QStringLiteral("preflight"), toJson(report)}, {QStringLiteral("kind"), nameOf(report.problems.front().kind)}});
+    if (checkOnly) {
         if (json)
             out << QJsonDocument(result).toJson(QJsonDocument::Compact) << '\n';
         else
@@ -171,20 +194,21 @@ int runLaunchCommand(const QStringList &arguments, bool json, QTextStream &out, 
 
     auto user = game::currentGameUser();
     if (!user)
-        return fail(json, err, QStringLiteral("launch: %1").arg(user.failure().message), result);
+        return fail(json, err, QStringLiteral("launch: %1").arg(user.failure().message), withKind(result, QStringLiteral("file-error")));
     auto profile = game::makeGameProfile(gameDir, home, user.value());
     if (!profile)
-        return fail(json, err, QStringLiteral("launch: %1").arg(profile.failure().message), result);
+        return fail(json, err, QStringLiteral("launch: %1").arg(profile.failure().message), withKind(result, QStringLiteral("file-error")));
     LaunchSettings settings;
     settings.commandPrefix = parsed->values.value(QStringLiteral("--prefix"));
     settings.extraEnvironment = parsed->environment;
     settings.defaultLowGraphics = !parsed->flags.contains(QStringLiteral("--keep-graphics"));
     auto spec = buildLaunchSpec(profile.value(), QProcessEnvironment::systemEnvironment(), settings);
     if (!spec)
-        return fail(json, err, QStringLiteral("launch: [%1] %2").arg(nameOf(spec.failure().kind), spec.failure().message), result);
+        return fail(json, err, QStringLiteral("launch: [%1] %2").arg(nameOf(spec.failure().kind), spec.failure().message),
+                    withKind(result, nameOf(spec.failure().kind)));
     auto prepared = prepareLaunch(*spec);
     if (!prepared)
-        return fail(json, err, QStringLiteral("launch: %1").arg(prepared.failure().message), result);
+        return fail(json, err, QStringLiteral("launch: %1").arg(prepared.failure().message), withKind(result, nameOf(prepared.failure().kind)));
     result.insert(QStringLiteral("launch"), QJsonObject{{QStringLiteral("program"), spec->program},
                                                         {QStringLiteral("arguments"), QJsonArray::fromStringList(spec->arguments)},
                                                         {QStringLiteral("working_dir"), spec->workingDirectory},
@@ -212,6 +236,9 @@ int runLaunchCommand(const QStringList &arguments, bool json, QTextStream &out, 
         });
     }
     QObject::connect(&process, &GameProcess::started, &loop, [&](qint64 pid) {
+        // Not fatal: the lock still holds; only a killed Tavern would then
+        // leave the running game unprotected.
+        static_cast<void>(lock->setGameProcess(pid));
         result.insert(QStringLiteral("pid"), pid);
         if (!json)
             out << "started the game (pid " << pid << "); its output goes to " << spec->outputLog << '\n' << Qt::flush;
@@ -225,15 +252,23 @@ int runLaunchCommand(const QStringList &arguments, bool json, QTextStream &out, 
         loop.quit();
     });
     if (auto started = process.start(); !started)
-        return fail(json, err, QStringLiteral("launch: %1").arg(started.failure().message), result);
+        return fail(json, err, QStringLiteral("launch: %1").arg(started.failure().message), withKind(result, nameOf(started.failure().kind)));
     loop.exec();
     if (startFailure)
-        return fail(json, err, QStringLiteral("launch: %1").arg(startFailure->message), result);
+        return fail(json, err, QStringLiteral("launch: %1").arg(startFailure->message), withKind(result, nameOf(startFailure->kind)));
 
     result.insert(QStringLiteral("exit"), toJson(*exit));
     const bool ok = (exit->outcome == ExitReport::Outcome::Exited && exit->exitCode == 0 && exit->signal == 0) ||
                     exit->outcome == ExitReport::Outcome::Stopped;
     if (json) {
+        if (!ok) {
+            result.insert(QStringLiteral("error"), QStringLiteral("the game %1 (status %2, signal %3)")
+                                                       .arg(nameOf(exit->outcome))
+                                                       .arg(exit->exitCode)
+                                                       .arg(exit->signal));
+            result.insert(QStringLiteral("kind"), exit->outcome == ExitReport::Outcome::FailedStart ? QStringLiteral("failed-start")
+                                                                                                    : QStringLiteral("game-failed"));
+        }
         (ok ? out : err) << QJsonDocument(result).toJson(QJsonDocument::Compact) << '\n';
     } else {
         QString text = QStringLiteral("the game %1 after %2 s (status %3, signal %4)\n")
@@ -276,6 +311,9 @@ int runSelftestCommand(const QStringList &arguments, bool json, QTextStream &out
     }
 
     const SelfTestResult result = runSelfTest(options);
+    if (result.refused)
+        return fail(json, err, QStringLiteral("selftest: %1. %2").arg(result.refused->message, result.refused->action),
+                    QJsonObject{{QStringLiteral("kind"), nameOf(result.refused->kind)}});
     if (json) {
         out << QJsonDocument(toJson(result)).toJson(QJsonDocument::Compact) << '\n';
     } else {
@@ -299,12 +337,58 @@ int runSelftestCommand(const QStringList &arguments, bool json, QTextStream &out
         if (!result.firstError.isEmpty())
             text += QStringLiteral("  first error: %1\n").arg(result.firstError);
         text += describeProblems(result.preflight);
+        if (!result.lockNote.isEmpty())
+            text += QStringLiteral("  %1\n").arg(result.lockNote);
         if (result.workKept)
-            text += QStringLiteral("  logs kept in %1\n").arg(result.workDirectory);
+            text += QStringLiteral("  logs kept in %1 (the game's own logs in %1/game-logs)\n").arg(result.workDirectory);
         out << text;
     }
     out.flush();
     return exitStatusOf(result.verdict);
+}
+
+namespace {
+
+int launchCommand(const CommandContext &context)
+{
+    return runLaunchCommand(context.arguments, context.json, context.out, context.err);
+}
+
+int selftestCommand(const CommandContext &context)
+{
+    return runSelftestCommand(context.arguments, context.json, context.out, context.err);
+}
+
+constexpr CommandOption launchOptions[] = {
+    {QLatin1StringView("--game-dir"), QLatin1StringView("DIR"), QLatin1StringView("the game directory (required)")},
+    {QLatin1StringView("--home"), QLatin1StringView("DIR"), QLatin1StringView("the game's own home (default: Tavern's data directory)")},
+    {QLatin1StringView("--prefix"), QLatin1StringView("\"CMD --\""), QLatin1StringView("run the game through this, e.g. \"gamescope -f --\"")},
+    {QLatin1StringView("--env"), QLatin1StringView("NAME=VALUE"), QLatin1StringView("add to the game's environment (repeatable)")},
+    {QLatin1StringView("--keep-graphics"), {}, QLatin1StringView("leave the game's graphics settings as they are")},
+    {QLatin1StringView("--check"), {}, QLatin1StringView("only check that the install can start; start nothing, take no lock")},
+};
+
+constexpr CommandOption selftestOptions[] = {
+    {QLatin1StringView("--game-dir"), QLatin1StringView("DIR"), QLatin1StringView("the game directory (required)")},
+    {QLatin1StringView("--timeout"), QLatin1StringView("SECONDS"), QLatin1StringView("10 to 3600 (default 90)")},
+    {QLatin1StringView("--work"), QLatin1StringView("DIR"), QLatin1StringView("the work directory (default: a new one in /tmp)")},
+    {QLatin1StringView("--keep"), {}, QLatin1StringView("keep the work directory after a pass")},
+    {QLatin1StringView("--env"), QLatin1StringView("NAME=VALUE"), QLatin1StringView("add to the game's environment (repeatable)")},
+};
+
+constexpr ExtraCommand commands[] = {
+    {QLatin1StringView("launch"), QLatin1StringView("Check the install and start the game; wait until it ends"), launchCommand,
+     launchOptions},
+    {QLatin1StringView("selftest"),
+     QLatin1StringView("Start the game headless and check it reaches Battle.net (status 0 passed, 1 failed, 2 inconclusive)"),
+     selftestCommand, selftestOptions},
+};
+
+} // namespace
+
+std::span<const ExtraCommand> launchCommands()
+{
+    return commands;
 }
 
 } // namespace tavern::launch

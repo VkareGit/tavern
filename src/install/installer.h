@@ -10,7 +10,9 @@
 // The transaction. Next to the game directory G (the user's choice, say
 // ~/Games/Hearthstone) Tavern keeps a side directory S = <parent>/.<name>.tavern:
 //
-//   S/lock        one Tavern at a time per game directory
+//   S/lock        the game directory's lock (src/launch/installlock.h),
+//                 shared with tavern launch and tavern selftest: one of
+//                 them at a time per game directory
 //   S/next/       the staged tree of the version being assembled; its
 //                 .tavern/staging.json names the build, so an interrupted run
 //                 of the same build resumes where it stopped
@@ -33,10 +35,14 @@
 //    carried: the files of the old state that are not in the new plan (they
 //    left the manifest), and Tavern's own files that fail their check.
 // 3. Tavern's own parts are made in S/next: the Unity player (ensurePlayer,
-//    a no-op when the carried player matches), the stand-ins and the dllmap
-//    block (standins.h), UnityPlayer.png (playericon.h), client.config
-//    (src/game). Skipped when --only leaves out the game's data, so the
-//    result could not start anyway.
+//    a no-op when the carried player matches; its files are always carried,
+//    since ensurePlayer checks them against its own marker and Mono's config
+//    without the dllmap block, so a lost block never costs a download), the
+//    stand-ins, their record and the dllmap block (src/launch/standins.h,
+//    which refuses a stand-in set that does not cover the game's imports),
+//    UnityPlayer.png (playericon.h), client.config (src/game). Skipped when
+//    --only leaves out the game's data, so the result could not start
+//    anyway.
 // 4. Every planned file is checked to be in S/next with its size; the new
 //    state, with the size and time of every file as it is now, is written
 //    into S/next/.tavern/install.json; every directory of S/next is flushed.
@@ -137,6 +143,11 @@ struct InstallSettings {
     // Testing aid: switch with the two-rename fallback even where the file
     // system can exchange, so the tests reach that path on any disk.
     bool withoutExchange = false;
+    // The caller holds the game directory's lock already (tavern verify
+    // takes it once for the check and the repair); otherwise the install
+    // takes it (purpose Install) and is refused while the game runs, a
+    // self-test runs or another install runs.
+    bool lockHeld = false;
     const CancelToken *cancel = nullptr;
     std::function<void(const InstallEvent &)> onEvent;
     // Failure injection: called at each named point of the transaction; an
@@ -203,6 +214,10 @@ struct InstallOutcome {
     std::optional<InstallReport> report;
     Error error{};
     bool cancelled = false;
+    // A stable name for errors the user acts on in a particular way, from
+    // src/launch (launchresult.h: "game-running", "install-running",
+    // "selftest-running", "stand-ins-outdated", ...); empty otherwise.
+    QString errorKind;
 
     bool ok() const { return report.has_value(); }
 };
@@ -218,7 +233,11 @@ struct VerifySettings {
     // Hash every file instead of trusting an unchanged size and time.
     bool deep = false;
     // Fix what is wrong (a transaction like an install of the installed
-    // build); false: only report, write nothing.
+    // build); false: only report, write nothing. With repair the whole run
+    // holds the game directory's lock (purpose Repair), so it is refused
+    // while the game runs from the directory; without it nothing is locked
+    // (the check only reads, and the directory is a complete tree at every
+    // moment).
     bool repair = true;
 };
 
@@ -255,6 +274,7 @@ struct VerifyOutcome {
     std::optional<VerifyReport> report;
     Error error{};
     bool cancelled = false;
+    QString errorKind;
 
     bool ok() const { return report.has_value(); }
 };

@@ -2,6 +2,7 @@
 HEADERS += \
     $$PWD/elfexports.h \
     $$PWD/gameprocess.h \
+    $$PWD/installlock.h \
     $$PWD/launchcommands.h \
     $$PWD/launchresult.h \
     $$PWD/launchspec.h \
@@ -13,6 +14,7 @@ HEADERS += \
 SOURCES += \
     $$PWD/elfexports.cpp \
     $$PWD/gameprocess.cpp \
+    $$PWD/installlock.cpp \
     $$PWD/launchcommands.cpp \
     $$PWD/launchresult.cpp \
     $$PWD/launchspec.cpp \
