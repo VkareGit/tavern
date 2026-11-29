@@ -10,6 +10,16 @@ hashes, so the parsers can be developed and checked without the network.
                        (record from a local server; tools/fake_patch_service.py
                         serves a recorded build that way)
 
+The two tables come from the same place the program asks
+(src/fetch/networksource.h): Blizzard's version service over HTTPS,
+https://<region>.version.battle.net/v2/products/hsb/{versions,cdns}, with the
+certificate and the host name checked (Python's default TLS context; no
+error is ignored). The region's own host is used for us, eu, kr and tw, and
+us for any other region. --patch-service names another base (a test server);
+a plain-http one is recorded with a note that the tables are not
+authenticated. The CDN files stay on plain http, as in the program: each of
+them is proven by a hash named in the authenticated tables.
+
 What is fetched, following the public TACT/NGDP documentation
 (https://wowdev.wiki/TACT):
 
@@ -44,19 +54,29 @@ directory, so old samples stay available as regression inputs.
 import argparse
 import hashlib
 import json
+import ssl
 import sys
 import urllib.request
 import zlib
 from datetime import datetime, timezone
 from pathlib import Path
 
-PATCH_SERVICE = "http://us.patch.battle.net:1119/hsb"
+# Blizzard's version service, the program's source of the two tables
+# (src/fetch/networksource.cpp, defaultPatchService).
+VERSION_SERVICE = "https://{host}.version.battle.net/v2/products/hsb"
+VERSION_SERVICE_HOSTS = ("us", "eu", "kr", "tw")
 TIMEOUT_SECONDS = 60
+# Certificate chain and host name checked against the system's trust store.
+TLS = ssl.create_default_context()
+
+
+def default_patch_service(region: str) -> str:
+    return VERSION_SERVICE.format(host=region if region in VERSION_SERVICE_HOSTS else "us")
 
 
 def fetch(url: str) -> bytes:
     request = urllib.request.Request(url, headers={"User-Agent": "tavern-fixtures"})
-    with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
+    with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS, context=TLS) as response:
         return response.read()
 
 
@@ -65,7 +85,7 @@ def fetch_range(url: str, first: int, last: int) -> tuple[bytes, str]:
     request = urllib.request.Request(
         url, headers={"User-Agent": "tavern-fixtures", "Range": f"bytes={first}-{last}"}
     )
-    with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
+    with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS, context=TLS) as response:
         data = response.read(last - first + 2)
         content_range = response.headers.get("Content-Range", "")
         if response.status != 206 or not content_range.startswith(f"bytes {first}-{last}/"):
@@ -265,15 +285,18 @@ def main() -> int:
     parser.add_argument("--region", default="eu")
     parser.add_argument("--out", default="fixtures/ngdp")
     parser.add_argument("--locale", default="enUS", help="the locale whose selected files are sampled")
-    parser.add_argument("--patch-service", default=PATCH_SERVICE,
-                        help="the patch service's product URL (default: %(default)s)")
+    parser.add_argument("--patch-service",
+                        help="the patch service's product URL (default: "
+                             + VERSION_SERVICE.format(host="<region>") + ", us for regions without a host)")
     parser.add_argument("--cdn-base", help="fetch CDN files from this base URL (a local test server)")
     parser.add_argument("--print-directory", action="store_true",
                         help="print the build's directory as the last line, for scripts")
     args = parser.parse_args()
     global CDN_BASE
     CDN_BASE = args.cdn_base.rstrip("/") if args.cdn_base else None
-    service = args.patch_service.rstrip("/")
+    service = (args.patch_service or default_patch_service(args.region)).rstrip("/")
+    print(f"tables from {service}" + ("" if service.startswith("https://")
+                                       else " (not https: the tables are not authenticated; a test server)"))
 
     root = Path(__file__).resolve().parent.parent
     recorded: list[dict[str, object]] = []

@@ -7,7 +7,9 @@
 #   stubs/build --game DIR            read the listing from the game in DIR first, and
 #                                     report how it differs from the stored one
 #   stubs/build --imports FILE        from a listing made by tools/list_native_imports.py
-#   options: --out DIR (default build/stubs), --strict (warnings fail the build),
+#   options: --out DIR (default build/stubs; a new or marked work directory
+#            under build/, pkgbuild/src or the temporary directory),
+#            --strict (warnings fail the build),
 #            --update-snapshot (with --game: store the game's listing as the new
 #            stubs/imports/current.json)
 #
@@ -38,8 +40,20 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-mkdir -p "$OUT"
-OUT="$(CDPATH= cd -- "$OUT" && pwd)"
+# OUT is checked before anything in it is replaced (tools/workdir.sh): its
+# physical path must be under build/, under makepkg's default source
+# directory pkgbuild/src (the PKGBUILD builds the stand-ins there), or in the
+# system's temporary directory, and it must be new, empty or a work
+# directory made by the repository's scripts. Only its src/ and lib/ are
+# removed.
+. "$ROOT/tools/workdir.sh"
+out_dir() {
+    action="$1"
+    shift
+    "$action" --by stubs/build --within "$ROOT/build" --within "$ROOT/pkgbuild/src" --within "$(workdir_temp)" "$@"
+}
+out_dir workdir_claim "$OUT"
+OUT="$WORKDIR"
 
 if [ -n "$GAME" ]; then
     IMPORTS="$OUT/imports.json"
@@ -55,7 +69,7 @@ fi
 [ -n "$IMPORTS" ] || IMPORTS="$SNAPSHOT"
 
 echo "== generating from $IMPORTS"
-rm -rf -- "$OUT/src" "$OUT/lib"
+out_dir workdir_remove "$OUT" src lib
 python3 -I "$STUBS/stubgen.py" generate $STRICT "$IMPORTS" "$OUT"
 
 echo "== compiling with $CC"

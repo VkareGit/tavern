@@ -27,7 +27,12 @@ while [ $# -gt 0 ]; do
         *) echo "stubs/test: unknown argument $1" >&2; exit 2 ;;
     esac
 done
-mkdir -p "$DIR"
+# DIR is written into, and stubs/build replaces DIR/out/src and lib: it must
+# be a work directory under build/ or the temporary directory
+# (tools/workdir.sh).
+. "$ROOT/tools/workdir.sh"
+workdir_claim --by stubs/test --within "$ROOT/build" --within "$(workdir_temp)" "$DIR"
+DIR="$WORKDIR"
 failed=""
 
 echo "== 1. stubgen unit tests"

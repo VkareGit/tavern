@@ -4,6 +4,8 @@
 # only if every stage that ran passed. One summary line per stage; the full
 # output of each stage is kept in build/check/logs/<stage>.log.
 #
+#   0. workdir   no script empties a directory that is not its own
+#                (tests/workdir/run)
 #   1. build     clean build, warnings as errors (g++)
 #   2. test      the Qt Test binaries and the display-less smoke run
 #   +  window    the window's tests and screenshots, from that run
@@ -23,9 +25,14 @@
 set -u
 
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
-# TAVERN_CHECK_DIR gives a run its own directory (it must stay under build/),
-# so several runs at the same time do not disturb each other.
-CHECK="${TAVERN_CHECK_DIR:-$ROOT/build/check}"
+# TAVERN_CHECK_DIR gives a run its own directory, so several runs at the
+# same time do not disturb each other. Its physical path must be under
+# build/ and it must be a work directory of the repository's scripts (new,
+# empty, marked, or from before the marker under build/; tools/workdir.sh);
+# the stages below empty only their own directories in it.
+. "$ROOT/tools/workdir.sh"
+workdir_claim --by bin/check --within "$ROOT/build" "${TAVERN_CHECK_DIR:-$ROOT/build/check}"
+CHECK="$WORKDIR"
 LOGS="$CHECK/logs"
 FUZZ_SECONDS="${FUZZ_SECONDS:-30}"
 export FUZZ_SECONDS
@@ -79,6 +86,16 @@ failed_binaries() {
 }
 
 echo "bin/check: logs in $LOGS"
+
+# 0. The check every script makes before it empties a directory it was
+# given (tools/workdir.py): each refusal on stand-ins in /tmp with a fake
+# HOME, the real /, home and repository only in its dry run, and the normal
+# case. Quick and needs no build, so it runs first.
+if stage workdir "$ROOT/tests/workdir/run"; then
+    report workdir PASS "$(tail -n 1 "$LOGS/workdir.log" | sed 's/^tests\/workdir\/run: OK //') (${elapsed}s)"
+else
+    report workdir FAIL "$(grep -c '^FAIL' "$LOGS/workdir.log") case(s) failed"
+fi
 
 # 1. A clean build, so no warning hides behind an object file from earlier.
 if stage build "$ROOT/bin/build" --clean --dir "$CHECK/build"; then

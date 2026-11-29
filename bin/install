@@ -21,11 +21,12 @@ ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 OUT="$ROOT/build/makepkg"
 INSTALL=1
 LINT=0
+CLEAN=0
 
 while [ $# -gt 0 ]; do
     case "$1" in
         --no-install) INSTALL=0; shift ;;
-        --clean) rm -rf -- "$OUT"; shift ;;
+        --clean) CLEAN=1; shift ;;
         --lint) LINT=1; shift ;;
         -h|--help) sed -n '2,16p' "$0"; exit 0 ;;
         *) echo "bin/install: unknown argument $1" >&2; exit 2 ;;
@@ -72,6 +73,16 @@ for tool in makepkg bsdtar qmake6 make cc python3; do
     command -v "$tool" >/dev/null 2>&1 || fail "$tool is missing (base-devel, qt6-base, python)"
 done
 
+# build/makepkg is emptied (--clean) and its root/ and check/ replaced only
+# after its physical path is found under build/ and it is recognised as a
+# work directory (tools/workdir.sh); a link in its place is refused.
+. "$ROOT/tools/workdir.sh"
+if [ "$CLEAN" = 1 ]; then
+    workdir_clean --by bin/install --within "$ROOT/build" "$OUT"
+else
+    workdir_claim --by bin/install --within "$ROOT/build" "$OUT"
+fi
+OUT="$WORKDIR"
 export BUILDDIR="$OUT/work" PKGDEST="$OUT/packages" SRCDEST="$OUT/sources"
 mkdir -p "$BUILDDIR" "$PKGDEST" "$SRCDEST"
 
@@ -116,7 +127,7 @@ else
 fi
 
 step "4. the unpacked package runs without a display"
-rm -rf -- "$OUT/root" "$OUT/check"
+workdir_remove --by bin/install --within "$ROOT/build" "$OUT" root check
 mkdir -p "$OUT/root" "$OUT/check"
 bsdtar -xf "$MAIN" -C "$OUT/root" usr
 BIN="$OUT/root/usr/bin/tavern"

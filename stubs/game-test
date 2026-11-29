@@ -43,6 +43,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(ROOT / "stubs"))
 
 import stubgen  # noqa: E402
+import workdir  # noqa: E402  the one check before anything is removed
 
 MANAGED = Path("Bin/Hearthstone_Data/Managed")
 ORIGINAL = b"/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"
@@ -115,12 +116,13 @@ def prepare(reference, built, game):
 STALL_SECONDS = 20
 
 
-def run(game, home, user, timeout, end_marker):
-    """Starts the game once; returns (log, stdout, stderr, stalled)."""
-    log = home.parent / "player.log"
-    stdout_path, stderr_path = home.parent / "stdout.txt", home.parent / "stderr.txt"
-    shutil.rmtree(home, ignore_errors=True)
-    log.unlink(missing_ok=True)
+def run(game, own, user, timeout, end_marker):
+    """Starts the game once with HOME in own; returns (log, stdout, stderr, stalled)."""
+    home = own.path / "home"
+    log = own.path / "player.log"
+    stdout_path, stderr_path = own.path / "stdout.txt", own.path / "stderr.txt"
+    own.remove("home")
+    own.remove("player.log")
     home.mkdir(parents=True)
     env = {
         "PATH": "/usr/bin:/bin",
@@ -185,12 +187,23 @@ def main():
     parser.add_argument("--keep", action="store_true", help="keep the game copy and logs")
     parser.add_argument("--timeout", type=int, default=60)
     args = parser.parse_args()
+    # The work directory is removed at the end: a --work must first be a work
+    # directory in the temporary directory or under build/ (tools/workdir.py),
+    # checked before anything else happens.
+    within = [Path("/tmp"), Path(tempfile.gettempdir()), ROOT / "build"]
+    try:
+        own = workdir.claim(args.work, "stubs/game-test", within) if args.work else None
+    except workdir.Refused as refusal:
+        print(f"game-test: {refusal}", file=sys.stderr)
+        return 2
     if not (args.reference / "Bin/Hearthstone.x86_64").exists():
         print(f"game-test: SKIP: no game in {args.reference}")
         return 0
     if not (args.built / "manifest.json").exists():
         raise SystemExit(f"game-test: {args.built} has no built stand-ins; run stubs/build first")
-    work = args.work or Path(tempfile.mkdtemp(prefix="tavern-stubs-", dir="/tmp"))
+    if own is None:
+        own = workdir.claim(tempfile.mkdtemp(prefix="tavern-stubs-", dir="/tmp"), "stubs/game-test", within)
+    work = own.path
     game = work / "game"
     failures = 0
     try:
@@ -206,10 +219,10 @@ def main():
         # The game ends its login attempts with this line in every case: at once
         # without a usable token, after refusing to resend a used token otherwise.
         end = lambda text: NO_TOKEN_END in text
-        log, stdout, stderr, stalled = run(game, work / "home", SANDBOX_USER, args.timeout, end)
+        log, stdout, stderr, stalled = run(game, own, SANDBOX_USER, args.timeout, end)
         if stalled:
             print("the start stalled before any stand-in ran; trying once more")
-            log, stdout, stderr, stalled = run(game, work / "home", SANDBOX_USER, args.timeout, end)
+            log, stdout, stderr, stalled = run(game, own, SANDBOX_USER, args.timeout, end)
         token.unlink(missing_ok=True)
 
         def verdict(ok, text):
@@ -257,7 +270,7 @@ def main():
         if args.keep:
             print(f"kept {work}")
         else:
-            shutil.rmtree(work, ignore_errors=True)
+            own.delete()
     print(f"game-test: {'OK' if failures == 0 else f'FAILED ({failures})'}")
     return 1 if failures else 0
 

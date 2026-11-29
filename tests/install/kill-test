@@ -15,7 +15,8 @@
 #   tests/install/kill-test --seed 1234      repeat a run
 #   options: --build DIR (default build/; the tavern binary, the driver and
 #            the stand-ins come from there, so build it first with
-#            bin/build), --work DIR (default BUILD/kill-test, under build/),
+#            bin/build), --work DIR (default BUILD/kill-test, under build/;
+#            the driver works in DIR/run),
 #            --delay-ms N (per content request, default 15), --keep
 #
 # The game directories live under build/ (the real disk, where the
@@ -34,17 +35,20 @@ while [ $# -gt 0 ]; do
         --rounds) ROUNDS="$2"; shift 2 ;;
         --seed | --delay-ms) PASS="$PASS $1 $2"; shift 2 ;;
         --keep) PASS="$PASS --keep"; shift ;;
-        -h | --help) sed -n '2,21p' "$0"; exit 0 ;;
+        -h | --help) sed -n '2,23p' "$0"; exit 0 ;;
         *) echo "kill-test: unknown argument $1" >&2; exit 2 ;;
     esac
 done
 case "$BUILD" in /*) ;; *) BUILD="$PWD/$BUILD" ;; esac
 WORK="${WORK:-$BUILD/kill-test}"
-case "$WORK" in /*) ;; *) WORK="$PWD/$WORK" ;; esac
-case "$WORK/" in
-    "$ROOT/build/"*) ;;
-    *) echo "kill-test: the work directory must be under $ROOT/build, got $WORK" >&2; exit 2 ;;
-esac
+# The driver empties the directory it is given. So WORK must be a work
+# directory under build/, its physical path checked (tools/workdir.sh), and
+# the driver gets WORK/run, a fresh subdirectory of it: removed here first,
+# so it is never a link the driver could follow.
+. "$ROOT/tools/workdir.sh"
+workdir_claim --by kill-test --within "$ROOT/build" "$WORK"
+WORK="$WORKDIR"
+workdir_remove --by kill-test --within "$ROOT/build" "$WORK" run
 DRIVER="$BUILD/tests/killtest/tavern-kill-test"
 for needed in "$BUILD/tavern" "$DRIVER" "$BUILD/stubs/manifest.json"; do
     if [ ! -e "$needed" ]; then
@@ -53,5 +57,5 @@ for needed in "$BUILD/tavern" "$DRIVER" "$BUILD/stubs/manifest.json"; do
     fi
 done
 # shellcheck disable=SC2086 # PASS holds separate words on purpose
-exec env QT_QPA_PLATFORM=offscreen "$DRIVER" --tavern "$BUILD/tavern" --stand-ins "$BUILD/stubs" --work "$WORK" \
+exec env QT_QPA_PLATFORM=offscreen "$DRIVER" --tavern "$BUILD/tavern" --stand-ins "$BUILD/stubs" --work "$WORK/run" \
     --rounds "$ROUNDS" $PASS

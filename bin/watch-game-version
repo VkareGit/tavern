@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Notice a new Hearthstone build, record it, and check the parsers on every recorded build.
 
-    bin/watch-game-version                    ask Blizzard's patch service; record
-                                              and check what is new
+    bin/watch-game-version                    ask Blizzard's version service (https,
+                                              as the program does); record and
+                                              check what is new
     bin/watch-game-version --game-dir DIR     also compare the game's native imports
                                               with the stand-ins' listing
     bin/watch-game-version --no-record        only say what is new
@@ -49,6 +50,7 @@ reached (the result file says so too).
 import argparse
 import json
 import os
+import ssl
 import subprocess
 import sys
 import urllib.request
@@ -56,7 +58,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-PATCH_SERVICE = "http://us.patch.battle.net:1119/hsb"
+# The program's first patch-service host (src/fetch/networksource.cpp,
+# defaultPatchService): Blizzard's version service over https, certificate
+# checked; every host serves the same table with a row per region.
+PATCH_SERVICE = "https://us.version.battle.net/v2/products/hsb"
 # The regions Tavern installs from (src/game/clientconfig.h, Region).
 REGIONS = ["eu", "us", "kr"]
 RESULT_NAME = "game-version-watch.json"
@@ -174,7 +179,7 @@ def main():
     say(f"watch-game-version: patch service {service}, fixtures {ngdp}")
     try:
         request = urllib.request.Request(f"{service}/versions", headers={"User-Agent": "tavern-fixtures"})
-        with urllib.request.urlopen(request, timeout=60) as response:
+        with urllib.request.urlopen(request, timeout=60, context=ssl.create_default_context()) as response:
             rows = {row.get("Region"): row for row in table(response.read().decode())}
     except (OSError, ValueError) as error:
         result["error"] = f"the patch service could not be read: {error}"

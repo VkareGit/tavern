@@ -39,10 +39,13 @@ while [ $# -gt 0 ]; do
     esac
     shift
 done
-case "$OUT/" in
-    "$ROOT/build/"*) ;;
-    *) echo "tests/unity/run: the output directory must be under $ROOT/build" >&2; exit 2 ;;
-esac
+# OUT (TAVERN_UNITY_DIR): its physical path must be under build/ and it
+# must be a work directory (tools/workdir.sh); only its fuzz/ and
+# fuzz-seeds/ are ever removed.
+. "$ROOT/tools/workdir.sh"
+workdir_claim --by tests/unity/run --within "$ROOT/build" "$OUT"
+OUT="$WORKDIR"
+LOGS="$OUT/logs"
 mkdir -p "$LOGS"
 failures=0
 summary=""
@@ -117,7 +120,7 @@ fi
 # payload. The first byte of a cpio seed is the harness's piece size.
 fuzz_seeds() {
     seeds="$OUT/fuzz-seeds"
-    rm -rf -- "$seeds"
+    workdir_remove --by tests/unity/run --within "$ROOT/build" "$OUT" fuzz-seeds
     mkdir -p "$seeds/xartoc" "$seeds/cpio"
     cp "$ROOT/tests/unity/data/xar-head.bin" "$ROOT/tests/unity/data/xar-toc.xml" "$seeds/xartoc/"
     for step in 0 7; do
@@ -139,7 +142,7 @@ fuzz_run() {
     # The build directory mirrors tests/unity/fuzz so qmake keeps this
     # build's clang settings apart from the g++ ones.
     tree="$OUT/fuzz/tests/unity/fuzz"
-    rm -rf -- "$OUT/fuzz"
+    workdir_remove --by tests/unity/run --within "$ROOT/build" "$OUT" fuzz
     mkdir -p "$tree" "$ROOT/build/fuzz-crashes"
     (cd "$tree" && qmake6 -spec linux-clang "$ROOT/tests/unity/fuzz/fuzz.pro" && make -j"$(nproc)") || return 1
     fuzz_seeds

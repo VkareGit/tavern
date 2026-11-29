@@ -1,0 +1,237 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Tests of tools/workdir.py and tools/workdir.sh, the one check every script
+# makes before it empties or removes a directory it was given. Needs no
+# display and no build; exit status 0 only if every case passes. The last
+# line is a summary for bin/check.
+#
+#   tests/workdir/run
+#
+# Everything happens in a scratch directory under /tmp with a fake HOME and
+# a stand-in repository (a copy of the scripts and the helper, the layout
+# they expect), so the refusals of the home directory and of the repository
+# are shown on stand-ins, and nothing here ever points a script at the real
+# home directory or the real repository to clean them. The real /, home and
+# repository are only given to the helper's --dry-run, which decides and
+# prints without creating, writing or removing anything.
+#
+#   1. the helper refuses: the home directory, a directory containing it,
+#      the repository, a directory containing it, '/', the allowed place
+#      itself, a link in place of the directory, a link among the components
+#      that leads outside, a '..' that leads outside, a non-empty directory
+#      without the marker, something that is not a directory, and a child
+#      path with '..'; each refusal names the path and the reason, and the
+#      target is left untouched
+#   2. the real /, home and repository, through --dry-run only
+#   3. every script that empties a directory refuses the same way before it
+#      does anything (bin/build, bin/test, bin/check, bin/fuzz, bin/install's
+#      helper call, stubs/build, stubs/test, stubs/game-test, the kill test,
+#      tests/{game,login,unity,launch}/run)
+#   4. the normal case: a new directory is created and marked, emptied with
+#      the marker kept, an empty one is taken over, one under build/ from
+#      before the marker is adopted, a link that stays inside is accepted;
+#      bin/build --clean on the stand-in (with stand-ins for qmake6 and make)
+#      and the real stubs/build into scratch directories empty only their own
+#      directory
+set -u
+
+ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
+SCRATCH="$(mktemp -d /tmp/tavern-workdir-test.XXXXXX)"
+trap 'rm -rf -- "$SCRATCH"' EXIT
+passed=0
+failed=""
+
+pass() { passed=$((passed + 1)); echo "PASS   : $1"; }
+fail() { failed="$failed
+  $1"; echo "FAIL!  : $1"; }
+
+# The stand-ins: a fake home with something in it, a repository copy two
+# levels down (so a directory that contains it but not the home exists), a
+# victim directory outside both with a sentinel file, and a temporary
+# directory of its own.
+export HOME="$SCRATCH/h/home"
+REPO="$SCRATCH/r/repo"
+VICTIM="$SCRATCH/victim"
+TMP="$SCRATCH/tmp"
+mkdir -p "$HOME" "$REPO/build" "$REPO/src" "$VICTIM" "$TMP" "$SCRATCH/fakebin"
+echo keep >"$HOME/sentinel"
+echo keep >"$REPO/src/sentinel"
+echo keep >"$VICTIM/sentinel"
+echo keep >"$REPO/build/sentinel"
+for path in tavern.pro tools/workdir.py tools/workdir.sh bin/build bin/test bin/check bin/fuzz bin/install \
+    stubs/build stubs/test stubs/game-test stubs/stubgen.py stubs/behaviour.toml stubs/imports stubs/runtime \
+    tests/install/kill-test tests/game/run tests/login/run tests/unity/run tests/launch/run; do
+    mkdir -p "$REPO/$(dirname "$path")"
+    cp -R "$ROOT/$path" "$REPO/$path"
+done
+ln -s "$VICTIM" "$REPO/build/link"
+ln -s "$VICTIM" "$REPO/build/via"
+echo keep >"$TMP/foreign-file"
+mkdir -p "$TMP/foreign" && echo keep >"$TMP/foreign/sentinel"
+export TMPDIR="$TMP"
+
+# The sentinels that must survive every refusal.
+intact() {
+    for file in "$HOME/sentinel" "$REPO/src/sentinel" "$VICTIM/sentinel" "$REPO/build/sentinel" \
+        "$TMP/foreign/sentinel" "$REPO/tavern.pro" "$REPO/tools/workdir.py"; do
+        [ -f "$file" ] || { echo "$file is gone"; return 1; }
+    done
+    [ ! -e "$VICTIM/.tavern-workdir" ] && [ ! -e "$HOME/.tavern-workdir" ] && [ ! -e "$REPO/.tavern-workdir" ] ||
+        { echo "a marker was written into a refused directory"; return 1; }
+}
+
+# refused NAME PATTERN COMMAND...: COMMAND exits with 2, its message has
+# PATTERN, and every sentinel is still there.
+refused() {
+    name="$1" pattern="$2"
+    shift 2
+    output="$("$@" 2>&1 </dev/null)"
+    status=$?
+    if [ "$status" != 2 ]; then
+        fail "$name: exit status $status, expected 2: $output"
+    elif ! printf '%s\n' "$output" | grep -q -e "$pattern"; then
+        fail "$name: the message lacks '$pattern': $output"
+    elif ! why="$(intact)"; then
+        fail "$name: $why"
+    else
+        pass "$name: $(printf '%s\n' "$output" | grep -e "$pattern" | head -n 1)"
+    fi
+}
+
+HELPER="$REPO/tools/workdir.py"
+helper() { python3 -I "$HELPER" "$@"; }
+B="$REPO/build"
+
+echo "== 1. the helper refuses"
+refused "home directory" "is the home directory" helper clean --by test --within "$SCRATCH" "$HOME"
+refused "contains the home directory" "contains the home directory" helper clean --by test --within "$SCRATCH" "$SCRATCH/h"
+refused "repository" "is the repository" helper clean --by test --within "$SCRATCH" "$REPO"
+refused "contains the repository" "contains the repository" helper clean --by test --within "$SCRATCH" "$SCRATCH/r"
+refused "repository through '..'" "is the repository" helper clean --by test --within "$B" "$B/.."
+refused "allowed place itself" "allowed place .* itself" helper clean --by test --within "$B" "$B"
+refused "allowed place itself, even with --allow-root" "allowed place itself" helper clean --by test --within "$B" --allow-root "$B"
+refused "link in place of the directory" "is a symbolic link (to $VICTIM)" helper clean --by test --within "$B" "$B/link"
+refused "link in place of the directory, trailing slash" "is a symbolic link" helper clean --by test --within "$B" "$B/link/"
+refused "link among the components leading outside" "component $B/via is a symbolic link" \
+    helper clean --by test --within "$B" "$B/via/sub"
+refused "'..' leading outside" "'\.\.' in the path leads to $REPO/src" helper clean --by test --within "$B" "$B/../src"
+refused "non-empty directory without the marker" "is not empty and has no .tavern-workdir" \
+    helper clean --by test --within "$TMP" "$TMP/foreign"
+refused "not a directory" "is not a directory" helper clean --by test --within "$TMP" "$TMP/foreign-file"
+refused "no allowed place" "no allowed place" helper clean --by test "$TMP/new"
+refused "outside the allowed place" "is not under $B" helper clean --by test --within "$B" "$TMP/new"
+mkdir -p "$B/own"
+refused "child with '..'" "plain relative path" helper remove --by test --within "$B" "$B/own" "../src"
+mkdir -p "$B/own/inner" && ln -s "$VICTIM" "$B/own/inner/out"
+refused "child below a link" "is a symbolic link" helper remove --by test --within "$B" "$B/own" "inner/out/sentinel"
+rm -rf -- "$B/own"
+refused "relative path with '..'" "'\.\.' in the path" sh -c 'cd "$1" && python3 -I "$2" clean --by test --within "$1" ../../src' \
+    sh "$B" "$HELPER"
+
+echo "== 2. the real /, home and repository, dry run only"
+# The real helper (whose repository is the real one) with the real HOME of
+# whoever runs the test; --dry-run never creates, writes or removes.
+REAL_HOME="$(getent passwd "$(id -u)" | cut -d: -f6)"
+real() { HOME="$REAL_HOME" python3 -I "$ROOT/tools/workdir.py" "$@"; }
+refused "real / (dry run)" "is the root directory /" real clean --dry-run --by test --within / /
+refused "real home (dry run)" "is the home directory" real clean --dry-run --by test --within / "$REAL_HOME"
+refused "real repository (dry run)" "is the repository" real clean --dry-run --by test --within / "$ROOT"
+refused "real build/ itself (dry run)" "allowed place itself" real clean --dry-run --by test --within "$ROOT/build" --allow-root "$ROOT/build"
+output="$(real clean --dry-run --by test --within "$ROOT/build" "$ROOT/build/no-such-workdir-$$" 2>&1)"
+if [ $? = 0 ] && [ ! -e "$ROOT/build/no-such-workdir-$$" ] && printf '%s' "$output" | grep -q 'would use .*: created'; then
+    pass "dry run on an acceptable path decides and creates nothing: $(printf '%s\n' "$output" | head -n 1)"
+else
+    fail "dry run on an acceptable path: $output"
+fi
+
+echo "== 3. the scripts refuse before doing anything"
+refused "bin/build --clean, link" "is a symbolic link" "$REPO/bin/build" --clean --dir "$B/link"
+refused "bin/build --clean, '..'" "'\.\.' in the path" "$REPO/bin/build" --clean --dir "$B/../src"
+refused "bin/build --clean, repository" "is the repository" "$REPO/bin/build" --clean --dir "$REPO"
+refused "bin/build --clean, home" "is the home directory" "$REPO/bin/build" --clean --dir "$HOME"
+refused "bin/build --clean, build/ itself" "allowed place .*itself" "$REPO/bin/build" --clean
+refused "bin/test --clean, link" "is a symbolic link" "$REPO/bin/test" --clean --dir "$B/link"
+refused "bin/check, TAVERN_CHECK_DIR a link" "is a symbolic link" env TAVERN_CHECK_DIR="$B/link" "$REPO/bin/check"
+refused "bin/check, TAVERN_CHECK_DIR the home" "is the home directory" env TAVERN_CHECK_DIR="$HOME" "$REPO/bin/check"
+refused "bin/fuzz, link among the components" "component $B/via is a symbolic link" "$REPO/bin/fuzz" --dir "$B/via/check"
+refused "bin/fuzz, repository" "is the repository" "$REPO/bin/fuzz" --dir "$REPO"
+refused "stubs/build, non-empty foreign" "is not empty and has no" "$REPO/stubs/build" --out "$TMP/foreign"
+refused "stubs/build, home" "is the home directory" "$REPO/stubs/build" --out "$HOME"
+refused "stubs/build, contains the repository" "contains the repository" "$REPO/stubs/build" --out "$SCRATCH/r"
+refused "stubs/test, link" "is a symbolic link" "$REPO/stubs/test" --dir "$B/link"
+refused "stubs/game-test, home" "is the home directory" python3 -I "$REPO/stubs/game-test" --work "$HOME" --reference "$SCRATCH/none"
+refused "stubs/game-test, non-empty foreign" "is not empty and has no" \
+    python3 -I "$REPO/stubs/game-test" --work "$TMP/foreign" --reference "$SCRATCH/none"
+refused "kill test, link" "is a symbolic link" "$REPO/tests/install/kill-test" --build "$B" --work "$B/link"
+refused "kill test, '..'" "'\.\.' in the path" "$REPO/tests/install/kill-test" --build "$B" --work "$B/../src"
+refused "tests/game/run, link" "is a symbolic link" "$REPO/tests/game/run" --dir "$B/link"
+refused "tests/login/run, repository" "is the repository" "$REPO/tests/login/run" --dir "$REPO"
+refused "tests/unity/run, TAVERN_UNITY_DIR a link" "is a symbolic link" env TAVERN_UNITY_DIR="$B/link" "$REPO/tests/unity/run"
+refused "tests/launch/run, TAVERN_LAUNCH_DIR with '..'" "'\.\.' in the path" \
+    env TAVERN_LAUNCH_DIR="$B/../src" "$REPO/tests/launch/run" --no-sanitize
+# bin/install itself builds a package; its directory goes through the same
+# call, shown here with the arguments it passes.
+refused "bin/install's directory, a link" "is a symbolic link" sh -c '
+    ROOT="$1"; . "$ROOT/tools/workdir.sh"; workdir_clean --by bin/install --within "$ROOT/build" "$ROOT/build/link"' sh "$REPO"
+
+echo "== 4. the normal case"
+check() {
+    if eval "$2"; then pass "$1"; else fail "$1"; fi
+}
+W="$B/work"
+helper claim --by test --within "$B" "$W" >/dev/null
+check "a new directory is created and marked" '[ -d "$W" ] && grep -q "test created" "$W/.tavern-workdir"'
+mkdir -p "$W/sub/deeper" && echo x >"$W/file" && echo x >"$W/sub/deeper/file" && ln -s "$VICTIM" "$W/out"
+helper clean --by test --within "$B" "$W" >/dev/null
+check "clean empties it, keeps the marker, removes a link inside without following it" \
+    '[ "$(ls -A "$W")" = .tavern-workdir ] && [ -f "$VICTIM/sentinel" ]'
+mkdir -p "$W/a/b" "$W/c" && echo x >"$W/a/b/f"
+helper remove --by test --within "$B" "$W" a/b missing >/dev/null
+check "remove takes only the named children" '[ -d "$W/a" ] && [ ! -e "$W/a/b" ] && [ -d "$W/c" ]'
+helper delete --by test --within "$B" "$W" >/dev/null
+check "delete removes the directory with its marker" '[ ! -e "$W" ] && [ -f "$B/sentinel" ]'
+mkdir -p "$TMP/empty"
+helper clean --by test --within "$TMP" "$TMP/empty" >/dev/null
+check "an empty directory is taken over" 'grep -q "took over" "$TMP/empty/.tavern-workdir"'
+mkdir -p "$B/old/tests" && echo x >"$B/old/tests/file"
+out="$(helper clean --by test --within "$B" "$B/old")"
+check "a directory under build/ from before the marker is adopted and emptied" \
+    '[ "$out" = "$B/old" ] && grep -q adopted "$B/old/.tavern-workdir" && [ "$(ls -A "$B/old")" = .tavern-workdir ]'
+mkdir -p "$B/real" && ln -s real "$B/inside"
+out="$(helper claim --by test --within "$B" "$B/inside/x")"
+check "a link that stays inside the allowed place is accepted, the physical path returned" '[ "$out" = "$B/real/x" ]'
+out="$(helper clean --dry-run --by test --within "$B" "$B/old" 2>&1)"
+check "a dry run on a marked directory changes nothing" '[ -f "$B/old/.tavern-workdir" ] && printf "%s" "$out" | grep -q "dry run: would clean"'
+out="$(helper claim --by test --within "$B" --allow-root "$B")"
+check "the allowed place itself is accepted with --allow-root, unmarked" '[ "$out" = "$B" ] && [ ! -e "$B/.tavern-workdir" ]'
+
+# bin/build of the stand-in, with qmake6 and make that only leave a trace
+# and stubs/build copied with it: --clean empties its own directory only.
+printf '#!/bin/sh\necho "$*" >qmake6.ran\n' >"$SCRATCH/fakebin/qmake6"
+printf '#!/bin/sh\n: >make.ran\n' >"$SCRATCH/fakebin/make"
+chmod +x "$SCRATCH/fakebin/qmake6" "$SCRATCH/fakebin/make"
+if PATH="$SCRATCH/fakebin:$PATH" "$REPO/bin/build" --dir "$B/x" >"$SCRATCH/build1.log" 2>&1 && echo stale >"$B/x/stale" &&
+    PATH="$SCRATCH/fakebin:$PATH" "$REPO/bin/build" --clean --dir "$B/x" >"$SCRATCH/build2.log" 2>&1; then
+    check "bin/build --clean empties only its own directory and builds again" \
+        '[ ! -e "$B/x/stale" ] && [ -f "$B/x/qmake6.ran" ] && [ -f "$B/x/stubs/manifest.json" ] && [ -f "$B/x/.tavern-workdir" ] && intact'
+else
+    fail "bin/build on the stand-in failed: $(tail -n 3 "$SCRATCH/build1.log" "$SCRATCH/build2.log")"
+fi
+
+# The real stubs/build into a scratch directory, twice: the second run
+# replaces src/ and lib/ (a stale library goes) and keeps the rest.
+S="$TMP/stubs"
+if "$ROOT/stubs/build" --out "$S" >"$SCRATCH/stubs1.log" 2>&1 && echo stale >"$S/lib/libstale.so" && echo keep >"$S/keep" &&
+    "$ROOT/stubs/build" --out "$S" >"$SCRATCH/stubs2.log" 2>&1; then
+    check "stubs/build replaces only src/ and lib/ of its own directory" \
+        '[ ! -e "$S/lib/libstale.so" ] && [ -f "$S/keep" ] && [ -f "$S/manifest.json" ] && grep -q "stubs/build created" "$S/.tavern-workdir"'
+else
+    fail "stubs/build into $S failed: $(tail -n 3 "$SCRATCH/stubs1.log" "$SCRATCH/stubs2.log")"
+fi
+check "after everything, every sentinel is still there" 'intact >/dev/null'
+
+if [ -n "$failed" ]; then
+    echo "tests/workdir/run: FAILED:$failed"
+    exit 1
+fi
+echo "tests/workdir/run: OK ($passed cases: every refusal left its target untouched, the normal cases work)"

@@ -27,6 +27,11 @@ case "$DIR" in
 esac
 
 "$ROOT/bin/build" "$@"
+# bin/build has accepted DIR as a work directory under build/; this script
+# removes only its own two outputs in it, through the same check.
+. "$ROOT/tools/workdir.sh"
+workdir_claim --by bin/test --within "$ROOT/build" --allow-root "$DIR"
+DIR="$WORKDIR"
 
 # The project rule: nothing a test starts may open a window on the desktop.
 export QT_QPA_PLATFORM=offscreen
@@ -66,7 +71,7 @@ JOBS="${TAVERN_TEST_JOBS:-$(nproc)}"
 LOGDIR="$DIR/test-logs"
 SPLIT="tst_app tst_realbackend"
 SPLIT_ROWS="tst_app:layoutOfEveryState"
-rm -rf -- "$LOGDIR" "$DIR/screenshots"
+workdir_remove --by bin/test --within "$ROOT/build" --allow-root "$DIR" test-logs screenshots
 mkdir -p "$LOGDIR"
 # The window tests save one image per state, language and accent here, and
 # one more at scale 2 (the job with TAVERN_APP_SCALE=2).

@@ -43,10 +43,13 @@ while [ $# -gt 0 ]; do
     esac
     shift
 done
-case "$OUT/" in
-    "$ROOT/build/"*) ;;
-    *) echo "tests/launch/run: the output directory must be under $ROOT/build" >&2; exit 2 ;;
-esac
+# OUT (TAVERN_LAUNCH_DIR): its physical path must be under build/ and it
+# must be a work directory (tools/workdir.sh); only its evidence/ is ever
+# removed.
+. "$ROOT/tools/workdir.sh"
+workdir_claim --by tests/launch/run --within "$ROOT/build" "$OUT"
+OUT="$WORKDIR"
+LOGS="$OUT/logs"
 mkdir -p "$LOGS"
 failures=0
 
@@ -172,7 +175,7 @@ game_evidence() {
         report game SKIP "no reference/game"
         return
     fi
-    rm -rf -- "$EVIDENCE"
+    workdir_remove --by tests/launch/run --within "$ROOT/build" "$OUT" evidence
     mkdir -p "$EVIDENCE"
 
     # 1. A game directory as Tavern will produce it.
@@ -393,7 +396,7 @@ PY
     [ ! -e "$G/token" ] || report game-token-cleanup FAIL "a token file is left in the copy"
 
     if [ "$KEEP" = 0 ]; then
-        rm -rf -- "$EVIDENCE"
+        workdir_remove --by tests/launch/run --within "$ROOT/build" "$OUT" evidence
         echo "removed $EVIDENCE"
     else
         echo "kept $EVIDENCE (reflinks of reference/game: shared extents, almost no space)"

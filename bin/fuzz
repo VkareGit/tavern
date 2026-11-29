@@ -44,6 +44,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "tools"))
+import workdir  # noqa: E402  the one check before anything is removed
 CORPUS = ROOT / "build" / "fuzz-corpus"
 CRASHES = ROOT / "build" / "fuzz-crashes"
 
@@ -110,9 +112,10 @@ def build(tree, projects, logs):
     return True
 
 
-def seeds(name, directory):
+def seeds(name, own):
     """Fills the seed directory of a harness from recorded inputs."""
-    shutil.rmtree(directory, ignore_errors=True)
+    own.remove(f"fuzz-seeds/{name}")
+    directory = own.path / "fuzz-seeds" / name
     directory.mkdir(parents=True)
     if name.startswith("unity-"):
         data = ROOT / "tests" / "unity" / "data"
@@ -154,16 +157,16 @@ def stats(text):
     return result
 
 
-def run(entry, tree, directory, seconds, logs):
+def run(entry, tree, own, seconds, logs):
     name, project, binary, _, extra = entry
     corpus = CORPUS / name
     corpus.mkdir(parents=True, exist_ok=True)
-    seed_dir = directory / "fuzz-seeds" / name
-    if not seeds(name, seed_dir):
+    seed_dir = own.path / "fuzz-seeds" / name
+    if not seeds(name, own):
         return {"harness": name, "result": "FAIL", "detail": "seeds could not be made"}
     # The harnesses that read through files write them under TMPDIR.
-    scratch = directory / "fuzz-tmp" / name
-    shutil.rmtree(scratch, ignore_errors=True)
+    scratch = own.path / "fuzz-tmp" / name
+    own.remove(f"fuzz-tmp/{name}")
     scratch.mkdir(parents=True)
     environment = dict(os.environ, TMPDIR=str(scratch), QT_QPA_PLATFORM="offscreen")
     command = [str(tree / "tests" / project / binary), f"-max_total_time={seconds}", "-timeout=10",
@@ -186,7 +189,7 @@ def run(entry, tree, directory, seconds, logs):
         reason = re.search(r"check failed: .*|ERROR: \w+Sanitizer: [^\n]*|runtime error: [^\n]*|ERROR: libFuzzer: [^\n]*", text)
         result["detail"] = (reason.group(0) if reason else f"exit status {code}") + (
             f"; input {artifact.group(1)}" if artifact else "")
-    shutil.rmtree(scratch, ignore_errors=True)
+    own.remove(f"fuzz-tmp/{name}")
     return result
 
 
@@ -220,10 +223,15 @@ def main():
             log(f"bin/fuzz: unknown harness {', '.join(unknown)}; see bin/fuzz --list")
             return 2
         chosen = [h for h in HARNESSES if h[0] in wanted]
-    directory = args.dir.resolve()
-    if not directory.is_relative_to(ROOT / "build"):
-        log(f"bin/fuzz: the directory must be under {ROOT / 'build'}")
+    # The directory must be a work directory under build/ (tools/workdir.py):
+    # its physical path is checked, and only its fuzz, fuzz-seeds and
+    # fuzz-tmp subdirectories are ever removed.
+    try:
+        own = workdir.claim(args.dir, "bin/fuzz", [ROOT / "build"])
+    except workdir.Refused as refusal:
+        log(f"bin/fuzz: {refusal}")
         return 2
+    directory = own.path
     logs = directory / "logs"
     logs.mkdir(parents=True, exist_ok=True)
     tree = directory / "fuzz"
@@ -242,8 +250,7 @@ def main():
 
     if not args.no_build:
         started = time.monotonic()
-        if tree.exists():
-            shutil.rmtree(tree)
+        own.remove("fuzz")
         (logs / "fuzz-build.log").write_text("")
         projects = sorted({h[1] for h in chosen})
         if not build(tree, projects, logs):
@@ -253,7 +260,7 @@ def main():
     log(f"bin/fuzz: {len(chosen)} harnesses, {seconds}s each, {jobs} at a time; corpus in {CORPUS}")
     started = time.monotonic()
     with ThreadPoolExecutor(max_workers=jobs) as pool:
-        futures = [pool.submit(run, entry, tree, directory, seconds, logs) for entry in chosen]
+        futures = [pool.submit(run, entry, tree, own, seconds, logs) for entry in chosen]
         results = []
         for future in futures:
             result = future.result()

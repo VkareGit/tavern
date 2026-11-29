@@ -4,7 +4,8 @@
 # and the test binaries. Warnings are errors (common.pri).
 #
 #   bin/build                       build into build/, the binary is build/tavern
-#   bin/build --clean               start from an empty build directory
+#   bin/build --clean --dir build/x start from an empty build directory
+#                                   (build/ itself is never emptied)
 #   bin/build --dir build/x ARGS    build elsewhere under build/, passing ARGS
 #                                   to qmake (bin/check uses CONFIG+=...)
 set -eu
@@ -21,21 +22,18 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-case "$DIR" in
-    /*) ;;
-    *) DIR="$PWD/$DIR" ;;
-esac
-
-# Every build stays under build/, which git ignores; this also keeps --clean
-# from ever removing anything outside it.
-case "$DIR/" in
-    "$ROOT/build/"*) ;;
-    *) echo "bin/build: the build directory must be under $ROOT/build, got $DIR" >&2; exit 1 ;;
-esac
-
+# Every build stays under build/, which git ignores. The directory is
+# checked as a whole (tools/workdir.sh): its physical path, links and '..'
+# resolved, must be under build/, and --clean empties only a directory this
+# script or another of the repository's made (its marker file); build/
+# itself is built into but never emptied.
+. "$ROOT/tools/workdir.sh"
 if [ "$CLEAN" = 1 ]; then
-    rm -rf -- "$DIR"
+    workdir_clean --by bin/build --within "$ROOT/build" "$DIR"
+else
+    workdir_claim --by bin/build --within "$ROOT/build" --allow-root "$DIR"
 fi
+DIR="$WORKDIR"
 mkdir -p "$DIR"
 cd "$DIR"
 
