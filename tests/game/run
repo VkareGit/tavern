@@ -1,0 +1,114 @@
+#!/bin/sh
+# Builds and runs the game area's tests (src/game, tests/game) on their own,
+# so they can run before the area is wired into tavern.pro and next to
+# other builds. Exit status 0 only if every step passes.
+#
+#   tests/game/run [--dir DIR]     (default build/game; must be under build/)
+#
+#   1. the vectors file is what make_token_vectors.py prints today, so the
+#      tests check against tools/token_vector.py and not against a stale copy
+#   2. normal build (warnings are errors) and tst_game offscreen
+#   3. the same with AddressSanitizer and UndefinedBehaviorSanitizer
+#   4. no test token or file contents in either run's output
+#   5. the game area starts no process, so the token cannot reach one's
+#      arguments
+set -u
+
+ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
+DIR="$ROOT/build/game"
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --dir) DIR="$2"; shift 2 ;;
+        *) echo "tests/game/run: unknown argument $1" >&2; exit 2 ;;
+    esac
+done
+case "$DIR" in
+    /*) ;;
+    *) DIR="$PWD/$DIR" ;;
+esac
+case "$DIR/" in
+    "$ROOT/build/"*) ;;
+    *) echo "tests/game/run: the build directory must be under $ROOT/build, got $DIR" >&2; exit 2 ;;
+esac
+mkdir -p "$DIR"
+failed=""
+export QT_QPA_PLATFORM=offscreen
+
+echo "== 1. vectors file is current"
+if python3 -I "$ROOT/tests/game/make_token_vectors.py" >"$DIR/token-vectors.json" 2>"$DIR/vectors.log" &&
+    cmp -s "$DIR/token-vectors.json" "$ROOT/tests/game/token-vectors.json"; then
+    echo "vectors: tests/game/token-vectors.json matches tools/token_vector.py"
+else
+    cat "$DIR/vectors.log"
+    echo "vectors: tests/game/token-vectors.json differs from make_token_vectors.py output"
+    failed="$failed vectors"
+fi
+
+# Builds the library and the test binary into $1 (the layout game.pri
+# expects: <root>/src/game and <root>/tests/game) with qmake arguments $2...
+build_and_test() {
+    out="$1"
+    shift
+    rm -rf -- "$out"
+    mkdir -p "$out/src/game" "$out/tests/game"
+    (cd "$out/src/game" && qmake6 "$ROOT/src/game/game.pro" "$@" && make -j"$(nproc)") >"$out/build.log" 2>&1 &&
+        (cd "$out/tests/game" && qmake6 "$ROOT/tests/game/game.pro" "$@" && make -j"$(nproc)") >>"$out/build.log" 2>&1 ||
+        { tail -n 40 "$out/build.log"; return 1; }
+    "$out/tests/game/tst_game" >"$out/test.log" 2>&1
+    status=$?
+    grep -E '^(FAIL|SKIP|Totals|QWARN|QDEBUG)' "$out/test.log"
+    return $status
+}
+
+echo "== 2. build and test"
+build_and_test "$DIR/normal" || failed="$failed test"
+
+echo "== 3. build and test with ASan and UBSan"
+export ASAN_OPTIONS="detect_leaks=1:abort_on_error=1:strict_string_checks=1:detect_stack_use_after_return=1"
+export UBSAN_OPTIONS="print_stacktrace=1:halt_on_error=1"
+build_and_test "$DIR/sanitize" CONFIG+=tavern_sanitize || failed="$failed sanitize"
+
+echo "== 4. no token in the test output"
+secrets="$DIR/secrets.txt"
+python3 -I - "$ROOT/tests/game/token-vectors.json" >"$secrets" <<'PY'
+import json, sys, urllib.parse
+data = json.load(open(sys.argv[1], encoding="utf-8"))
+for entry in data["printed_by_token_vector_py"] + data["edge_cases"]:
+    if len(entry["token"]) >= 8:  # "E" alone would match ordinary text
+        print(entry["token"])
+        print(urllib.parse.quote(entry["token"], safe=""))
+    print(entry["ciphertext_hex"])
+print("EU-SECRET-MARKER-7f3a9c")
+PY
+found=0
+for log in "$DIR/normal/test.log" "$DIR/sanitize/test.log"; do
+    if [ ! -s "$log" ]; then
+        echo "no test output in $log to check"
+        found=1
+        continue
+    fi
+    if grep -F -i -f "$secrets" "$log" >/dev/null; then
+        echo "a test token or token file appears in $log"
+        found=1
+    fi
+done
+if [ "$found" = 0 ]; then
+    echo "output: none of $(wc -l <"$secrets") token spellings appear in the test logs"
+else
+    failed="$failed leak"
+fi
+
+echo "== 5. no process started from src/game"
+if grep -nE 'QProcess[^E]|QProcess::start|\bexec[lv]p?e?\b|\bsystem *\(|\bpopen *\(|posix_spawn|\bfork *\(' \
+    "$ROOT"/src/game/*.h "$ROOT"/src/game/*.cpp; then
+    echo "process: src/game starts a process"
+    failed="$failed process"
+else
+    echo "process: src/game starts none (QProcessEnvironment only)"
+fi
+
+if [ -n "$failed" ]; then
+    echo "tests/game/run: FAILED:$failed"
+    exit 1
+fi
+echo "tests/game/run: vectors, tests, sanitizers, output and process checks passed"

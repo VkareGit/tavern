@@ -1,0 +1,978 @@
+// Tests of the game area: the login token (task 34, card doc-7) and
+// client.config with the game's own home (task 31, card doc-8, doc-4).
+//
+// Evidence from outside this code: the token vectors come from
+// tools/token_vector.py (tests/game/token-vectors.json, regenerated and
+// compared by tests/game/run), a few keys were measured by the card under
+// the game's own Mono, and client.config is compared with the reference
+// install's file. Every name and token is fictitious.
+
+#include "clientconfig.h"
+#include "gamehome.h"
+#include "gameprofile.h"
+#include "logincallback.h"
+#include "secret.h"
+#include "tokencipher.h"
+#include "tokenfile.h"
+
+#include <QDebug>
+#include <QDir>
+#include <QFile>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QMutex>
+#include <QTemporaryDir>
+#include <QTest>
+#include <QUrl>
+
+#include <openssl/evp.h>
+
+#include <concepts>
+#include <memory>
+#include <ostream>
+#include <type_traits>
+
+#include <sys/stat.h>
+#include <unistd.h>
+
+using namespace tavern::game;
+
+Q_DECLARE_METATYPE(tavern::game::GameError)
+
+// --- The token cannot be printed or converted by accident ----------------
+
+template <typename T>
+concept PrintableWithQDebug = requires(QDebug debug, const T &value) { debug << value; };
+template <typename T>
+concept PrintableWithOstream = requires(std::ostream &stream, const T &value) { stream << value; };
+
+static_assert(!PrintableWithQDebug<LoginToken>);
+static_assert(!PrintableWithQDebug<SecretBytes>);
+static_assert(!PrintableWithOstream<LoginToken>);
+static_assert(!PrintableWithOstream<SecretBytes>);
+static_assert(!std::is_convertible_v<const LoginToken &, QString>);
+static_assert(!std::is_constructible_v<QString, const LoginToken &>);
+static_assert(!std::is_constructible_v<QByteArray, const LoginToken &>);
+static_assert(!std::is_constructible_v<QByteArrayView, const LoginToken &>);
+static_assert(!std::is_convertible_v<const LoginToken &, bool>);
+static_assert(!std::is_convertible_v<const SecretBytes &, QString>);
+static_assert(!std::is_copy_constructible_v<LoginToken>);
+static_assert(!std::is_copy_constructible_v<SecretBytes>);
+// Only tokenFromCallback() makes one.
+static_assert(!std::is_default_constructible_v<LoginToken>);
+static_assert(!std::is_constructible_v<LoginToken, SecretBytes>);
+
+namespace {
+
+// Every Qt message any code prints while the tests run, so the last test can
+// check that none of them holds a token.
+QMutex capturedMutex;
+QStringList captured;
+QtMessageHandler previousHandler = nullptr;
+
+void captureMessages(QtMsgType type, const QMessageLogContext &context, const QString &message)
+{
+    {
+        QMutexLocker lock(&capturedMutex);
+        captured.append(message);
+    }
+    if (previousHandler)
+        previousHandler(type, context, message);
+}
+
+QString sourcePath(const char *relative)
+{
+    return QStringLiteral(TAVERN_SOURCE_ROOT) + QLatin1Char('/') + QLatin1StringView(relative);
+}
+
+QByteArray hex(std::span<const unsigned char> bytes)
+{
+    return QByteArray(reinterpret_cast<const char *>(bytes.data()), static_cast<qsizetype>(bytes.size())).toHex();
+}
+
+QByteArray callbackFor(const QString &token)
+{
+    return "blizzard-hearthstone://localhost:0/?accountId=17&ST=" + QUrl::toPercentEncoding(token) +
+           "&flow_type=hard_account_login";
+}
+
+GameUser userNamed(const QString &name)
+{
+    auto user = gameUserFrom(name.toUtf8(), std::nullopt);
+    if (!user)
+        qFatal("test user name refused");
+    return std::move(user).value();
+}
+
+GameProfile profileFor(const QString &gameDirectory, const QString &homeRoot, const QString &userName)
+{
+    auto profile = makeGameProfile(gameDirectory, homeRoot, userNamed(userName));
+    if (!profile)
+        qFatal("test profile refused");
+    return std::move(profile).value();
+}
+
+QByteArray readAll(const QString &path)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return {};
+    return file.readAll();
+}
+
+bool writeRaw(const QString &path, const QByteArray &bytes)
+{
+    QFile file(path);
+    return file.open(QIODevice::WriteOnly | QIODevice::Truncate) && file.write(bytes) == bytes.size();
+}
+
+mode_t modeOf(const QString &path)
+{
+    struct stat info {};
+    if (::lstat(QFile::encodeName(path).constData(), &info) != 0)
+        return 07777;
+    return info.st_mode & 07777;
+}
+
+bool isSymlink(const QString &path)
+{
+    struct stat info {};
+    return ::lstat(QFile::encodeName(path).constData(), &info) == 0 && S_ISLNK(info.st_mode);
+}
+
+// Decryption exists only here, for the round trip: Tavern never reads the
+// token back.
+QString decrypt(const QByteArray &file, QStringView userName)
+{
+    const auto key = tokenKey(userName);
+    if (!key)
+        return {};
+    std::unique_ptr<EVP_CIPHER_CTX, decltype(&EVP_CIPHER_CTX_free)> context(EVP_CIPHER_CTX_new(),
+                                                                            &EVP_CIPHER_CTX_free);
+    const unsigned char iv[16] = {};
+    QByteArray out(file.size() + 16, '\0');
+    int written = 0;
+    int last = 0;
+    if (EVP_DecryptInit_ex(context.get(), EVP_aes_128_cbc(), nullptr, key->bytes().data(), iv) != 1 ||
+        EVP_DecryptUpdate(context.get(), reinterpret_cast<unsigned char *>(out.data()), &written,
+                          reinterpret_cast<const unsigned char *>(file.constData()), static_cast<int>(file.size())) !=
+            1 ||
+        EVP_DecryptFinal_ex(context.get(), reinterpret_cast<unsigned char *>(out.data()) + written, &last) != 1)
+        return QStringLiteral("<decryption failed>");
+    out.resize(written + last);
+    return QString::fromUtf8(out);
+}
+
+QJsonArray vectors(const char *group)
+{
+    QFile file(sourcePath("tests/game/token-vectors.json"));
+    if (!file.open(QIODevice::ReadOnly))
+        return {};
+    return QJsonDocument::fromJson(file.readAll()).object().value(QLatin1StringView(group)).toArray();
+}
+
+// The four lines of reference/game/client.config, for when the reference
+// copy (not in git) is absent; the test compares with the real file when it
+// is there.
+const QByteArray referenceClientConfig = "Aurora.ClientCheck=false\n"
+                                         "Aurora.Env.Override=1\n"
+                                         "Aurora.Env=eu.actual.battle.net\n"
+                                         "Localization.Locale=enUS\n";
+
+// Restores the umask on every exit path of a test.
+class UmaskScope {
+public:
+    explicit UmaskScope(mode_t mask) : m_previous(::umask(mask)) {}
+    ~UmaskScope() { ::umask(m_previous); }
+
+private:
+    mode_t m_previous;
+};
+
+} // namespace
+
+class TestGame : public QObject {
+    Q_OBJECT
+
+private slots:
+    void initTestCase();
+    void cleanupTestCase();
+
+    // Task 34: the token.
+    void tokenVectors_data();
+    void tokenVectors();
+    void keysMeasuredUnderMono();
+    void callbackAccepted_data();
+    void callbackAccepted();
+    void callbackRefused_data();
+    void callbackRefused();
+    void gameUserResolution();
+    void tokenFileModeAndAtomicity();
+    void tokenFileReplacesSymlink();
+    void tokenFileFailureKeepsOldFile();
+    void accountChangeReplacesFile();
+    void logoutAndPresence();
+    void noTokenInAnyEmittedString();
+
+    // Task 31: client.config and the game's home.
+    void clientConfigMatchesReference();
+    void clientConfigRegions();
+    void clientConfigRefusesUnknownValues();
+    void clientConfigKeepsUserEntries();
+    void clientConfigWriteIsAtomicAndReplacesSymlink();
+    void gameHomeLayout();
+    void gameLaunchEnvironment();
+    void launchAndTokenAgreeOnUser();
+    void graphicsQualityDefault_data();
+    void graphicsQualityDefault();
+    void graphicsQualityFile();
+};
+
+void TestGame::initTestCase()
+{
+    previousHandler = qInstallMessageHandler(captureMessages);
+    QVERIFY2(!vectors("printed_by_token_vector_py").isEmpty(), "tests/game/token-vectors.json is missing");
+}
+
+void TestGame::cleanupTestCase()
+{
+    qInstallMessageHandler(previousHandler);
+    QMutexLocker lock(&capturedMutex);
+    for (const char *group : {"printed_by_token_vector_py", "edge_cases"}) {
+        for (const auto &entry : vectors(group)) {
+            const QString token = entry.toObject().value(QLatin1StringView("token")).toString();
+            for (const QString &message : std::as_const(captured))
+                QVERIFY2(!message.contains(token), "a Qt message printed a test token");
+        }
+    }
+}
+
+// --- Task 34 ------------------------------------------------------------
+
+void TestGame::tokenVectors_data()
+{
+    QTest::addColumn<QString>("user");
+    QTest::addColumn<QString>("token");
+    QTest::addColumn<QByteArray>("password");
+    QTest::addColumn<QByteArray>("key");
+    QTest::addColumn<QByteArray>("file");
+
+    for (const char *group : {"printed_by_token_vector_py", "edge_cases"}) {
+        const QJsonArray entries = vectors(group);
+        QVERIFY(!entries.isEmpty());
+        int index = 0;
+        for (const auto &value : entries) {
+            const QJsonObject entry = value.toObject();
+            const QString label = entry.contains(QLatin1StringView("case"))
+                                      ? entry.value(QLatin1StringView("case")).toString()
+                                      : QStringLiteral("printed vector %1").arg(++index);
+            QTest::newRow(qPrintable(label))
+                << entry.value(QLatin1StringView("username")).toString()
+                << entry.value(QLatin1StringView("token")).toString()
+                << entry.value(QLatin1StringView("password_hex")).toString().toLatin1()
+                << entry.value(QLatin1StringView("key_hex")).toString().toLatin1()
+                << entry.value(QLatin1StringView("ciphertext_hex")).toString().toLatin1();
+        }
+    }
+}
+
+void TestGame::tokenVectors()
+{
+    QFETCH(QString, user);
+    QFETCH(QString, token);
+    QFETCH(QByteArray, password);
+    QFETCH(QByteArray, key);
+    QFETCH(QByteArray, file);
+
+    QCOMPARE(hex(tokenPassword(user).bytes()), password);
+    const auto derived = tokenKey(user);
+    QVERIFY(derived.ok());
+    QCOMPARE(hex(derived->bytes()), key);
+
+    // Through the real entry point: the token comes out of a callback.
+    auto parsed = tokenFromCallback(callbackFor(token));
+    QVERIFY(parsed.ok());
+    QCOMPARE(QString::fromUtf8(reinterpret_cast<const char *>(parsed->utf8ForEncryption().data()),
+                               static_cast<qsizetype>(parsed->size())),
+             token);
+    const auto encrypted = encryptToken(parsed.value(), user);
+    QVERIFY(encrypted.ok());
+    QCOMPARE(hex(encrypted->bytes()), file);
+
+    // And on disk: the file is exactly those bytes and decrypts back.
+    QTemporaryDir game;
+    QTemporaryDir home;
+    const GameProfile profile = profileFor(game.path(), home.path(), user);
+    QVERIFY(writeTokenFile(profile, parsed.value()).ok());
+    const QByteArray onDisk = readAll(tokenFilePath(game.path()));
+    QCOMPARE(onDisk.toHex(), file);
+    QCOMPARE(decrypt(onDisk, user), token);
+}
+
+void TestGame::keysMeasuredUnderMono()
+{
+    // Values card doc-7 measured by running the game's own GetEncryptionKey
+    // and EncryptStringToBytes under its Mono (checks 3 and 6), independent
+    // of the Python script.
+    const struct {
+        const char *user;
+        const char *key;
+    } measured[] = {
+        {"fixture-11", "06211705bcdbffaa3996eb36ac446bdc"},
+        {"Józef-Łódź-fikcja-11", "e1ba0a9ee462e3d13c576cda17b8ccdb"},
+        {"zażółć", "ddfc0e8c480211f28235f1f88aa9dd85"},
+        {"somebody", "b9a849289a0f330fd0ca7e40889bbaaf"},
+        {"", "fc7367b436f448c9bcc52e02536651a8"},
+        {"fikcja-😀-x", "a3ffd7cd760f28506c02c22e2284fc93"},
+    };
+    for (const auto &entry : measured) {
+        const auto key = tokenKey(QString::fromUtf8(entry.user));
+        QVERIFY(key.ok());
+        QCOMPARE(hex(key->bytes()), QByteArray(entry.key));
+    }
+    QCOMPARE(hex(tokenPassword(QStringLiteral("Józef-Łódź-fikcja-11")).bytes()),
+             QByteArray("82858ecb2ab86f0d9680223270abff29"));
+
+    auto token = tokenFromCallback(callbackFor(QStringLiteral("EU-FICTIONAL-FIXTURE-ONLY-00000000")));
+    QVERIFY(token.ok());
+    const auto file = encryptToken(token.value(), QStringLiteral("fixture-11"));
+    QVERIFY(file.ok());
+    QCOMPARE(hex(file->bytes()), QByteArray("4d3fe3f1d8c8347ba34988de4bfe06f86fb0748cb4d24557297fc21e1d87755f"
+                                            "f7719ce1bd8a2f55a5beb3aadd382a55"));
+    auto third = tokenFromCallback(callbackFor(QStringLiteral("EU-FICTIONAL-THIRD-VECTOR-0000000000000000000000")));
+    QVERIFY(third.ok());
+    const auto thirdFile = encryptToken(third.value(), QStringLiteral("zażółć"));
+    QVERIFY(thirdFile.ok());
+    QCOMPARE(thirdFile->size(), std::size_t(64));
+    QVERIFY(hex(thirdFile->bytes()).startsWith("d09c63b52c1d7dbafdffdd4f4336d6a4"));
+}
+
+void TestGame::callbackAccepted_data()
+{
+    QTest::addColumn<QByteArray>("url");
+    QTest::addColumn<QString>("token");
+
+    // Card doc-7, check 2.
+    QTest::newRow("card example")
+        << QByteArray("blizzard-hearthstone://localhost:0/?accountId=17&ST=EU-FICTIONAL%2BONLY&flow_type=hard_account_login")
+        << QStringLiteral("EU-FICTIONAL+ONLY");
+    QTest::newRow("no region prefix") << QByteArray("blizzard-hearthstone://localhost:0/?ST=FICTIONAL-0001")
+                                      << QStringLiteral("FICTIONAL-0001");
+    QTest::newRow("STT is another field")
+        << QByteArray("blizzard-hearthstone://localhost:0/?STT=OTHER&ST=EU-FICTIONAL-1&st=lower")
+        << QStringLiteral("EU-FICTIONAL-1");
+    QTest::newRow("literal plus stays plus") << QByteArray("blizzard-hearthstone://localhost:0/?ST=EU-A+B")
+                                             << QStringLiteral("EU-A+B");
+    QTest::newRow("percent-encoded UTF-8") << QByteArray("blizzard-hearthstone://localhost:0/?ST=EU-%C5%81")
+                                           << QStringLiteral("EU-Ł");
+    QTest::newRow("scheme and host in capitals") << QByteArray("Blizzard-Hearthstone://LOCALHOST:0/?ST=EU-FICTIONAL-2")
+                                                 << QStringLiteral("EU-FICTIONAL-2");
+    QTest::newRow("no port, no slash") << QByteArray("blizzard-hearthstone://localhost?ST=EU-FICTIONAL-3")
+                                       << QStringLiteral("EU-FICTIONAL-3");
+    QTest::newRow("fragment ignored") << QByteArray("blizzard-hearthstone://localhost:0/?ST=EU-FICTIONAL-4#ST=x")
+                                      << QStringLiteral("EU-FICTIONAL-4");
+    QTest::newRow("empty fields skipped") << QByteArray("blizzard-hearthstone://localhost:0/?&&ST=EU-FICTIONAL-5&")
+                                          << QStringLiteral("EU-FICTIONAL-5");
+    QTest::newRow("encoded field name") << QByteArray("blizzard-hearthstone://localhost:0/?S%54=EU-FICTIONAL-6")
+                                        << QStringLiteral("EU-FICTIONAL-6");
+}
+
+void TestGame::callbackAccepted()
+{
+    QFETCH(QByteArray, url);
+    QFETCH(QString, token);
+    const auto parsed = tokenFromCallback(url);
+    QVERIFY2(parsed.ok(), parsed.ok() ? "" : qPrintable(parsed.failure().message));
+    QCOMPARE(QString::fromUtf8(reinterpret_cast<const char *>(parsed->utf8ForEncryption().data()),
+                               static_cast<qsizetype>(parsed->size())),
+             token);
+}
+
+void TestGame::callbackRefused_data()
+{
+    QTest::addColumn<QByteArray>("url");
+    QTest::addColumn<GameError>("kind");
+
+    const QByteArray base = "blizzard-hearthstone://localhost:0/?";
+    QTest::newRow("no ST") << base + "accountId=17&flow_type=x" << GameError::NotFound;
+    QTest::newRow("only STT") << base + "STT=EU-FICTIONAL" << GameError::NotFound;
+    QTest::newRow("empty ST") << base + "ST=&accountId=1" << GameError::NotFound;
+    QTest::newRow("ST without value") << base + "ST" << GameError::NotFound;
+    QTest::newRow("no query") << QByteArray("blizzard-hearthstone://localhost:0/") << GameError::NotFound;
+    QTest::newRow("ST only in fragment") << base + "a=1#ST=EU-FICTIONAL" << GameError::NotFound;
+    QTest::newRow("ST twice") << base + "ST=EU-ONE&ST=EU-TWO" << GameError::Ambiguous;
+    QTest::newRow("ST twice, one empty") << base + "ST=&ST=EU-TWO" << GameError::Ambiguous;
+    QTest::newRow("bad escape") << base + "ST=EU-%G1" << GameError::Malformed;
+    QTest::newRow("truncated escape") << base + "ST=EU-%4" << GameError::Malformed;
+    QTest::newRow("escaped newline") << base + "ST=EU-A%0AB" << GameError::Malformed;
+    QTest::newRow("escaped NUL") << base + "ST=EU-A%00B" << GameError::Malformed;
+    QTest::newRow("not UTF-8") << base + "ST=EU-%FF" << GameError::Malformed;
+    QTest::newRow("raw space") << base + "ST=EU A" << GameError::Malformed;
+    QTest::newRow("raw non-ASCII") << base + "ST=EU-\xc5\x81" << GameError::Malformed;
+    QTest::newRow("bad escape in a name") << base + "%ZZ=1&ST=EU-A" << GameError::Malformed;
+    QTest::newRow("token too long") << base + "ST=" + QByteArray(int(maxTokenLength) + 1, 'A') << GameError::TooLarge;
+    QTest::newRow("address too long") << base + "x=" + QByteArray(int(maxCallbackLength), 'A') + "&ST=EU-A"
+                                      << GameError::TooLarge;
+    // Card doc-7, check 2: a foreign host, the HTTPS login page with the
+    // same parameter, and the account-linking page are no callbacks.
+    QTest::newRow("foreign host") << QByteArray("blizzard-hearthstone://evil.example:0/?ST=EU-A")
+                                  << GameError::NotCallback;
+    QTest::newRow("other port") << QByteArray("blizzard-hearthstone://localhost:1/?ST=EU-A") << GameError::NotCallback;
+    QTest::newRow("user info") << QByteArray("blizzard-hearthstone://x@localhost:0/?ST=EU-A") << GameError::NotCallback;
+    QTest::newRow("other path") << QByteArray("blizzard-hearthstone://localhost:0/login?ST=EU-A")
+                                << GameError::NotCallback;
+    QTest::newRow("login page over HTTPS")
+        << QByteArray("https://battle.net/login/?ref=blizzard-hearthstone://localhost:0/&app=wtcg&ST=EU-A")
+        << GameError::NotCallback;
+    QTest::newRow("account linking page") << QByteArray("https://account.battle.net/creation/flow/linking?ST=EU-A")
+                                          << GameError::NotCallback;
+    QTest::newRow("unconfirmed wtcg alias") << QByteArray("wtcg://localhost:0/?ST=EU-A") << GameError::NotCallback;
+    QTest::newRow("no scheme") << QByteArray("localhost:0/?ST=EU-A") << GameError::NotCallback;
+    QTest::newRow("empty") << QByteArray() << GameError::NotCallback;
+}
+
+void TestGame::callbackRefused()
+{
+    QFETCH(QByteArray, url);
+    QFETCH(GameError, kind);
+    const auto parsed = tokenFromCallback(url);
+    QVERIFY(!parsed.ok());
+    QCOMPARE(nameOf(parsed.failure().kind), nameOf(kind));
+}
+
+void TestGame::gameUserResolution()
+{
+    // Card doc-7, fact 4: USER when set (even empty), else pw_name, else
+    // "somebody"; USERNAME plays no part (it is not even an input).
+    auto fromUser = gameUserFrom(QByteArray("fixture-11"), QByteArray("passwd-name"));
+    QVERIFY(fromUser.ok());
+    QCOMPARE(fromUser->name(), QStringLiteral("fixture-11"));
+    QVERIFY(fromUser->source() == GameUser::Source::UserVariable);
+
+    auto empty = gameUserFrom(QByteArray(""), QByteArray("passwd-name"));
+    QVERIFY(empty.ok());
+    QCOMPARE(empty->name(), QString());
+    QVERIFY(empty->source() == GameUser::Source::UserVariable);
+
+    auto fromPasswd = gameUserFrom(std::nullopt, QByteArray("zażółć"));
+    QVERIFY(fromPasswd.ok());
+    QCOMPARE(fromPasswd->name(), QStringLiteral("zażółć"));
+    QVERIFY(fromPasswd->source() == GameUser::Source::PasswdEntry);
+
+    auto fallback = gameUserFrom(std::nullopt, std::nullopt);
+    QVERIFY(fallback.ok());
+    QCOMPARE(fallback->name(), QStringLiteral("somebody"));
+    QVERIFY(fallback->source() == GameUser::Source::Fallback);
+
+    auto notUtf8 = gameUserFrom(QByteArray("bad-\xff"), std::nullopt);
+    QVERIFY(!notUtf8.ok());
+    QVERIFY(notUtf8.failure().kind == GameError::Unsupported);
+
+    // This process: whatever it resolves to is what the game would see.
+    const auto current = currentGameUser();
+    QVERIFY(current.ok());
+    if (qEnvironmentVariableIsSet("USER"))
+        QCOMPARE(current->name(), qEnvironmentVariable("USER"));
+
+    QVERIFY(!makeGameProfile(QStringLiteral("relative/game"), QStringLiteral("/tmp/home"), fallback.value()).ok());
+    auto clean = makeGameProfile(QStringLiteral("/tmp/x/../game/"), QStringLiteral("/tmp/home//"), fallback.value());
+    QVERIFY(clean.ok());
+    QCOMPARE(clean->gameDirectory, QStringLiteral("/tmp/game"));
+    QCOMPARE(clean->homeRoot, QStringLiteral("/tmp/home"));
+}
+
+void TestGame::tokenFileModeAndAtomicity()
+{
+    for (const mode_t mask : {mode_t(0), mode_t(077), mode_t(0277)}) {
+        // The directory first: under umask 0277 it would itself be read-only.
+        QTemporaryDir game;
+        const UmaskScope umaskScope(mask);
+        const GameProfile profile = profileFor(game.path(), game.path(), QStringLiteral("fixture-11"));
+        auto token = tokenFromCallback(callbackFor(QStringLiteral("EU-FICTIONAL-MODE")));
+        QVERIFY(token.ok());
+        const auto written = writeTokenFile(profile, token.value());
+        QVERIFY2(written.ok(), written.ok() ? "" : qPrintable(written.failure().message));
+        // 0600 whatever the umask: neither wider nor narrower.
+        QCOMPARE(modeOf(tokenFilePath(game.path())), mode_t(0600));
+        // No temporary file is left next to it.
+        QCOMPARE(QDir(game.path()).entryList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot),
+                 QStringList{QStringLiteral("token")});
+    }
+}
+
+void TestGame::tokenFileReplacesSymlink()
+{
+    QTemporaryDir game;
+    QTemporaryDir elsewhere;
+    const QString victim = elsewhere.filePath(QStringLiteral("victim"));
+    QVERIFY(writeRaw(victim, "untouched\n"));
+    QVERIFY(QFile::link(victim, tokenFilePath(game.path())));
+
+    const GameProfile profile = profileFor(game.path(), game.path(), QStringLiteral("fixture-11"));
+    auto token = tokenFromCallback(callbackFor(QStringLiteral("EU-FICTIONAL-LINK")));
+    QVERIFY(token.ok());
+    QVERIFY(writeTokenFile(profile, token.value()).ok());
+
+    QCOMPARE(readAll(victim), QByteArray("untouched\n"));
+    QVERIFY(!isSymlink(tokenFilePath(game.path())));
+    QCOMPARE(modeOf(tokenFilePath(game.path())), mode_t(0600));
+    QCOMPARE(decrypt(readAll(tokenFilePath(game.path())), u"fixture-11"), QStringLiteral("EU-FICTIONAL-LINK"));
+}
+
+void TestGame::tokenFileFailureKeepsOldFile()
+{
+    auto token = tokenFromCallback(callbackFor(QStringLiteral("EU-FICTIONAL-OLD")));
+    QVERIFY(token.ok());
+
+    // No game directory: nothing is created anywhere.
+    QTemporaryDir parent;
+    const QString missing = parent.filePath(QStringLiteral("missing"));
+    const GameProfile nowhere = profileFor(missing, parent.path(), QStringLiteral("fixture-11"));
+    const auto noDirectory = writeTokenFile(nowhere, token.value());
+    QVERIFY(!noDirectory.ok());
+    QVERIFY(noDirectory.failure().kind == GameError::NotFound);
+    QVERIFY(!QFileInfo::exists(missing));
+
+    // The token path is a directory: rename fails, the temporary file goes.
+    QTemporaryDir blocked;
+    QVERIFY(QDir(blocked.path()).mkdir(QStringLiteral("token")));
+    const GameProfile intoDirectory = profileFor(blocked.path(), blocked.path(), QStringLiteral("fixture-11"));
+    const auto isDirectory = writeTokenFile(intoDirectory, token.value());
+    QVERIFY(!isDirectory.ok());
+    QVERIFY(isDirectory.failure().kind == GameError::FileError);
+    QCOMPARE(QDir(blocked.path()).entryList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot),
+             QStringList{QStringLiteral("token")});
+
+    // A directory that cannot be written: the old file stays as it was.
+    if (::geteuid() == 0)
+        QSKIP("running as root: permissions do not stop writes");
+    QTemporaryDir game;
+    const GameProfile profile = profileFor(game.path(), game.path(), QStringLiteral("fixture-11"));
+    QVERIFY(writeTokenFile(profile, token.value()).ok());
+    const QByteArray before = readAll(tokenFilePath(game.path()));
+    QVERIFY(QFile::setPermissions(game.path(), QFileDevice::ReadOwner | QFileDevice::ExeOwner));
+    auto second = tokenFromCallback(callbackFor(QStringLiteral("EU-FICTIONAL-NEW")));
+    QVERIFY(second.ok());
+    const auto refused = writeTokenFile(profile, second.value());
+    QVERIFY(QFile::setPermissions(game.path(),
+                                  QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+    QVERIFY(!refused.ok());
+    QVERIFY(refused.failure().kind == GameError::FileError);
+    QCOMPARE(readAll(tokenFilePath(game.path())), before);
+}
+
+void TestGame::accountChangeReplacesFile()
+{
+    // Card doc-7, check 5: a successful login for account B replaces A's
+    // file in one step; a cancelled one (no callback, so no token) leaves it.
+    QTemporaryDir game;
+    const GameProfile profile = profileFor(game.path(), game.path(), QStringLiteral("fixture-11"));
+    auto first = tokenFromCallback(callbackFor(QStringLiteral("EU-FICTIONAL-ACCOUNT-A")));
+    QVERIFY(first.ok());
+    QVERIFY(writeTokenFile(profile, first.value()).ok());
+    const QByteArray accountA = readAll(tokenFilePath(game.path()));
+
+    QVERIFY(!tokenFromCallback("https://account.battle.net/creation/flow/linking").ok());
+    QCOMPARE(readAll(tokenFilePath(game.path())), accountA);
+
+    auto second = tokenFromCallback(callbackFor(QStringLiteral("EU-FICTIONAL-ACCOUNT-B")));
+    QVERIFY(second.ok());
+    QVERIFY(writeTokenFile(profile, second.value()).ok());
+    QCOMPARE(decrypt(readAll(tokenFilePath(game.path())), u"fixture-11"), QStringLiteral("EU-FICTIONAL-ACCOUNT-B"));
+}
+
+void TestGame::logoutAndPresence()
+{
+    QTemporaryDir game;
+    const QString path = tokenFilePath(game.path());
+    QVERIFY(!tokenFilePresent(game.path()));
+
+    const GameProfile profile = profileFor(game.path(), game.path(), QStringLiteral("fixture-11"));
+    auto token = tokenFromCallback(callbackFor(QStringLiteral("EU-FICTIONAL-LOGOUT")));
+    QVERIFY(token.ok());
+    QVERIFY(writeTokenFile(profile, token.value()).ok());
+    QVERIFY(tokenFilePresent(game.path()));
+
+    // The check never opens the file: it still answers for one nobody may
+    // read.
+    QVERIFY(QFile::setPermissions(path, QFileDevice::Permissions()));
+    QVERIFY(tokenFilePresent(game.path()));
+
+    QVERIFY(removeTokenFile(game.path()).ok());
+    QVERIFY(!QFileInfo::exists(path));
+    QVERIFY(!tokenFilePresent(game.path()));
+    // Logging out twice is fine.
+    QVERIFY(removeTokenFile(game.path()).ok());
+
+    // Things that are not a token.
+    QVERIFY(writeRaw(path, QByteArray()));
+    QVERIFY(!tokenFilePresent(game.path()));
+    QVERIFY(writeRaw(path, QByteArray(17, 'x')));
+    QVERIFY(!tokenFilePresent(game.path()));
+    QVERIFY(QFile::remove(path));
+    QTemporaryDir elsewhere;
+    const QString target = elsewhere.filePath(QStringLiteral("t"));
+    QVERIFY(writeRaw(target, QByteArray(32, 'x')));
+    QVERIFY(QFile::link(target, path));
+    QVERIFY(!tokenFilePresent(game.path()));
+    // Logout removes the link, not what it points to.
+    QVERIFY(removeTokenFile(game.path()).ok());
+    QVERIFY(!isSymlink(path));
+    QCOMPARE(readAll(target), QByteArray(32, 'x'));
+    QVERIFY(QDir(game.path()).mkdir(QStringLiteral("token")));
+    QVERIFY(!tokenFilePresent(game.path()));
+    QVERIFY(!removeTokenFile(game.path()).ok());
+}
+
+void TestGame::noTokenInAnyEmittedString()
+{
+    // Every failure the token code can report, each made with input holding
+    // the marker token. No message may hold the token in any spelling.
+    const QString marker = QStringLiteral("EU-SECRET-MARKER-7f3a9c");
+    const QByteArray encoded = QUrl::toPercentEncoding(marker);
+    QStringList messages;
+    auto note = [&](const Failure &failure) {
+        messages << failure.message << nameOf(failure.kind);
+    };
+
+    const QByteArray base = "blizzard-hearthstone://localhost:0/?";
+    const QList<QByteArray> refused = {
+        "https://battle.net/login/?ST=" + encoded,
+        "blizzard-hearthstone://evil.example/?ST=" + encoded,
+        "blizzard-hearthstone://localhost:0/other?ST=" + encoded,
+        base + "ST=" + encoded + "&ST=" + encoded,
+        base + "ST=" + encoded + "%G1",
+        base + "ST=" + encoded + "%0A",
+        base + "ST=" + encoded + "%FF",
+        base + "ST=" + encoded + " x",
+        base + "STT=" + encoded,
+        base + "%Z" + encoded + "=1",
+        base + "ST=" + encoded + QByteArray(int(maxTokenLength), 'A'),
+        base + "x=" + QByteArray(int(maxCallbackLength), 'A') + "&ST=" + encoded,
+    };
+    for (const QByteArray &url : refused) {
+        const auto parsed = tokenFromCallback(url);
+        QVERIFY(!parsed.ok());
+        note(parsed.failure());
+    }
+
+    auto token = tokenFromCallback(base + "ST=" + encoded);
+    QVERIFY(token.ok());
+    const auto encrypted = encryptToken(token.value(), u"fixture-11");
+    QVERIFY(encrypted.ok());
+    const QByteArray cipherHex = hex(encrypted->bytes());
+
+    QTemporaryDir parent;
+    note(writeTokenFile(profileFor(parent.filePath(QStringLiteral("missing")), parent.path(),
+                                   QStringLiteral("fixture-11")),
+                        token.value())
+             .failure());
+    QTemporaryDir blocked;
+    QVERIFY(QDir(blocked.path()).mkdir(QStringLiteral("token")));
+    note(writeTokenFile(profileFor(blocked.path(), blocked.path(), QStringLiteral("fixture-11")), token.value())
+             .failure());
+    note(removeTokenFile(blocked.path()).failure());
+    if (::geteuid() != 0) {
+        QTemporaryDir readOnly;
+        QVERIFY(QFile::setPermissions(readOnly.path(), QFileDevice::ReadOwner | QFileDevice::ExeOwner));
+        const auto failure =
+            writeTokenFile(profileFor(readOnly.path(), readOnly.path(), QStringLiteral("fixture-11")), token.value());
+        QVERIFY(QFile::setPermissions(readOnly.path(),
+                                      QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        QVERIFY(!failure.ok());
+        note(failure.failure());
+    }
+
+    QVERIFY(messages.size() >= 2 * (refused.size() + 3));
+    for (const QString &message : std::as_const(messages)) {
+        QVERIFY2(!message.contains(marker, Qt::CaseInsensitive), qPrintable(QStringLiteral("token in: ") + message.left(40)));
+        QVERIFY(!message.contains(QString::fromLatin1(encoded), Qt::CaseInsensitive));
+        QVERIFY(!message.contains(QString::fromLatin1(cipherHex), Qt::CaseInsensitive));
+        QVERIFY(!message.contains(QStringLiteral("SECRET-MARKER")));
+    }
+}
+
+// --- Task 31 ------------------------------------------------------------
+
+void TestGame::clientConfigMatchesReference()
+{
+    const auto text = clientConfigText(Region::Eu, u"enUS", {});
+    QVERIFY(text.ok());
+    QCOMPARE(text.value(), referenceClientConfig);
+
+    const QString reference = sourcePath("reference/game/client.config");
+    if (!QFileInfo::exists(reference))
+        QSKIP("reference/game/client.config is not here (it is not in git); compared with the embedded copy only");
+    QCOMPARE(text.value(), readAll(reference));
+
+    // Written to a game directory, the file is byte for byte the same.
+    QTemporaryDir game;
+    QVERIFY(writeClientConfig(game.path(), Region::Eu, u"enUS").ok());
+    QCOMPARE(readAll(clientConfigPath(game.path())), readAll(reference));
+    QCOMPARE(modeOf(clientConfigPath(game.path())), mode_t(0644));
+}
+
+void TestGame::clientConfigRegions()
+{
+    const struct {
+        const char *name;
+        Region region;
+        const char *host;
+    } regions[] = {{"eu", Region::Eu, "eu.actual.battle.net"},
+                   {"us", Region::Us, "us.actual.battle.net"},
+                   {"kr", Region::Kr, "kr.actual.battle.net"}};
+    for (const auto &entry : regions) {
+        QVERIFY(regionFromName(QString::fromLatin1(entry.name)) == entry.region);
+        QCOMPARE(nameOf(entry.region), QLatin1StringView(entry.name));
+        const auto text = clientConfigText(entry.region, u"koKR", {});
+        QVERIFY(text.ok());
+        QCOMPARE(text.value(), QByteArray("Aurora.ClientCheck=false\nAurora.Env.Override=1\nAurora.Env=") +
+                                   entry.host + "\nLocalization.Locale=koKR\n");
+    }
+    for (const QString &locale : knownLocales())
+        QVERIFY(clientConfigText(Region::Us, locale, {}).ok());
+    QCOMPARE(knownLocales().size(), 15);
+}
+
+void TestGame::clientConfigRefusesUnknownValues()
+{
+    QVERIFY(!regionFromName(u"EU"));
+    QVERIFY(!regionFromName(u"cn"));
+    QVERIFY(!regionFromName(u""));
+    for (const QString &locale : {QStringLiteral("enus"), QStringLiteral("xxXX"), QStringLiteral(""),
+                                  QStringLiteral("enUS\nAurora.Env=evil")}) {
+        const auto text = clientConfigText(Region::Eu, locale, {});
+        QVERIFY(!text.ok());
+        QVERIFY(text.failure().kind == GameError::Unsupported);
+    }
+    QTemporaryDir game;
+    QVERIFY(!writeClientConfig(game.path(), Region::Eu, u"xxXX").ok());
+    QVERIFY(!QFileInfo::exists(clientConfigPath(game.path())));
+}
+
+void TestGame::clientConfigKeepsUserEntries()
+{
+    const QByteArray existing = "Aurora.ClientCheck=false\n"
+                                "Aurora.Env.Override=1\n"
+                                "Aurora.Env=eu.actual.battle.net\n"
+                                "Localization.Locale=enUS\n"
+                                "Aurora.Port=1119\r\n"
+                                "\n"
+                                " aurora.env = custom.example\n"
+                                "Localization.OverrideBnetLocale=true\n"
+                                "a line without an equals sign\n"
+                                "Aurora.Env.DisableOverrideOnDevices=1";
+    const QByteArray expected = "Aurora.ClientCheck=false\n"
+                                "Aurora.Env.Override=1\n"
+                                "Aurora.Env=us.actual.battle.net\n"
+                                "Localization.Locale=deDE\n"
+                                "Aurora.Port=1119\n"
+                                "Localization.OverrideBnetLocale=true\n"
+                                "a line without an equals sign\n"
+                                "Aurora.Env.DisableOverrideOnDevices=1\n";
+    const auto text = clientConfigText(Region::Us, u"deDE", existing);
+    QVERIFY(text.ok());
+    QCOMPARE(text.value(), expected);
+
+    // Regenerating again changes nothing; switching back keeps the extras.
+    const auto again = clientConfigText(Region::Us, u"deDE", text.value());
+    QVERIFY(again.ok());
+    QCOMPARE(again.value(), expected);
+    const auto back = clientConfigText(Region::Eu, u"enUS", again.value());
+    QVERIFY(back.ok());
+    QCOMPARE(back.value(), referenceClientConfig + "Aurora.Port=1119\nLocalization.OverrideBnetLocale=true\n"
+                                                   "a line without an equals sign\n"
+                                                   "Aurora.Env.DisableOverrideOnDevices=1\n");
+
+    // The same through the file.
+    QTemporaryDir game;
+    QVERIFY(writeRaw(clientConfigPath(game.path()), existing));
+    QVERIFY(writeClientConfig(game.path(), Region::Us, u"deDE").ok());
+    QCOMPARE(readAll(clientConfigPath(game.path())), expected);
+
+    // Too large to be a client.config: refused, the file is left alone.
+    const QByteArray huge(int(maxClientConfigSize) + 1, 'x');
+    QVERIFY(writeRaw(clientConfigPath(game.path()), huge));
+    const auto refused = writeClientConfig(game.path(), Region::Eu, u"enUS");
+    QVERIFY(!refused.ok());
+    QVERIFY(refused.failure().kind == GameError::TooLarge);
+    QCOMPARE(readAll(clientConfigPath(game.path())).size(), huge.size());
+}
+
+void TestGame::clientConfigWriteIsAtomicAndReplacesSymlink()
+{
+    const UmaskScope umaskScope(077);
+    QTemporaryDir game;
+    QTemporaryDir elsewhere;
+    const QString victim = elsewhere.filePath(QStringLiteral("victim"));
+    QVERIFY(writeRaw(victim, "Aurora.Port=1\n"));
+    QVERIFY(QFile::link(victim, clientConfigPath(game.path())));
+
+    QVERIFY(writeClientConfig(game.path(), Region::Eu, u"enUS").ok());
+    // The link's target was read for the user's entries but not written.
+    QCOMPARE(readAll(victim), QByteArray("Aurora.Port=1\n"));
+    QVERIFY(!isSymlink(clientConfigPath(game.path())));
+    QCOMPARE(readAll(clientConfigPath(game.path())), referenceClientConfig + "Aurora.Port=1\n");
+    QCOMPARE(modeOf(clientConfigPath(game.path())), mode_t(0644));
+    QCOMPARE(QDir(game.path()).entryList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot),
+             QStringList{QStringLiteral("client.config")});
+
+    QVERIFY(!writeClientConfig(game.filePath(QStringLiteral("missing")), Region::Eu, u"enUS").ok());
+}
+
+void TestGame::gameHomeLayout()
+{
+    const UmaskScope umaskScope(0);
+    QTemporaryDir data;
+    const QString root = data.filePath(QStringLiteral("tavern/home"));
+    const auto prepared = prepareGameHome(root);
+    QVERIFY(prepared.ok());
+    QCOMPARE(prepared->home, root);
+    QCOMPARE(prepared->configHome, root + QStringLiteral("/.config"));
+    QCOMPARE(prepared->cacheHome, root + QStringLiteral("/.cache"));
+    QCOMPARE(prepared->dataHome, root + QStringLiteral("/.local/share"));
+    QCOMPARE(prepared->stateHome, root + QStringLiteral("/.local/state"));
+    for (const QString &directory : {data.filePath(QStringLiteral("tavern")), root, prepared->configHome,
+                                     prepared->cacheHome, root + QStringLiteral("/.local"), prepared->dataHome,
+                                     prepared->stateHome}) {
+        QVERIFY2(QFileInfo(directory).isDir(), qPrintable(directory));
+        QCOMPARE(modeOf(directory), mode_t(0700));
+    }
+    // Preparing again is harmless.
+    QVERIFY(prepareGameHome(root + QStringLiteral("/")).ok());
+
+    QVERIFY(writeRaw(data.filePath(QStringLiteral("file")), "x"));
+    const auto inTheWay = prepareGameHome(data.filePath(QStringLiteral("file")));
+    QVERIFY(!inTheWay.ok());
+    QVERIFY(inTheWay.failure().kind == GameError::FileError);
+    QVERIFY(!prepareGameHome(QStringLiteral("relative/home")).ok());
+}
+
+void TestGame::gameLaunchEnvironment()
+{
+    QProcessEnvironment session;
+    session.insert(QStringLiteral("HOME"), QStringLiteral("/home/owner"));
+    session.insert(QStringLiteral("XDG_CONFIG_HOME"), QStringLiteral("/home/owner/.config"));
+    session.insert(QStringLiteral("XDG_STATE_HOME"), QStringLiteral("/home/owner/.local/state"));
+    session.insert(QStringLiteral("USER"), QStringLiteral("owner"));
+    session.insert(QStringLiteral("DISPLAY"), QStringLiteral(":0"));
+    session.insert(QStringLiteral("WAYLAND_DISPLAY"), QStringLiteral("wayland-1"));
+    session.insert(QStringLiteral("XDG_RUNTIME_DIR"), QStringLiteral("/run/user/1000"));
+    session.insert(QStringLiteral("PATH"), QStringLiteral("/usr/bin"));
+
+    const GameProfile profile =
+        profileFor(QStringLiteral("/data/tavern/game"), QStringLiteral("/data/tavern/home"), QStringLiteral("fixture-11"));
+    const GameLaunch launch = gameLaunch(profile, session);
+    QCOMPARE(launch.program, QStringLiteral("/data/tavern/game/Bin/Hearthstone.x86_64"));
+    QCOMPARE(launch.workingDirectory, QStringLiteral("/data/tavern/game"));
+    QVERIFY(launch.arguments.isEmpty());
+
+    const QProcessEnvironment &environment = launch.environment;
+    QCOMPARE(environment.value(QStringLiteral("HOME")), QStringLiteral("/data/tavern/home"));
+    QCOMPARE(environment.value(QStringLiteral("XDG_CONFIG_HOME")), QStringLiteral("/data/tavern/home/.config"));
+    QCOMPARE(environment.value(QStringLiteral("XDG_CACHE_HOME")), QStringLiteral("/data/tavern/home/.cache"));
+    QCOMPARE(environment.value(QStringLiteral("XDG_DATA_HOME")), QStringLiteral("/data/tavern/home/.local/share"));
+    QCOMPARE(environment.value(QStringLiteral("XDG_STATE_HOME")), QStringLiteral("/data/tavern/home/.local/state"));
+    QCOMPARE(environment.value(QStringLiteral("USER")), QStringLiteral("fixture-11"));
+    QCOMPARE(environment.value(QStringLiteral("DISPLAY")), QStringLiteral(":0"));
+    QCOMPARE(environment.value(QStringLiteral("WAYLAND_DISPLAY")), QStringLiteral("wayland-1"));
+    QCOMPARE(environment.value(QStringLiteral("XDG_RUNTIME_DIR")), QStringLiteral("/run/user/1000"));
+    QCOMPARE(environment.value(QStringLiteral("PATH")), QStringLiteral("/usr/bin"));
+    QCOMPARE(environment.keys().size(), session.keys().size() + 2);
+
+    // An empty USER is a value, not an absence: it is passed on as empty.
+    const GameLaunch empty = gameLaunch(profileFor(QStringLiteral("/g"), QStringLiteral("/h"), QString()), session);
+    QVERIFY(empty.environment.contains(QStringLiteral("USER")));
+    QCOMPARE(empty.environment.value(QStringLiteral("USER"), QStringLiteral("<absent>")), QString());
+}
+
+void TestGame::launchAndTokenAgreeOnUser()
+{
+    // The game derives the key from the USER it is started with; the file
+    // written for the same profile must decrypt with exactly that USER.
+    QProcessEnvironment session;
+    session.insert(QStringLiteral("USER"), QStringLiteral("someone-else"));
+    QTemporaryDir game;
+    QTemporaryDir home;
+    const GameProfile profile = profileFor(game.path(), home.path(), QStringLiteral("Józef-Łódź-fikcja-11"));
+    auto token = tokenFromCallback(callbackFor(QStringLiteral("US-FICTIONAL-SECOND-VECTOR-000000000001")));
+    QVERIFY(token.ok());
+    QVERIFY(writeTokenFile(profile, token.value()).ok());
+
+    const GameLaunch launch = gameLaunch(profile, session);
+    const QString gameUser = launch.environment.value(QStringLiteral("USER"));
+    QCOMPARE(gameUser, QStringLiteral("Józef-Łódź-fikcja-11"));
+    const QByteArray file = readAll(tokenFilePath(launch.workingDirectory));
+    QCOMPARE(decrypt(file, gameUser), QStringLiteral("US-FICTIONAL-SECOND-VECTOR-000000000001"));
+    // With the session's own name it would not decrypt to the token.
+    QVERIFY(decrypt(file, u"someone-else") != QStringLiteral("US-FICTIONAL-SECOND-VECTOR-000000000001"));
+}
+
+void TestGame::graphicsQualityDefault_data()
+{
+    QTest::addColumn<bool>("exists");
+    QTest::addColumn<QByteArray>("existing");
+    QTest::addColumn<bool>("changes");
+    QTest::addColumn<QByteArray>("expected");
+
+    QTest::newRow("no file") << false << QByteArray() << true << QByteArray("graphicsquality=0\n");
+    QTest::newRow("empty file") << true << QByteArray() << true << QByteArray("graphicsquality=0\n");
+    QTest::newRow("fresh first-start file")
+        << true << QByteArray("clientOptionsVersion=2\nlaunchCount=1\nExceptionHash=\n") << true
+        << QByteArray("clientOptionsVersion=2\nlaunchCount=1\nExceptionHash=\ngraphicsquality=0\n");
+    QTest::newRow("no final line end") << true << QByteArray("launchCount=1") << true
+                                       << QByteArray("launchCount=1\ngraphicsquality=0\n");
+    QTest::newRow("user chose High") << true << QByteArray("a=1\ngraphicsquality=2\nb=2\n") << false << QByteArray();
+    QTest::newRow("user chose Medium, other case") << true << QByteArray("GraphicsQuality = 1\n") << false
+                                                   << QByteArray();
+    QTest::newRow("unknown value is still a choice") << true << QByteArray("graphicsquality=7\n") << false
+                                                     << QByteArray();
+    QTest::newRow("empty value replaced in place")
+        << true << QByteArray("a=1\r\ngraphicsquality=\r\nb=2\r\n") << true
+        << QByteArray("a=1\r\ngraphicsquality=0\r\nb=2\r\n");
+    QTest::newRow("empty value on the last line") << true << QByteArray("a=1\ngraphicsquality=") << true
+                                                  << QByteArray("a=1\ngraphicsquality=0");
+    QTest::newRow("empty and chosen") << true << QByteArray("graphicsquality=\ngraphicsquality=1\n") << false
+                                      << QByteArray();
+    QTest::newRow("similar key is not it") << true << QByteArray("graphicsqualityX=2\n") << true
+                                           << QByteArray("graphicsqualityX=2\ngraphicsquality=0\n");
+}
+
+void TestGame::graphicsQualityDefault()
+{
+    QFETCH(bool, exists);
+    QFETCH(QByteArray, existing);
+    QFETCH(bool, changes);
+    QFETCH(QByteArray, expected);
+    const auto updated = optionsWithDefaultQuality(exists ? std::optional<QByteArray>(existing) : std::nullopt);
+    QCOMPARE(updated.has_value(), changes);
+    if (changes)
+        QCOMPARE(*updated, expected);
+}
+
+void TestGame::graphicsQualityFile()
+{
+    QTemporaryDir data;
+    const auto home = prepareGameHome(data.path());
+    QVERIFY(home.ok());
+    const QString options = optionsFilePath(home.value());
+    QCOMPARE(options, data.path() + QStringLiteral("/Library/Preferences/Blizzard/Hearthstone/options.txt"));
+
+    // First start: the directory and the file are created with Low.
+    const auto first = ensureDefaultGraphicsQuality(home.value());
+    QVERIFY(first.ok());
+    QVERIFY(first.value() == GraphicsQualityChange::SetToLow);
+    QCOMPARE(readAll(options), QByteArray("graphicsquality=0\n"));
+
+    // The user picks High in the game; Tavern leaves it, byte for byte.
+    const QByteArray chosen = "launchCount=3\ngraphicsquality=2\nsound=True\n";
+    QVERIFY(writeRaw(options, chosen));
+    const auto second = ensureDefaultGraphicsQuality(home.value());
+    QVERIFY(second.ok());
+    QVERIFY(second.value() == GraphicsQualityChange::Kept);
+    QCOMPARE(readAll(options), chosen);
+}
+
+QTEST_GUILESS_MAIN(TestGame)
+#include "tst_game.moc"
