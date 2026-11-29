@@ -58,7 +58,12 @@ int runWindow(int &argc, char **argv, const std::function<std::unique_ptr<Backen
     // Matches the window to tavern.desktop, so the compositor (Wayland app
     // id) and the launcher pick up the installed icon.
     app.setDesktopFileName("tavern");
-    app.setWindowIcon(QIcon::fromTheme("tavern", QIcon(":/tavern/app/icons/tavern.svg")));
+    // The installed theme icon (hicolor/*/apps/tavern) when there is one;
+    // else the PNG exports compiled in, which need no SVG icon plugin.
+    QIcon builtIn;
+    for (const int size : {32, 64, 128, 256})
+        builtIn.addFile(QStringLiteral(":/tavern/app/icons/tavern-%1.png").arg(size), QSize(size, size));
+    app.setWindowIcon(QIcon::fromTheme("tavern", builtIn));
 
     // Installed before anything is translated.
     Translator translator;

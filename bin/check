@@ -8,6 +8,7 @@
 #   +  window    the window's tests and screenshots, from that run
 #   3. sanitize  clean build and the same tests under AddressSanitizer and
 #                UndefinedBehaviorSanitizer (separate build directory)
+#   +  package   bin/install --lint: PKGBUILD, desktop entry, packaged files
 #   +  killtest  tests/install/kill-test --rounds 5 (KILL_ROUNDS) against the
 #                clean build
 #   4. fuzz      every libFuzzer harness (byte reader, BLTE decoder, text
@@ -142,6 +143,15 @@ if stage stubs "$ROOT/stubs/test" --dir "$CHECK/stubs"; then
     report stubs PASS "$(tail -n 1 "$LOGS/stubs.log") (${elapsed}s)"
 else
     report stubs FAIL "stand-in generator tests failed"
+fi
+
+# The package's recipe, without building a package: the PKGBUILD parses,
+# its version is the program's, the desktop entry is valid and every file it
+# installs exists. The package itself is built by bin/install.
+if stage package "$ROOT/bin/install" --lint; then
+    report package PASS "$(tail -n 1 "$LOGS/package.log") (${elapsed}s)"
+else
+    report package FAIL "pkgbuild/ does not hold together; see bin/install --lint"
 fi
 
 # The kill test (task 27), a short run: SIGKILL at random moments of a first

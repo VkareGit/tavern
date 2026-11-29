@@ -29,6 +29,11 @@
         <file>qml/IllustrationCard.qml</file>
         <file>i18n/en.json</file>
         <file>i18n/pl.json</file>
-        <file>icons/tavern.svg</file>
+        <!-- The drawn icon set (design/icon), the same files the package
+             installs into hicolor. -->
+        <file alias="icons/tavern-32.png">../../design/icon/tavern-32.png</file>
+        <file alias="icons/tavern-64.png">../../design/icon/tavern-64.png</file>
+        <file alias="icons/tavern-128.png">../../design/icon/tavern-128.png</file>
+        <file alias="icons/tavern-256.png">../../design/icon/tavern-256.png</file>
     </qresource>
 </RCC>

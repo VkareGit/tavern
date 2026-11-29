@@ -1,0 +1,16 @@
+[Desktop Entry]
+Type=Application
+Name=Tavern
+Name[pl]=Tavern
+GenericName=Hearthstone Launcher
+GenericName[pl]=Program uruchamiający Hearthstone
+Comment=Install, update and start Hearthstone on Linux
+Comment[pl]=Instaluj, aktualizuj i uruchamiaj Hearthstone na Linuksie
+Keywords=Hearthstone;card;game;launcher;
+Keywords[pl]=Hearthstone;karty;gra;launcher;
+Exec=tavern
+Icon=tavern
+Terminal=false
+Categories=Game;CardGame;
+StartupNotify=true
+StartupWMClass=tavern

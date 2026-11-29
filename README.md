@@ -22,6 +22,47 @@ tavern selftest --game-dir DIR   # start the game headless and check a healthy s
 tavern help                 # every command with its options; --json works for all
 ```
 
+## Install
+
+On Arch or Omarchy, from this checkout:
+
+```sh
+bin/install                # build the package, check it, install it with pacman
+```
+
+It builds `tavern-<version>-1-x86_64.pkg.tar.zst` with `makepkg` (about a
+minute), lists what is in it, runs the unpacked program without a display
+(`tavern version`, `tavern help`, `tavern status --offline`), validates the
+desktop entry, and then runs `sudo pacman -U` on the package and its `-debug`
+package: that is the one place it asks for your password (and `makepkg -s`
+asks too if a dependency is missing). Everything it writes stays in
+`build/makepkg/`. Run it again after any change; the new package replaces
+the old one. `bin/install --no-install` stops before pacman and needs no
+password.
+
+Then start Tavern from the app launcher (Super + Space, "Tavern") or run
+`tavern` in a terminal; the headless commands work the same as from the
+checkout.
+
+The package installs:
+
+| Path | What |
+| --- | --- |
+| `/usr/bin/tavern` | a link to `/usr/lib/tavern/tavern` |
+| `/usr/lib/tavern/tavern` | the program |
+| `/usr/lib/tavern/stubs/` | the stand-in libraries, built when the package is |
+| `/usr/share/applications/tavern.desktop` | the launcher entry |
+| `/usr/share/icons/hicolor/*/apps/tavern.*` | the icon (`design/icon`) |
+| `/usr/share/licenses/tavern/LICENSE` | the licence |
+
+`sudo pacman -R tavern tavern-debug` removes only those files and the debug
+symbols. It leaves everything that is yours, listed in the next section: the
+settings in `~/.config/tavern`; the game, its own home and the game's side
+directory `.hearthstone.tavern` in `~/.local/share/tavern`; and the download
+store in `~/.cache/tavern`. Delete those directories by hand to remove Tavern
+completely (the game folder holds many gigabytes and the login token). An
+upgrade (`bin/install` again) keeps them too.
+
 ## Where Tavern keeps things
 
 | What | Default | Option of `tavern open` |
@@ -30,7 +71,7 @@ tavern help                 # every command with its options; --json works for a
 | Game | `$XDG_DATA_HOME/tavern/hearthstone` | `--game-dir` |
 | The game's own home | `$XDG_DATA_HOME/tavern/game-home` | `--home` |
 | Download store | `$XDG_CACHE_HOME/tavern/store` | `--store` |
-| Stand-in libraries | `stubs/` next to `tavern` | `--stand-ins` |
+| Stand-in libraries | `stubs/` next to the program: `build/stubs` in the checkout, `/usr/lib/tavern/stubs` when installed | `--stand-ins` |
 
 ## How it will work
 
@@ -44,7 +85,9 @@ calls, handles the Battle.net login and starts the game.
 | Path | Contents |
 | --- | --- |
 | `backlog/` | tasks, decisions and documents (Backlog.md) |
-| `bin/` | scripts: `build`, `test`, `check`, `reference-manifest`, `record-fixtures` |
+| `bin/` | scripts: `build`, `test`, `check`, `install`, `reference-manifest`, `record-fixtures` |
+| `pkgbuild/` | the Arch package: `PKGBUILD` and `tavern.desktop` |
+| `design/` | the icon set and the illustrations, drawn for Tavern |
 | `tavern.pro` | top-level qmake project: the engine, the command line, the tests |
 | `common.pri`, `.qmake.conf` | settings every project shares: C++20, warnings as errors, sanitizer switch |
 | `mkspecs/features/` | qmake feature that passes Qt's headers as system headers |

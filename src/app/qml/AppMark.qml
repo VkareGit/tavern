@@ -1,49 +1,25 @@
 import QtQuick
-import QtQuick.Shapes
+import QtQuick.Window
 
-// The app icon, drawn from the same paths as icons/tavern.svg (a test keeps
-// them equal) but in the live accent, so it follows a theme switch like the
-// rest of the window. A placeholder until the icon is settled
-// (task 41).
+// The app icon in the window: the colour icon from design/icon, shown from
+// its PNG exports (no SVG image plugin needed), the smallest one that still
+// has a pixel for every device pixel at this size and the screen's scale.
+// The one-colour variant (tavern-symbolic.svg) was tried here first: at 28
+// px on a scale-1 screen its ace closes up into a blot, while the colour
+// mug still reads as a mug with a card.
 Item {
     id: mark
-    property color color: theme.accent
-    property color ink: Ink.window
     implicitWidth: 28
     implicitHeight: 28
 
-    Rectangle {
+    Image {
+        objectName: "appMarkImage"
+        readonly property var sizes: [32, 64, 128, 256]
+        readonly property int wanted: Math.ceil(Math.max(mark.width, mark.height) * Screen.devicePixelRatio)
         anchors.fill: parent
-        radius: width * 14 / 64
-        color: mark.color
-    }
-    Shape {
-        width: 64
-        height: 64
-        preferredRendererType: Shape.CurveRenderer
-        transform: Scale { xScale: mark.width / 64; yScale: mark.height / 64 }
-        ShapePath {
-            strokeWidth: -1
-            fillColor: mark.ink
-            PathSvg { path: "M17 27h24v18a7 7 0 0 1-7 7H24a7 7 0 0 1-7-7z" }
-        }
-        ShapePath {
-            strokeWidth: -1
-            fillColor: mark.ink
-            PathSvg { path: "M15 28a6 6 0 0 1 7-8a7 7 0 0 1 12-2a6 6 0 0 1 9 6a4 4 0 0 1 0 4z" }
-        }
-        ShapePath {
-            strokeColor: mark.ink
-            strokeWidth: 4
-            fillColor: "transparent"
-            PathSvg { path: "M41 32h4a5 5 0 0 1 5 5v4a5 5 0 0 1-5 5h-4" }
-        }
-        ShapePath {
-            strokeColor: mark.color
-            strokeWidth: 2.5
-            capStyle: ShapePath.RoundCap
-            fillColor: "transparent"
-            PathSvg { path: "M25 33v12M33 33v12" }
-        }
+        source: "qrc:/tavern/app/icons/tavern-" + (sizes.find(size => size >= wanted) ?? 256) + ".png"
+        fillMode: Image.PreserveAspectFit
+        smooth: true
+        mipmap: true
     }
 }

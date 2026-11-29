@@ -1,0 +1,157 @@
+#!/bin/sh
+# Builds the Tavern package with makepkg (pkgbuild/PKGBUILD), checks what is
+# in it, and installs it with pacman, so Tavern starts from the app launcher
+# (Super + Space) and as `tavern` in a terminal.
+#
+#   bin/install                build, check, install (sudo asks for your password once)
+#   bin/install --no-install   build and check only; needs no password
+#   bin/install --clean        start from an empty build/makepkg first
+#   bin/install --lint         only the quick checks of step 0 (bin/check runs
+#                              this): no build, writes nothing
+#
+# Everything makepkg writes stays in build/makepkg: work/ (its src and pkg
+# directories), packages/ (the .pkg.tar.zst files) and root/ (the package
+# unpacked for the checks). Safe to run again: the package is rebuilt and
+# installed over the old one; your settings, game and store are never
+# touched (README, "Install").
+set -eu
+
+ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
+OUT="$ROOT/build/makepkg"
+INSTALL=1
+LINT=0
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --no-install) INSTALL=0; shift ;;
+        --clean) rm -rf -- "$OUT"; shift ;;
+        --lint) LINT=1; shift ;;
+        -h|--help) sed -n '2,16p' "$0"; exit 0 ;;
+        *) echo "bin/install: unknown argument $1" >&2; exit 2 ;;
+    esac
+done
+
+step() { printf '\n== %s\n' "$*"; }
+fail() { echo "bin/install: $*" >&2; exit 1; }
+
+# Step 0: what can be wrong without building anything.
+lint() {
+    command -v makepkg >/dev/null 2>&1 || fail "makepkg is missing (pacman)"
+    bash -n "$ROOT/pkgbuild/PKGBUILD" || fail "pkgbuild/PKGBUILD is not valid bash"
+    # Parses the PKGBUILD the way makepkg does, without building.
+    srcinfo="$(cd "$ROOT/pkgbuild" && makepkg --printsrcinfo)" || fail "makepkg cannot read pkgbuild/PKGBUILD"
+    pkgver="$(printf '%s\n' "$srcinfo" | sed -n 's/^\tpkgver = //p')"
+    version="$(sed -n 's/.*version\[\] = "\(.*\)";/\1/p' "$ROOT/src/engine/version.h")"
+    [ "$pkgver" = "$version" ] || fail "pkgbuild/PKGBUILD has pkgver $pkgver, src/engine/version.h says $version"
+    for file in LICENSE design/icon/tavern.svg design/icon/tavern-symbolic.svg; do
+        [ -f "$ROOT/$file" ] || fail "the package installs $file, which is missing"
+    done
+    for size in 16 24 32 48 64 128 256 512; do
+        [ -f "$ROOT/design/icon/tavern-$size.png" ] || fail "the package installs design/icon/tavern-$size.png, which is missing"
+    done
+    if command -v desktop-file-validate >/dev/null 2>&1; then
+        desktop-file-validate "$ROOT/pkgbuild/tavern.desktop" || fail "pkgbuild/tavern.desktop is not valid"
+    else
+        echo "desktop-file-validate is missing (desktop-file-utils); the desktop entry is not validated"
+    fi
+    echo "PKGBUILD parses, pkgver $pkgver matches the program, tavern.desktop valid, icons and licence present"
+}
+
+if [ "$LINT" = 1 ]; then
+    lint
+    exit 0
+fi
+
+[ "$(id -u)" != 0 ] || fail "run this as yourself, not as root; it asks for sudo only to install"
+for tool in makepkg bsdtar qmake6 make cc python3; do
+    command -v "$tool" >/dev/null 2>&1 || fail "$tool is missing (base-devel, qt6-base, python)"
+done
+
+export BUILDDIR="$OUT/work" PKGDEST="$OUT/packages" SRCDEST="$OUT/sources"
+mkdir -p "$BUILDDIR" "$PKGDEST" "$SRCDEST"
+
+step "0. quick checks"
+lint
+
+step "1. build the package (makepkg)"
+cd "$ROOT/pkgbuild"
+if [ "$INSTALL" = 1 ]; then
+    # -s installs missing build or run dependencies through pacman (sudo).
+    makepkg -f -s
+else
+    makepkg -f
+fi
+# The main package and, with the debug option of makepkg.conf, its -debug
+# package with the symbols.
+PACKAGES="$(makepkg --packagelist)"
+MAIN="$(printf '%s\n' "$PACKAGES" | grep -v -- '-debug-' | head -n 1)"
+for package in $PACKAGES; do
+    [ -f "$package" ] || fail "makepkg did not write $package"
+done
+
+step "2. contents of $(basename "$MAIN")"
+bsdtar -tf "$MAIN" | grep -v '^\.' | sort
+for path in usr/bin/tavern usr/lib/tavern/tavern usr/lib/tavern/stubs/manifest.json usr/lib/tavern/stubs/dllmap.xml \
+    usr/share/applications/tavern.desktop usr/share/icons/hicolor/scalable/apps/tavern.svg \
+    usr/share/icons/hicolor/48x48/apps/tavern.png usr/share/licenses/tavern/LICENSE; do
+    bsdtar -tf "$MAIN" "$path" >/dev/null 2>&1 || fail "the package lacks $path"
+done
+# Nothing in the user's home or the game's files belongs to the package.
+if bsdtar -tf "$MAIN" | grep -E '^(home|root|var|etc)/'; then
+    fail "the package holds files outside /usr"
+fi
+
+step "3. namcap"
+if command -v namcap >/dev/null 2>&1; then
+    namcap "$ROOT/pkgbuild/PKGBUILD" || true
+    namcap "$MAIN" || true
+else
+    echo "SKIP: namcap is not installed (pacman -S namcap)"
+fi
+
+step "4. the unpacked package runs without a display"
+rm -rf -- "$OUT/root" "$OUT/check"
+mkdir -p "$OUT/root" "$OUT/check"
+bsdtar -xf "$MAIN" -C "$OUT/root" usr
+BIN="$OUT/root/usr/bin/tavern"
+# The program looks for stubs/ next to itself after Qt resolves the
+# /usr/bin symlink, i.e. in /usr/lib/tavern/stubs.
+REAL="$(readlink -f "$BIN")"
+[ "$REAL" = "$OUT/root/usr/lib/tavern/tavern" ] || fail "usr/bin/tavern resolves to $REAL"
+STUBS="$(dirname "$REAL")/stubs"
+libraries="$(find "$STUBS/lib" -name 'lib*.so' | wc -l)"
+listed="$(grep -c '"file": "lib' "$STUBS/manifest.json")"
+[ "$libraries" -gt 0 ] && [ "$libraries" = "$listed" ] || fail "$STUBS has $libraries libraries, its manifest lists $listed"
+echo "stand-ins: $libraries libraries in ${STUBS#"$OUT/root"}, as the manifest lists"
+run() {
+    echo "\$ tavern $*" >&2
+    env -u DISPLAY -u WAYLAND_DISPLAY HOME="$OUT/check" XDG_CONFIG_HOME="$OUT/check/config" \
+        XDG_DATA_HOME="$OUT/check/data" XDG_CACHE_HOME="$OUT/check/cache" "$BIN" "$@"
+}
+run version
+run help >"$OUT/check/help.txt"
+echo "$(wc -l <"$OUT/check/help.txt") lines of help; commands: $(sed -n 's/^  \([a-z][a-z]*\)  .*/\1/p' "$OUT/check/help.txt" | tr '\n' ' ')"
+run status --offline --game-dir "$OUT/check/game"
+
+step "5. the desktop entry"
+if command -v desktop-file-validate >/dev/null 2>&1; then
+    desktop-file-validate "$OUT/root/usr/share/applications/tavern.desktop"
+    echo "tavern.desktop is valid"
+else
+    echo "SKIP: desktop-file-validate is not installed (desktop-file-utils)"
+fi
+
+if [ "$INSTALL" = 0 ]; then
+    step "built and checked, not installed"
+    printf '%s\n' $PACKAGES
+    exit 0
+fi
+
+step "6. install"
+echo "sudo asks for your password to run: pacman -U $(printf '%s ' $PACKAGES)"
+# shellcheck disable=SC2086 # one argument per package file
+sudo pacman -U --noconfirm $PACKAGES
+echo
+echo "installed: $(command -v tavern) -> $(readlink -f "$(command -v tavern)")"
+tavern version
+echo "Start it from the app launcher (Super + Space, type Tavern) or run: tavern"

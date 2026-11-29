@@ -735,17 +735,16 @@ private slots:
         QVERIFY(checked > 20);
     }
 
-    void markMatchesTheIcon()
+    void markHasEveryExportItPicks()
     {
-        // The window draws the icon's shapes itself (to follow the accent), so
-        // both must keep the same paths.
-        const QString svg = QString::fromUtf8(readFile(":/tavern/app/icons/tavern.svg"));
+        // AppMark picks one of the icon's PNG exports by size and scale; each
+        // must be compiled in and be the size its name says.
         const QString mark = QString::fromUtf8(readFile(":/tavern/app/qml/AppMark.qml"));
-        static const QRegularExpression path("\\bd=\"([^\"]+)\"");
-        int paths = 0;
-        for (auto match = path.globalMatch(svg); match.hasNext(); ++paths)
-            QVERIFY(mark.contains("path: \"" + match.next().captured(1) + "\""));
-        QCOMPARE(paths, 4);
+        QVERIFY(mark.contains("sizes: [32, 64, 128, 256]"));
+        for (const int size : {32, 64, 128, 256}) {
+            const QImage image(QStringLiteral(":/tavern/app/icons/tavern-%1.png").arg(size));
+            QCOMPARE(image.size(), QSize(size, size));
+        }
     }
 
     // ---- Settings: the model behind the settings page
