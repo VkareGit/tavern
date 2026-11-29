@@ -1,0 +1,265 @@
+#!/usr/bin/env python3
+"""Start the game headless with the generated stand-ins and check a healthy start.
+
+Builds a throwaway game copy under /tmp from a reference install:
+  * Bin/, Strings/ and client.config copied (reflink where the filesystem allows),
+    Data/ and BlizzardBrowser/ linked (the game only reads them, doc-8 F6)
+  * the three managed DLLs the earlier launcher patched restored to Blizzard's
+    bytes (the 66-byte string swap of doc-6 F4 is reversible)
+  * every stand-in of the earlier launcher removed, the generated ones and the
+    dllmap lines installed (stubgen.py install)
+then starts it as doc-8 F8 describes (-batchmode -nographics, SDL_VIDEODRIVER=dummy,
+env -i, its own HOME, a hard timeout) and checks the log.
+
+  stubs/game-test                       no token: must reach the login and fail to get a token
+  stubs/game-test --token               a made-up token for the sandbox user (tools/token_vector.py):
+                                        the CoreFoundation stand-in must hand it to the game and the
+                                        game must answer the login challenge with it (the server then
+                                        refuses the made-up token, which is expected)
+  stubs/game-test --token --token-for other-user
+                                        control: encrypted for another user name, the game cannot
+                                        decrypt it and must behave as without a token
+  options: --reference DIR (default reference/game), --built DIR (default build/stubs),
+           --work DIR (default a new /tmp/tavern-stubs-*), --keep, --timeout SECONDS
+
+Exit status 0 when every check passed. The game copy is removed unless --keep.
+"""
+
+import argparse
+import hashlib
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools"))
+sys.path.insert(0, str(ROOT / "stubs"))
+
+import stubgen  # noqa: E402
+
+MANAGED = Path("Bin/Hearthstone_Data/Managed")
+ORIGINAL = b"/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"
+PATCHED = b"CoreFoundation.so".ljust(len(ORIGINAL), b"\0")
+# content_key of each file in the reference manifest (doc-6 F4).
+BLIZZARD_MD5 = {
+    "System.dll": "8fc0eaf3f2f8b9bdfffe555543b3ceb7",
+    "mscorlib.dll": "a7fe39b6d297dbd7ba8bcb39a33929e7",
+    "blizzard.bgsclient.dll": "a37b625c593befbb69c379dbc4b9d5e0",
+}
+# The earlier launcher's stand-ins (doc-6 F8), relative to Bin/Hearthstone_Data.
+EARLIER_STAND_INS = [
+    "Plugins/System",
+    "Plugins/libblz_commerce_sdk_plugin.so",
+    "Plugins/libcommerce_http_client.so",
+    "Plugins/libNativeApiMac.so",
+    "Plugins/libOSXWindowManagement.so",
+    "MonoBleedingEdge/x86_64/libcommerce_http_client.so",
+    "MonoBleedingEdge/x86_64/libNativeApiMac.so",
+]
+SANDBOX_USER = "tavern-sandbox"
+FAKE_TOKEN = "EU-TAVERN-FICTIONAL-TOKEN-0000000000"
+
+# doc-8 F8: the lines of a healthy start, in order.
+HEALTHY = [
+    "Initialize engine version",
+    "[Startup] Startup stage Start",
+    "[Startup] Startup stage ConnectingToBattlenet",
+]
+NO_TOKEN_END = "[Login] Failed to get token to respond to login challenge"
+FAILURES = ["Caught fatal signal", "DllNotFoundException", "EntryPointNotFoundException"]
+
+
+def prepare(reference, built, game):
+    game.mkdir(parents=True)
+    for name in ("Bin", "Strings"):
+        subprocess.run(["cp", "-a", "--reflink=auto", str(reference / name), str(game / name)], check=True)
+    shutil.copy2(reference / "client.config", game / "client.config")
+    for name in ("Data", "BlizzardBrowser"):
+        (game / name).symlink_to(reference / name)
+    for name, md5 in BLIZZARD_MD5.items():
+        path = game / MANAGED / name
+        data = path.read_bytes()
+        if data.count(PATCHED) == 1:
+            data = data.replace(PATCHED, ORIGINAL)
+            path.unlink()
+            path.write_bytes(data)
+            print(f"restored {MANAGED / name}")
+        actual = hashlib.md5(data).hexdigest()
+        if actual != md5:
+            raise SystemExit(f"{name}: MD5 {actual}, Blizzard's is {md5}")
+    print("the three managed DLLs match Blizzard's MD5")
+    data_dir = game / "Bin/Hearthstone_Data"
+    for relative in EARLIER_STAND_INS:
+        path = data_dir / relative
+        if path.is_dir():
+            shutil.rmtree(path)
+        elif path.exists():
+            path.unlink()
+        else:
+            continue
+        print(f"removed the earlier stand-in {relative}")
+    stubgen.install(built, game)
+
+
+# The game sometimes hangs inside FMOD's audio set-up without a sound server,
+# before any managed code or stand-in runs (seen once in four runs with the
+# earlier launcher's stand-ins too). A start that writes nothing new for this
+# long before "Startup stage Start" is stopped and tried once more.
+STALL_SECONDS = 20
+
+
+def run(game, home, user, timeout, end_marker):
+    """Starts the game once; returns (log, stdout, stderr, stalled)."""
+    log = home.parent / "player.log"
+    stdout_path, stderr_path = home.parent / "stdout.txt", home.parent / "stderr.txt"
+    shutil.rmtree(home, ignore_errors=True)
+    log.unlink(missing_ok=True)
+    home.mkdir(parents=True)
+    env = {
+        "PATH": "/usr/bin:/bin",
+        "HOME": str(home),
+        "USER": user,
+        "LANG": "en_US.UTF-8",
+        "SDL_VIDEODRIVER": "dummy",
+        "MONO_LOG_LEVEL": "debug",
+        "MONO_LOG_MASK": "dll",
+    }
+    command = ["./Bin/Hearthstone.x86_64", "-batchmode", "-nographics", "-logFile", str(log)]
+    print(f"starting the game in {game} (timeout {timeout}s, USER={user})")
+    started = time.monotonic()
+    with open(stdout_path, "wb") as out, open(stderr_path, "wb") as err:
+        process = subprocess.Popen(command, cwd=game, env=env, stdout=out, stderr=err,
+                                   start_new_session=True)
+        ended_at = None
+        stalled = False
+        last_size, last_change = -1, 0.0
+        while process.poll() is None:
+            elapsed = time.monotonic() - started
+            text = log.read_text(errors="replace") if log.exists() else ""
+            if len(text) != last_size:
+                last_size, last_change = len(text), elapsed
+            if ended_at is None and end_marker(text):
+                ended_at = elapsed
+            if HEALTHY[1] not in text and elapsed - last_change > STALL_SECONDS:
+                stalled = True
+                last_line = text.rstrip().rsplit("\n", 1)[-1]
+                print(f"no log output for {STALL_SECONDS}s before the startup stages; last line: {last_line}")
+                os.killpg(process.pid, signal.SIGKILL)
+                break
+            # Keep running a few seconds after the end marker for what follows it.
+            if elapsed > timeout or (ended_at is not None and elapsed > ended_at + 4):
+                os.killpg(process.pid, signal.SIGKILL)
+                break
+            time.sleep(0.25)
+        process.wait()
+    print(f"stopped after {time.monotonic() - started:.1f}s, exit status {process.returncode}")
+    return (log.read_text(errors="replace") if log.exists() else "",
+            stdout_path.read_text(errors="replace"), stderr_path.read_text(errors="replace"), stalled)
+
+
+def check_order(text, markers):
+    position, results = 0, []
+    for marker in markers:
+        found = text.find(marker, position)
+        results.append((marker, found >= 0))
+        if found >= 0:
+            position = found + len(marker)
+    return results
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--reference", type=Path, default=ROOT / "reference/game")
+    parser.add_argument("--built", type=Path, default=ROOT / "build/stubs")
+    parser.add_argument("--work", type=Path)
+    parser.add_argument("--token", action="store_true", help="write a made-up token for the sandbox user")
+    parser.add_argument("--token-for", default=SANDBOX_USER, metavar="NAME",
+                        help="user name the token is encrypted for (default: the sandbox user)")
+    parser.add_argument("--keep", action="store_true", help="keep the game copy and logs")
+    parser.add_argument("--timeout", type=int, default=60)
+    args = parser.parse_args()
+    if not (args.reference / "Bin/Hearthstone.x86_64").exists():
+        print(f"game-test: SKIP: no game in {args.reference}")
+        return 0
+    if not (args.built / "manifest.json").exists():
+        raise SystemExit(f"game-test: {args.built} has no built stand-ins; run stubs/build first")
+    work = args.work or Path(tempfile.mkdtemp(prefix="tavern-stubs-", dir="/tmp"))
+    game = work / "game"
+    failures = 0
+    try:
+        prepare(args.reference.resolve(), args.built.resolve(), game)
+        token = game / "token"
+        if token.exists():
+            raise SystemExit("game-test: the copy has a token file; refusing to start")
+        if args.token:
+            import token_vector
+            token.write_bytes(token_vector.encrypt_token(FAKE_TOKEN, args.token_for))
+            print(f"wrote a made-up token encrypted for user name {args.token_for!r}: "
+                  f"{token.stat().st_size} bytes; the game runs as USER={SANDBOX_USER}")
+        # The game ends its login attempts with this line in every case: at once
+        # without a usable token, after refusing to resend a used token otherwise.
+        end = lambda text: NO_TOKEN_END in text
+        log, stdout, stderr, stalled = run(game, work / "home", SANDBOX_USER, args.timeout, end)
+        if stalled:
+            print("the start stalled before any stand-in ran; trying once more")
+            log, stdout, stderr, stalled = run(game, work / "home", SANDBOX_USER, args.timeout, end)
+        token.unlink(missing_ok=True)
+
+        def verdict(ok, text):
+            nonlocal failures
+            failures += not ok
+            print(f"  {'PASS' if ok else 'FAIL'}  {text}")
+
+        print("checks:")
+        markers = HEALTHY + [NO_TOKEN_END]
+        for marker, ok in check_order(log, markers):
+            verdict(ok, f"log line in order: {marker}")
+        for marker in FAILURES:
+            hits = [line for line in log.splitlines() if marker in line]
+            verdict(not hits, f"no {marker} in the log" + (f" (first: {hits[0].strip()})" if hits else ""))
+        # With -logFile, Unity sends native stderr and Mono's log into the log file.
+        output = log + stdout + stderr
+        loaded = sorted(set(re.findall(r"loaded library '([^']*Plugins/[^']*)'", output)))
+        verdict(any(path.endswith("/libCoreFoundation.so") for path in loaded),
+                "Mono loaded Plugins/libCoreFoundation.so for Blizzard's CoreFoundation path")
+        missing = sorted(set(re.findall(r"Could not find '([^']*)'", output)))
+        print(f"  Mono loaded from Plugins/: {', '.join(Path(p).name for p in loaded) or 'nothing'}")
+        if missing:
+            print(f"  Mono 'Could not find' (probing, not necessarily errors): {', '.join(missing)}")
+        notes = [line for line in output.splitlines() if line.startswith("[tavern-stub]")]
+        print("stand-in lines on stderr:")
+        for line in notes:
+            print(f"  {line}")
+        login = [line.strip() for line in log.splitlines() if line.startswith("[Login]")]
+        answered = [line for line in login[:next((i for i, line in enumerate(login) if NO_TOKEN_END in line),
+                                                   len(login))] if "UpdateStatus:Success" in line]
+        if args.token:
+            handed = any("token file," in line for line in notes)
+            verdict(handed, "the CoreFoundation stand-in handed the token file to the game")
+            if args.token_for == SANDBOX_USER:
+                verdict(bool(answered), "the game decrypted the token and answered the login challenge "
+                                        "with it (LoginService.UpdateStatus:Success before giving up)")
+            else:
+                verdict(not answered, "a token for another user name is not usable: no answered challenge")
+        else:
+            verdict(not answered, "without a token no login challenge is answered")
+        print("login lines of the log:")
+        for line in login:
+            print(f"  {line}")
+    finally:
+        if args.keep:
+            print(f"kept {work}")
+        else:
+            shutil.rmtree(work, ignore_errors=True)
+    print(f"game-test: {'OK' if failures == 0 else f'FAILED ({failures})'}")
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

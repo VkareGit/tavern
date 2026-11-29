@@ -1,0 +1,71 @@
+#!/bin/sh
+# Tests of the stand-in generator; exit status 0 only if all pass.
+#
+#   stubs/test [--dir DIR]     (default build/stubs-test)
+#
+#   1. unit tests of stubgen.py (type mapping, defaults, classification,
+#      diff, install)
+#   2. stubs/build from the stored listing into DIR
+#   3. the built libraries: they load, export exactly the imported functions,
+#      dllmap lines point at them
+#   4. the generated CoreFoundation source with a behaviour test, built with
+#      AddressSanitizer and UndefinedBehaviorSanitizer
+#
+# The last line is a summary for bin/check. The game itself is started only by
+# stubs/game-test (it needs the reference install and the network).
+set -u
+
+ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
+STUBS="$ROOT/stubs"
+DIR="$ROOT/build/stubs-test"
+CC="${CC:-cc}"
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --dir) DIR="$2"; shift 2 ;;
+        *) echo "stubs/test: unknown argument $1" >&2; exit 2 ;;
+    esac
+done
+mkdir -p "$DIR"
+failed=""
+
+echo "== 1. stubgen unit tests"
+if python3 -I "$STUBS/tests/test_stubgen.py" >"$DIR/unit.log" 2>&1; then
+    units="$(sed -n 's/^Ran \([0-9]*\) tests.*/\1/p' "$DIR/unit.log")"
+    echo "unit: $units passed"
+else
+    cat "$DIR/unit.log"
+    failed="$failed unit"
+fi
+
+echo "== 2. build from the stored listing"
+if "$STUBS/build" --strict --out "$DIR/out" >"$DIR/build.log" 2>&1; then
+    tail -n 1 "$DIR/build.log"
+    built=1
+else
+    cat "$DIR/build.log"
+    failed="$failed build"
+    built=0
+fi
+
+if [ "$built" = 1 ]; then
+    echo "== 3. built libraries"
+    python3 -I "$STUBS/tests/check_built.py" "$DIR/out" "$STUBS/imports/current.json" || failed="$failed exports"
+
+    echo "== 4. CoreFoundation behaviour (ASan, UBSan)"
+    if "$CC" -std=c11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror -Wno-unused-function \
+        -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer \
+        -I"$DIR/out/src" -o "$DIR/test_corefoundation" \
+        "$STUBS/tests/test_corefoundation.c" "$DIR/out/src/CoreFoundation.c" -lpthread \
+        >"$DIR/cc.log" 2>&1; then
+        ASAN_OPTIONS="detect_leaks=1:abort_on_error=1" "$DIR/test_corefoundation" || failed="$failed corefoundation"
+    else
+        cat "$DIR/cc.log"
+        failed="$failed corefoundation-build"
+    fi
+fi
+
+if [ -n "$failed" ]; then
+    echo "stubs/test: FAILED:$failed"
+    exit 1
+fi
+echo "stubs/test: OK (unit, build, exports, CoreFoundation behaviour)"

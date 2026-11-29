@@ -1,0 +1,70 @@
+#!/bin/sh
+# Generates and builds the stand-in libraries for the game's macOS-only
+# native imports.
+#
+#   stubs/build                       from the stored listing stubs/imports/current.json
+#   stubs/build --game DIR            read the listing from the game in DIR first, and
+#                                     report how it differs from the stored one
+#   stubs/build --imports FILE        from a listing made by tools/list_native_imports.py
+#   options: --out DIR (default build/stubs), --strict (warnings fail the build),
+#            --update-snapshot (with --game: store the game's listing as the new
+#            stubs/imports/current.json)
+#
+# Output in OUT: imports.json (with --game), src/*.c, lib/lib*.so, dllmap.xml,
+# manifest.json. Install into a game with:
+#   stubs/stubgen.py install OUT GAME_DIR
+set -eu
+
+ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
+STUBS="$ROOT/stubs"
+SNAPSHOT="$STUBS/imports/current.json"
+OUT="$ROOT/build/stubs"
+GAME=""
+IMPORTS=""
+STRICT=""
+UPDATE=0
+CC="${CC:-cc}"
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --game) GAME="$2"; shift 2 ;;
+        --imports) IMPORTS="$2"; shift 2 ;;
+        --out) OUT="$2"; shift 2 ;;
+        --strict) STRICT=--strict; shift ;;
+        --update-snapshot) UPDATE=1; shift ;;
+        -h|--help) sed -n '2,18p' "$0"; exit 0 ;;
+        *) echo "stubs/build: unknown argument $1" >&2; exit 2 ;;
+    esac
+done
+
+mkdir -p "$OUT"
+OUT="$(CDPATH= cd -- "$OUT" && pwd)"
+
+if [ -n "$GAME" ]; then
+    IMPORTS="$OUT/imports.json"
+    echo "== reading the native imports of $GAME"
+    python3 -I "$ROOT/tools/list_native_imports.py" "$GAME/Bin/Hearthstone_Data/Managed" >"$IMPORTS"
+    echo "== difference from the stored listing"
+    python3 -I "$STUBS/stubgen.py" diff "$SNAPSHOT" "$IMPORTS"
+    if [ "$UPDATE" = 1 ]; then
+        python3 -I "$STUBS/stubgen.py" snapshot "$IMPORTS" "$SNAPSHOT"
+        echo "stored the listing as $SNAPSHOT"
+    fi
+fi
+[ -n "$IMPORTS" ] || IMPORTS="$SNAPSHOT"
+
+echo "== generating from $IMPORTS"
+rm -rf -- "$OUT/src" "$OUT/lib"
+python3 -I "$STUBS/stubgen.py" generate $STRICT "$IMPORTS" "$OUT"
+
+echo "== compiling with $CC"
+mkdir -p "$OUT/lib"
+for source in "$OUT"/src/*.c; do
+    name="$(basename "$source" .c)"
+    "$CC" -std=c11 -D_GNU_SOURCE -O2 -g -fPIC -shared -fvisibility=hidden \
+        -Wall -Wextra -Werror -Wno-unused-function \
+        -I"$OUT/src" -Wl,--no-undefined -Wl,-z,relro,-z,now \
+        -o "$OUT/lib/lib$name.so" "$source" -lpthread
+done
+ls "$OUT/lib"
+echo "stubs/build: OK ($OUT)"

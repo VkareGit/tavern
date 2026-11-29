@@ -1,0 +1,410 @@
+# Reviewed behaviour table for the generated stand-in libraries.
+#
+# stubs/stubgen.py reads this file together with the import listing of the
+# game (tools/list_native_imports.py). Every module the game imports must be
+# classified here, either as a stand-in library ([library.NAME]) or under
+# [not_stubbed] with the reason. A module nobody classified gets a default
+# stand-in only when it is a macOS absolute path (it can never load on Linux);
+# anything else is left alone and the build warns.
+#
+# A stand-in library NAME is built as Plugins/lib<target>.so. Every module name
+# that differs from <target> gets a line
+#   <dllmap dll="MODULE" target="TARGET" os="!windows"/>
+# in Mono's config (decision-9: no Blizzard file is modified). Unity loads
+# Plugins/lib<target>.so for the name <target> (doc-6 F3, F5).
+#
+# [library.NAME.function.ENTRY] describes a function whose behaviour is known.
+# `prototype` is the C declaration (exported under its own name), `body` the C
+# statements, `source` where the behaviour comes from. The generator puts a
+# first-call line on stderr in front of every body. Functions not listed here
+# get the generated default (see stubgen.py).
+#
+# C code here may use what stubs/runtime/stub_runtime.h provides and what the
+# library's `prelude` defines.
+
+# --------------------------------------------------------------------------
+# Modules that get no stand-in
+# --------------------------------------------------------------------------
+
+[not_stubbed]
+"System.Native" = "Linux library from the Unity package (libmono-native.so), mapped by Mono's own config (doc-6 F2)"
+"System.Net.Security.Native" = "Linux library from the Unity package (libmono-native.so), mapped by Mono's own config (doc-6 F2)"
+"MonoPosixHelper" = "libMonoPosixHelper.so from the Unity package (doc-6 F2)"
+"libc" = "glibc, mapped by Mono's own config (doc-6 F2)"
+"libmono-btls-shared" = "Mono's BoringSSL TLS; mapped by Mono's config, absent from the Unity package and never called: login and a match worked over TLS without it (doc-6 F2)"
+"libfam.so.0" = "optional system library Mono probes for FileSystemWatcher; a stand-in would make Mono believe FAM works"
+"libgamin-1.so.0" = "optional system library Mono probes for FileSystemWatcher; a stand-in would make Mono believe gamin works"
+"Kernel32" = "Windows only"
+"Kernel32.dll" = "Windows only"
+"kernel32" = "Windows only"
+"kernel32.dll" = "Windows only"
+"advapi32.dll" = "Windows only"
+"iphlpapi.dll" = "Windows only"
+"ole32.dll" = "Windows only"
+"oleaut32.dll" = "Windows only"
+"__Internal" = "symbols of the process itself; il2cpp and UWP paths that Mono on the desktop does not take (doc-6 F2)"
+"tact" = "no such library in the macOS install either, so the game already lives with DllNotFoundException there; a stand-in would change that (doc-6 F2)"
+"AppsFlyerBundle" = "no such plug-in in the macOS install either (iOS class AppsFlyeriOS); a stand-in would change that (doc-6 F2)"
+
+# --------------------------------------------------------------------------
+# CoreFoundation: the token
+# --------------------------------------------------------------------------
+
+[library.CoreFoundation]
+modules = [
+    "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation",  # Blizzard's DLLs as shipped
+    "CoreFoundation.so",  # the same DLLs after the earlier launcher's string patch (doc-6 F4)
+]
+target = "CoreFoundation"
+source = "doc-6 F6, F7; doc-7 facts 3 and 4"
+prelude = '''
+#include <errno.h>
+#include <fcntl.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <sys/stat.h>
+
+/* The one preference Tavern answers: the encrypted login token, read from
+ * <game dir>/token (relative to the working directory, doc-7 fact 3).
+ * Measured with stubs/game-test (2026-11-29): before the login the game asks
+ * application "net.battle" for "Launch Options/WTCG/LOCALE" once,
+ * "Launch Options/WTCG/REGION" many times and "Launch Options/WTCG/WEB_TOKEN"
+ * once per login attempt. Only the last one gets a value; the game takes the
+ * region and locale from client.config when the others have none. */
+#define TAVERN_TOKEN_APP "net.battle"
+#define TAVERN_TOKEN_KEY "Launch Options/WTCG/WEB_TOKEN"
+#define TAVERN_TOKEN_FILE "token"
+#define TAVERN_TOKEN_MAX 4096
+#define TAVERN_LOOKUP_LINES 64
+
+/* Arbitrary but distinct type IDs: the game only compares CFGetTypeID of a
+ * value against CFDataGetTypeID and CFStringGetTypeID (doc-6 F7). */
+enum { CF_STRING_TYPE_ID = 7, CF_DATA_TYPE_ID = 20 };
+
+typedef struct cf_object {
+    struct cf_object *next;
+    int32_t type_id;
+    int32_t constant;   /* constant strings are never freed, as on macOS */
+    int32_t refcount;
+    int32_t noted;      /* a lookup of this key without a value was written to stderr */
+    size_t length;
+    unsigned char bytes[]; /* strings keep a terminating NUL */
+} cf_object;
+
+/* Every object this library made. A pointer is only ever dereferenced after
+ * it was found here, so a foreign or stale pointer is ignored, not followed. */
+static pthread_mutex_t cf_lock = PTHREAD_MUTEX_INITIALIZER;
+static cf_object *cf_live;
+
+static cf_object *cf_find_locked(const void *pointer)
+{
+    for (cf_object *object = cf_live; object; object = object->next)
+        if (object == pointer)
+            return object;
+    return NULL;
+}
+
+static cf_object *cf_find(const void *pointer, int32_t type_id)
+{
+    if (!pointer)
+        return NULL;
+    pthread_mutex_lock(&cf_lock);
+    cf_object *object = cf_find_locked(pointer);
+    pthread_mutex_unlock(&cf_lock);
+    return object && (type_id == 0 || object->type_id == type_id) ? object : NULL;
+}
+
+static cf_object *cf_new(int32_t type_id, const void *bytes, size_t length, int32_t constant)
+{
+    cf_object *object = calloc(1, sizeof *object + length + 1);
+    if (!object)
+        return NULL;
+    object->type_id = type_id;
+    object->constant = constant;
+    object->refcount = 1;
+    object->length = length;
+    if (length)
+        memcpy(object->bytes, bytes, length);
+    pthread_mutex_lock(&cf_lock);
+    object->next = cf_live;
+    cf_live = object;
+    pthread_mutex_unlock(&cf_lock);
+    return object;
+}
+
+/* __CFStringMakeConstantString interns: the same text gives the same object. */
+static cf_object *cf_constant_string(const char *text)
+{
+    if (!text)
+        return NULL;
+    size_t length = strlen(text);
+    pthread_mutex_lock(&cf_lock);
+    for (cf_object *object = cf_live; object; object = object->next) {
+        if (object->constant && object->length == length && memcmp(object->bytes, text, length) == 0) {
+            pthread_mutex_unlock(&cf_lock);
+            return object;
+        }
+    }
+    pthread_mutex_unlock(&cf_lock);
+    return cf_new(CF_STRING_TYPE_ID, text, length, 1);
+}
+
+static void cf_release(cf_object *object)
+{
+    if (!object || object->constant)
+        return;
+    pthread_mutex_lock(&cf_lock);
+    if (cf_find_locked(object) && --object->refcount == 0) {
+        for (cf_object **link = &cf_live; *link; link = &(*link)->next) {
+            if (*link == object) {
+                *link = object->next;
+                break;
+            }
+        }
+        pthread_mutex_unlock(&cf_lock);
+        free(object);
+        return;
+    }
+    pthread_mutex_unlock(&cf_lock);
+}
+
+/* One stderr line per token lookup and per other key the first time it is
+ * asked for (the key and the outcome, never the token bytes), at most
+ * TAVERN_LOOKUP_LINES per process. */
+static void cf_note_lookup(const char *key, const char *app, const char *outcome)
+{
+    static int lines;
+    if (__atomic_fetch_add(&lines, 1, __ATOMIC_RELAXED) >= TAVERN_LOOKUP_LINES)
+        return;
+    char line[512];
+    snprintf(line, sizeof line, "[tavern-stub] CoreFoundation: preference \"%s\" of \"%s\": %s",
+             key ? key : "(not a string made here)", app ? app : "(not a string made here)", outcome);
+    tavern_note(line);
+}
+
+static cf_object *cf_read_token(const char *key, const char *app)
+{
+    int fd = open(TAVERN_TOKEN_FILE, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        cf_note_lookup(key, app, errno == ENOENT ? "no token file, no value" : "token file unreadable, no value");
+        return NULL;
+    }
+    unsigned char buffer[TAVERN_TOKEN_MAX];
+    size_t length = 0;
+    for (;;) {
+        ssize_t got = read(fd, buffer + length, sizeof buffer - length);
+        if (got < 0 && errno == EINTR)
+            continue;
+        if (got <= 0)
+            break;
+        length += (size_t)got;
+        if (length == sizeof buffer)
+            break;
+    }
+    close(fd);
+    if (length == 0 || length == sizeof buffer) {
+        cf_note_lookup(key, app, length ? "token file too large, no value" : "token file empty, no value");
+        return NULL;
+    }
+    char outcome[64];
+    snprintf(outcome, sizeof outcome, "token file, %zu bytes", length);
+    cf_note_lookup(key, app, outcome);
+    cf_object *data = cf_new(CF_DATA_TYPE_ID, buffer, length, 0);
+    memset(buffer, 0, sizeof buffer);
+    return data;
+}
+'''
+
+[library.CoreFoundation.function.__CFStringMakeConstantString]
+source = "doc-6 F6 (called before login), F7 (the reference returned 0; Tavern keeps the text so the key can be told apart)"
+prototype = "void *__CFStringMakeConstantString(const char *text)"
+body = '''
+    return cf_constant_string(text);
+'''
+
+[library.CoreFoundation.function.CFPreferencesAppSynchronize]
+source = "doc-6 F6, F7: the reference returned true"
+prototype = "int32_t CFPreferencesAppSynchronize(void *application)"
+body = '''
+    (void)application;
+    return 1;
+'''
+
+[library.CoreFoundation.function.CFPreferencesCopyAppValue]
+source = "doc-6 F7, doc-7 fact 3: the token as CFData; the reference gave it for every key, Tavern only for Launch Options/WTCG/WEB_TOKEN of net.battle (keys measured with stubs/game-test)"
+prototype = "void *CFPreferencesCopyAppValue(void *key, void *application)"
+body = '''
+    cf_object *k = cf_find(key, CF_STRING_TYPE_ID);
+    cf_object *a = cf_find(application, CF_STRING_TYPE_ID);
+    const char *key_text = k ? (const char *)k->bytes : NULL;
+    const char *app_text = a ? (const char *)a->bytes : NULL;
+    if (!key_text || !app_text || strcmp(key_text, TAVERN_TOKEN_KEY) != 0 || strcmp(app_text, TAVERN_TOKEN_APP) != 0) {
+        if (!k || !__atomic_exchange_n(&k->noted, 1, __ATOMIC_RELAXED))
+            cf_note_lookup(key_text, app_text, "not the token, no value (further lookups of this key not shown)");
+        return NULL;
+    }
+    return cf_read_token(key_text, app_text);
+'''
+
+[library.CoreFoundation.function.CFGetTypeID]
+source = "doc-6 F6, F7: compared with CFDataGetTypeID and CFStringGetTypeID"
+prototype = "intptr_t CFGetTypeID(void *object)"
+body = '''
+    cf_object *found = cf_find(object, 0);
+    return found ? found->type_id : 0;
+'''
+
+[library.CoreFoundation.function.CFStringGetTypeID]
+source = "doc-6 F6, F7"
+prototype = "int32_t CFStringGetTypeID(void)"
+body = '''
+    return CF_STRING_TYPE_ID;
+'''
+
+[library.CoreFoundation.function.CFDataGetTypeID]
+source = "doc-6 F6, F7"
+prototype = "int32_t CFDataGetTypeID(void)"
+body = '''
+    return CF_DATA_TYPE_ID;
+'''
+
+[library.CoreFoundation.function.CFDataGetLength]
+source = "doc-6 F6, F7: the reference returned a constant 48; Tavern returns the file's real length (doc-7 fact 4: it depends on the token)"
+prototype = "intptr_t CFDataGetLength(void *data)"
+body = '''
+    cf_object *found = cf_find(data, CF_DATA_TYPE_ID);
+    return found ? (intptr_t)found->length : 0;
+'''
+
+[library.CoreFoundation.function.CFDataGetBytePtr]
+source = "doc-6 F6, F7"
+prototype = "const void *CFDataGetBytePtr(void *data)"
+body = '''
+    cf_object *found = cf_find(data, CF_DATA_TYPE_ID);
+    return found ? found->bytes : NULL;
+'''
+
+[library.CoreFoundation.function.CFRelease]
+source = "doc-6 F6: called before login and missing from the reference (EntryPointNotFoundException); blizzard.bgsclient declares it returning IntPtr"
+prototype = "void *CFRelease(void *object)"
+body = '''
+    cf_release(cf_find(object, 0));
+    return NULL;
+'''
+
+[library.CoreFoundation.function.CFRetain]
+source = "doc-6 F7 (proposed with CFRelease): returns its argument, as CoreFoundation does"
+prototype = "void *CFRetain(void *object)"
+body = '''
+    cf_object *found = cf_find(object, 0);
+    if (found && !found->constant)
+        __atomic_add_fetch(&found->refcount, 1, __ATOMIC_RELAXED);
+    return object;
+'''
+
+# --------------------------------------------------------------------------
+# Hearthstone.app plug-ins
+# --------------------------------------------------------------------------
+
+[library.OSXWindowManagement]
+modules = ["OSXWindowManagement"]
+source = "doc-6 F2, F6, F8"
+
+[library.OSXWindowManagement.function.DisableTabBar]
+source = "doc-6 F6 (required for the start), F8: the reference does nothing"
+prototype = "void DisableTabBar(void)"
+body = ""
+
+[library.NativeApiMac]
+modules = ["NativeApiMac"]
+source = "doc-6 F2, F8: the reference returns nothing or 0 everywhere and the game logged in and played with it"
+
+[library.NativeApiMac.function.T5_Initialize]
+source = "doc-6 F8"
+prototype = "void T5_Initialize(const char *bundle_identifier, const char *logger_name, void *log_callback)"
+body = '''
+    (void)bundle_identifier;
+    (void)logger_name;
+    (void)log_callback;
+'''
+
+[library.NativeApiMac.function.T5_Dispose]
+source = "doc-6 F8"
+prototype = "void T5_Dispose(void)"
+body = ""
+
+[library.NativeApiMac.function.T5_GetAppMemoryFootprintBytes]
+source = "doc-6 F8: 0"
+prototype = "int64_t T5_GetAppMemoryFootprintBytes(void)"
+body = "    return 0;"
+
+[library.NativeApiMac.function.T5_GetAppMemoryResidentBytes]
+source = "doc-6 F8: 0"
+prototype = "int64_t T5_GetAppMemoryResidentBytes(void)"
+body = "    return 0;"
+
+[library.NativeApiMac.function.T5_GetSystemMemoryAvailableBytes]
+source = "doc-6 F8: 0"
+prototype = "int64_t T5_GetSystemMemoryAvailableBytes(void)"
+body = "    return 0;"
+
+[library.NativeApiMac.function.T5_GetDeviceThermalState]
+source = "doc-6 F8: 0"
+prototype = "int32_t T5_GetDeviceThermalState(void)"
+body = "    return 0;"
+
+[library.NativeApiMac.function.T5_GetDiskSpaceAvailableBytes]
+source = "doc-6 F8: 0"
+prototype = "int64_t T5_GetDiskSpaceAvailableBytes(void)"
+body = "    return 0;"
+
+[library.NativeApiMac.function.T5_GetDiskSpaceUsedBytes]
+source = "doc-6 F8: 0"
+prototype = "int64_t T5_GetDiskSpaceUsedBytes(void)"
+body = "    return 0;"
+
+# The reference's CreateHttpClient returned a handle from a real client; what
+# the store needs from it after login is not known, so all three functions get
+# the generated default and announce themselves when called (doc-6 F8).
+[library.commerce_http_client]
+modules = ["commerce_http_client"]
+source = "doc-6 F2, F8"
+
+# The store SDK. Before login the game calls blz_commerce_create, the
+# create-result accessors and the string callback registration (doc-6 F6);
+# without the library the start still reaches the login and only the store
+# fails. Everything but the callback registration gets the default.
+[library.blz_commerce_sdk_plugin]
+modules = ["blz_commerce_sdk_plugin"]
+source = "doc-6 F2, F6, F8"
+
+[library.blz_commerce_sdk_plugin.function.SWIGRegisterStringCallback_battlenet_commerce]
+source = "doc-6 F6 (called before login), F8 (the reference keeps the pointer); no function here returns a string, so it is never needed"
+prototype = "void SWIGRegisterStringCallback_battlenet_commerce(void *string_callback)"
+body = "    (void)string_callback;"
+
+[library.UniSdkMacPlugins]
+modules = ["UniSdkMacPlugins"]
+source = "doc-6 F2: NetEase web view of the Chinese release, a PlugIns bundle on macOS; never seen called"
+
+# --------------------------------------------------------------------------
+# macOS frameworks used by Mono's class library on macOS only
+# --------------------------------------------------------------------------
+
+[library.Security]
+modules = ["/System/Library/Frameworks/Security.framework/Security"]
+source = "doc-6 F2: Apple TLS and certificates in Mono's class library; never seen called"
+
+[library.CoreServices]
+modules = ["/System/Library/Frameworks/CoreServices.framework/CoreServices"]
+source = "doc-6 F2: FSEvents for FileSystemWatcher on macOS; never seen called"
+
+[library.CFNetwork]
+modules = ["/System/Library/Frameworks/CoreServices.framework/Frameworks/CFNetwork.framework/CFNetwork"]
+source = "doc-6 F2: system proxy settings on macOS; never seen called"
+
+[library.libSystem]
+modules = ["/usr/lib/libSystem.dylib"]
+target = "System"
+source = "doc-6 F2: dlopen/dlsym/dlclose of Mono.CFObject on macOS; never seen called. Exported under the libc names, but resolved only through this library's handle"
