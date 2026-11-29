@@ -1,0 +1,134 @@
+#pragma once
+
+// The command the engine calls before starting the game: make sure the game
+// directory holds the Linux Unity player of exactly the Unity version the
+// game's files name, and install or replace it when not. Written from
+// behaviour card doc-5 ("Karta: odtwarzacz Unity") and decision 7; task 29,
+// acceptance criteria 1 to 4.
+//
+// What ensurePlayer does, in order:
+//
+//  1. reads the required version from the game (unityversion.h);
+//  2. reads the marker Tavern wrote at the last install
+//     (<game>/.tavern-unity-player.json: version, revision, and size, MD5
+//     and mode of each of the six files). If the marker names the required
+//     version and every file on disk still has its size, mode and MD5, it
+//     returns AlreadyInstalled without touching the network. The marker is
+//     Tavern's own record, never a source of the version (doc-5 F1);
+//  3. otherwise asks Unity's release API for the version (releaseapi.h);
+//  4. downloads the package into <cache>/unity-player/<version>/ in byte
+//     ranges of rangeBytes appended to a ".part" file, so an interrupted
+//     download resumes where it stopped; a server that ignores ranges gets
+//     one whole request instead. The complete file must have the size and
+//     MD5 the API gave, or it is deleted. A complete, verified package from
+//     an earlier failed run is used again;
+//  5. extracts the six files into a staging directory inside the game
+//     directory (same file system, so the moves below are renames) and
+//     verifies them (playerextract.h);
+//  6. removes the marker, renames each staged file over its target (each
+//     rename is atomic: a file is either the old one or the new one, never
+//     half written), syncs the directories, and writes the new marker last.
+//     An interruption in between leaves no marker, so the next call redoes
+//     the install instead of trusting a mixed set;
+//  7. deletes <cache>/unity-player entirely and the staging directory: after
+//     a success nothing but the six files and the marker remains.
+//
+// A new Unity version from Blizzard changes the version in the game files,
+// so step 2 fails on the version and steps 3 to 7 replace the player
+// (Replaced) without any question to the user.
+//
+// It blocks, spinning a local event loop for each download (fetch.h), so it
+// needs a QCoreApplication and must run in the thread that owns it.
+
+#include <QString>
+#include <QUrl>
+#include <QtGlobal>
+
+#include <functional>
+#include <optional>
+#include <vector>
+
+#include "netresult.h"
+#include "playerextract.h"
+#include "releaseapi.h"
+#include "request.h"
+#include "result.h"
+
+namespace tavern::unity {
+
+inline constexpr char playerMarkerName[] = ".tavern-unity-player.json";
+inline constexpr char playerCacheDirName[] = "unity-player";
+
+struct EnsureOptions {
+    QUrl apiBase{QString::fromLatin1(releaseApiBase)};
+    // Only for the tests' local server: accept http package URLs.
+    bool allowHttp = false;
+    net::Settings network{};
+    // Each range request is held in memory, so it stays well under
+    // network.maxMemoryBytes (64 MiB).
+    qint64 rangeBytes = qint64(16) * 1024 * 1024;
+    // The real answer is 103 KB.
+    qint64 maxApiBytes = qint64(4) * 1024 * 1024;
+    qint64 maxPackageBytes = qint64(512) * 1024 * 1024;
+    ExtractLimits extract{};
+    // One line per step, for the log and the command line.
+    std::function<void(const QString &)> log{};
+};
+
+enum class EnsureAction : quint8 {
+    // The installed player matched; nothing was done.
+    AlreadyInstalled,
+    // There was no usable marker: first install.
+    Installed,
+    // The marker named another Unity version: the player was replaced.
+    Replaced,
+    // The marker named this version but a file had changed: reinstalled.
+    Repaired,
+};
+
+QString nameOf(EnsureAction action);
+
+struct EnsureReport {
+    EnsureAction action = EnsureAction::AlreadyInstalled;
+    QString version;
+    // The version the marker named before, if there was a marker.
+    QString previousVersion;
+    QString revision;
+    QUrl packageUrl;
+    qint64 packageSize = 0;
+    // Bytes fetched in this call (0 when the cached package was complete).
+    qint64 bytesDownloaded = 0;
+    bool resumed = false;
+    bool cacheReused = false;
+    std::vector<ExtractedFile> files;
+    // Set when the install succeeded but the cache could not be removed.
+    QString cleanupWarning;
+};
+
+// The result of ensurePlayer. Not a Result<EnsureReport>: ErrorKind has no
+// kind for "the network failed", and the caller must be able to tell a
+// download that may work later (network set) from a package or game that is
+// wrong (network None).
+struct EnsureOutcome {
+    std::optional<EnsureReport> report;
+    Error error{};
+    net::NetError network = net::NetError::None;
+
+    bool ok() const { return report.has_value(); }
+};
+
+EnsureOutcome ensurePlayer(const QString &gameDir, const QString &cacheDir, const EnsureOptions &options = {});
+
+// What the marker says, for status commands; NotFound if there is none.
+struct InstalledPlayer {
+    QString version;
+    QString revision;
+    std::vector<ExtractedFile> files;
+};
+Result<InstalledPlayer> readPlayerMarker(const QString &gameDir);
+
+// Whether the files on disk are the ones the marker lists (exactly the six
+// player files, each a regular file with its size, mode and MD5).
+Status checkInstalledPlayer(const QString &gameDir, const InstalledPlayer &installed);
+
+} // namespace tavern::unity

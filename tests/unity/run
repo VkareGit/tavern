@@ -1,0 +1,178 @@
+#!/bin/sh
+# The tests of the Unity player installer (src/unity), on their own, until
+# tavern.pro and bin/check build them. Exit status 0 only if every stage that
+# ran passed; one summary line per stage, logs in build/unity/logs/.
+#
+#   1. build     engine, download layer, src/unity and tst_unity (g++, -Werror)
+#   2. test      tst_unity offscreen (offline: hand-built packages, the
+#                recorded API answer, pieces of the real package, a local
+#                HTTP server)
+#   3. sanitize  the same, built with AddressSanitizer and UBSan
+#   4. fuzz      fuzz_xartoc and fuzz_cpio, FUZZ_SECONDS in all (default 20),
+#                when clang and libFuzzer are available
+#
+#   tests/unity/run                  the offline gate
+#   tests/unity/run --online         also download the real 81 MB package for
+#                                    6000.3.11f1 from Unity's CDN through
+#                                    ensurePlayer and compare the six files
+#                                    with reference/unity-player
+#   FUZZ_SECONDS=300 tests/unity/run
+#   tests/unity/run --no-sanitize --no-fuzz
+#   tests/unity/run --fuzz-only      stage 4 alone, for bin/check once
+#                                    tavern.pro builds and bin/test runs
+#                                    tst_unity
+set -u
+
+ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
+OUT="${TAVERN_UNITY_DIR:-$ROOT/build/unity}"
+LOGS="$OUT/logs"
+FUZZ_SECONDS="${FUZZ_SECONDS:-20}"
+ONLINE=0 SANITIZE=1 FUZZ=1 TESTS=1
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --online) ONLINE=1 ;;
+        --no-sanitize) SANITIZE=0 ;;
+        --no-fuzz) FUZZ=0 ;;
+        --fuzz-only) TESTS=0 SANITIZE=0 FUZZ=1 ;;
+        *) echo "tests/unity/run: unknown argument $1" >&2; exit 2 ;;
+    esac
+    shift
+done
+case "$OUT/" in
+    "$ROOT/build/"*) ;;
+    *) echo "tests/unity/run: the output directory must be under $ROOT/build" >&2; exit 2 ;;
+esac
+mkdir -p "$LOGS"
+failures=0
+summary=""
+
+report() {
+    line="$(printf '%-9s %-5s %s' "$1" "$2" "$3")"
+    summary="$summary$line
+"
+    echo "$line"
+    if [ "$2" = FAIL ]; then
+        failures=$((failures + 1))
+        echo "---- last lines of $LOGS/$1.log (compiler command lines left out) ----"
+        grep -v -e '^g++ ' -e '^clang++ ' -e '^/usr/lib/qt6/moc ' "$LOGS/$1.log" | tail -n 40
+        echo "----"
+    fi
+}
+
+# Builds the four projects in a tree that mirrors the sources, so the
+# relative library paths of engine.pri, net.pri and unity.pri hold (the same
+# layout bin/build gives them). Extra arguments go to qmake.
+build_tree() {
+    tree="$1"
+    shift
+    for project in src/engine/engine.pro src/net/net.pro src/unity/unity.pro tests/unity/unity.pro; do
+        dir="$tree/$(dirname "$project")"
+        mkdir -p "$dir"
+        (cd "$dir" && qmake6 "$ROOT/$project" "$@" && make -j"$(nproc)") || return 1
+    done
+}
+
+totals() {
+    awk '/^Totals:/ { printf "%d passed, %d failed, %d skipped", $2, $4, $6 }' "$1"
+}
+
+# The project rule: nothing a test starts may open a window.
+export QT_QPA_PLATFORM=offscreen
+
+if [ "$TESTS" = 0 ]; then
+    :
+elif build_tree "$OUT/normal" >"$LOGS/build.log" 2>&1; then
+    report build PASS "g++, -Werror"
+    if "$OUT/normal/tests/unity/tst_unity" >"$LOGS/test.log" 2>&1; then
+        report test PASS "$(totals "$LOGS/test.log")"
+    else
+        report test FAIL "$(totals "$LOGS/test.log")"
+    fi
+    if [ "$ONLINE" = 1 ]; then
+        if TAVERN_UNITY_ONLINE=1 "$OUT/normal/tests/unity/tst_unity" onlineRealPackage >"$LOGS/online.log" 2>&1; then
+            report online PASS "real package for 6000.3.11f1 installed, six files identical to reference/unity-player"
+        else
+            report online FAIL "see $LOGS/online.log"
+        fi
+    fi
+else
+    report build FAIL "the build failed"
+fi
+
+if [ "$SANITIZE" = 1 ]; then
+    export ASAN_OPTIONS="detect_leaks=1:abort_on_error=1:strict_string_checks=1:detect_stack_use_after_return=1"
+    export UBSAN_OPTIONS="print_stacktrace=1:halt_on_error=1"
+    if build_tree "$OUT/sanitize" CONFIG+=tavern_sanitize >"$LOGS/sanitize.log" 2>&1 \
+        && "$OUT/sanitize/tests/unity/tst_unity" >>"$LOGS/sanitize.log" 2>&1; then
+        report sanitize PASS "ASan+UBSan: $(totals "$LOGS/sanitize.log")"
+    else
+        report sanitize FAIL "ASan+UBSan: $(totals "$LOGS/sanitize.log")"
+    fi
+    unset ASAN_OPTIONS UBSAN_OPTIONS
+fi
+
+# Seeds: the real pieces in tests/unity/data, the cpio piece also as gzip
+# (the chain the payload goes through), and one hand-built player package
+# payload. The first byte of a cpio seed is the harness's piece size.
+fuzz_seeds() {
+    seeds="$OUT/fuzz-seeds"
+    rm -rf -- "$seeds"
+    mkdir -p "$seeds/xartoc" "$seeds/cpio"
+    cp "$ROOT/tests/unity/data/xar-head.bin" "$ROOT/tests/unity/data/xar-toc.xml" "$seeds/xartoc/"
+    for step in 0 7; do
+        { printf "\\$(printf '%03o' "$step")"; cat "$ROOT/tests/unity/data/cpio-head.cpio"; } >"$seeds/cpio/head-$step"
+        { printf "\\$(printf '%03o' "$step")"; gzip -9 -n -c "$ROOT/tests/unity/data/cpio-head.cpio"; } >"$seeds/cpio/head-$step.gz"
+    done
+}
+
+fuzz_probe() {
+    command -v clang++ >/dev/null 2>&1 || { echo "clang++ is not installed"; return 1; }
+    mkdir -p "$OUT/fuzz-probe"
+    printf '%s\n' '#include <cstddef>' '#include <cstdint>' \
+        'extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t *, std::size_t) { return 0; }' >"$OUT/fuzz-probe/probe.cpp"
+    clang++ -fsanitize=fuzzer "$OUT/fuzz-probe/probe.cpp" -o "$OUT/fuzz-probe/probe" >/dev/null 2>&1 \
+        || { echo "clang++ cannot link -fsanitize=fuzzer"; return 1; }
+}
+
+fuzz_run() {
+    # The build directory mirrors tests/unity/fuzz so qmake keeps this
+    # build's clang settings apart from the g++ ones.
+    tree="$OUT/fuzz/tests/unity/fuzz"
+    rm -rf -- "$OUT/fuzz"
+    mkdir -p "$tree" "$ROOT/build/fuzz-crashes"
+    (cd "$tree" && qmake6 -spec linux-clang "$ROOT/tests/unity/fuzz/fuzz.pro" && make -j"$(nproc)") || return 1
+    fuzz_seeds
+    half=$((FUZZ_SECONDS / 2))
+    [ "$half" -ge 1 ] || half=1
+    for harness in xartoc cpio; do
+        corpus="$ROOT/build/fuzz-corpus/unity-$harness"
+        mkdir -p "$corpus"
+        echo "== fuzz_$harness for ${half}s"
+        "$tree/$harness/fuzz_$harness" -max_total_time="$half" -timeout=10 -rss_limit_mb=2048 -max_len=32768 \
+            -print_final_stats=1 -artifact_prefix="$ROOT/build/fuzz-crashes/unity-$harness-" \
+            "$corpus" "$OUT/fuzz-seeds/$harness" || return 1
+    done
+}
+
+if [ "$FUZZ" = 1 ]; then
+    if reason="$(fuzz_probe)"; then
+        if fuzz_run >"$LOGS/fuzz.log" 2>&1; then
+            runs="$(awk '/^== fuzz_/ { name = substr($2, 6) }
+                /^stat::number_of_executed_units:/ { printf "%s%s %d", sep, name, $2; sep = ", " }' "$LOGS/fuzz.log")"
+            report fuzz PASS "${FUZZ_SECONDS}s split, inputs run: $runs; no crash or broken promise"
+        else
+            report fuzz FAIL "inputs that crashed are in build/fuzz-crashes/unity-*"
+        fi
+    else
+        report fuzz SKIP "not run: $reason"
+    fi
+fi
+
+echo
+echo "tests/unity/run summary:"
+printf '%s' "$summary"
+if [ "$failures" -gt 0 ]; then
+    echo "tests/unity/run: FAILED ($failures stage(s))"
+    exit 1
+fi
+echo "tests/unity/run: OK"

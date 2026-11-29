@@ -1,0 +1,439 @@
+#include "ensureplayer.h"
+
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QRegularExpression>
+#include <QSaveFile>
+#include <QTemporaryDir>
+
+#include <cerrno>
+#include <cstdio>
+#include <cstring>
+
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include "downloader.h"
+#include "fetch.h"
+#include "playerfiles.h"
+#include "unityversion.h"
+
+namespace tavern::unity {
+
+namespace {
+
+constexpr int markerFormat = 1;
+constexpr qint64 maxMarkerBytes = 64 * 1024;
+
+Error ioError(const QString &path, const QString &what)
+{
+    return makeError(ErrorKind::Io, QStringLiteral("%1: %2").arg(path, what));
+}
+
+QString errnoText() { return QString::fromLocal8Bit(std::strerror(errno)); }
+
+void say(const EnsureOptions &options, const QString &line)
+{
+    if (options.log)
+        options.log(line);
+}
+
+EnsureOutcome failed(Error error, net::NetError network = net::NetError::None)
+{
+    EnsureOutcome outcome;
+    outcome.error = std::move(error);
+    outcome.network = network;
+    return outcome;
+}
+
+// Downloader wants a base URL and a path below it.
+struct Endpoint {
+    QUrl base;
+    QString path;
+};
+
+Endpoint endpointOf(const QUrl &url)
+{
+    QUrl base;
+    base.setScheme(url.scheme());
+    base.setHost(url.host());
+    base.setPort(url.port());
+    QString path = url.path(QUrl::FullyEncoded);
+    if (url.hasQuery())
+        path += QLatin1Char('?') + url.query(QUrl::FullyEncoded);
+    return {base, path};
+}
+
+Error netError(const net::Outcome &outcome, const QString &what)
+{
+    ErrorKind kind = ErrorKind::NotFound;
+    if (outcome.error == net::NetError::TooLarge)
+        kind = ErrorKind::TooLarge;
+    else if (outcome.error == net::NetError::Mismatch || outcome.error == net::NetError::LengthMismatch)
+        kind = ErrorKind::Mismatch;
+    return makeError(kind, QStringLiteral("%1: %2 (%3)").arg(what, outcome.message, net::nameOf(outcome.error)));
+}
+
+QString md5Hex(const Md5 &md5) { return toHex(md5); }
+
+// --- marker ---------------------------------------------------------------
+
+QJsonObject markerJson(const PlayerPackage &package, const std::vector<ExtractedFile> &files)
+{
+    QJsonArray list;
+    for (const ExtractedFile &file : files)
+        list.append(QJsonObject{{QStringLiteral("path"), file.target},
+                                {QStringLiteral("size"), double(file.size)},
+                                {QStringLiteral("md5"), md5Hex(file.md5)},
+                                {QStringLiteral("mode"), QString::number(file.mode, 8)}});
+    return QJsonObject{{QStringLiteral("format"), markerFormat},
+                       {QStringLiteral("version"), package.version},
+                       {QStringLiteral("revision"), package.revision},
+                       {QStringLiteral("package"), package.url.toString()},
+                       {QStringLiteral("packageMd5"), md5Hex(package.md5)},
+                       {QStringLiteral("files"), list}};
+}
+
+// The set of targets the marker must list: exactly the six, no more.
+bool isPlayerTarget(const QString &path)
+{
+    for (const PlayerFile &file : playerFiles)
+        if (path == QLatin1String(file.target))
+            return true;
+    return false;
+}
+
+Status syncDirectory(const QString &path)
+{
+    const int fd = ::open(QFile::encodeName(path).constData(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0)
+        return ioError(path, QStringLiteral("cannot open the directory to sync it: ") + errnoText());
+    const int synced = ::fsync(fd);
+    ::close(fd);
+    if (synced != 0)
+        return ioError(path, QStringLiteral("cannot sync the directory: ") + errnoText());
+    return {};
+}
+
+// --- download ---------------------------------------------------------------
+
+QString packageFileName(const PlayerPackage &package)
+{
+    static const QRegularExpression safe(QStringLiteral("^[A-Za-z0-9._-]{1,200}\\.pkg$"));
+    const QString name = QFileInfo(package.url.path()).fileName();
+    return safe.match(name).hasMatch() ? name : package.version + QStringLiteral(".pkg");
+}
+
+// Appends `body` to the .part file and syncs it, so a crash after this
+// point never loses or garbles the bytes counted as done.
+Status appendPart(const QString &part, const QByteArray &body)
+{
+    QFile file(part);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Append))
+        return ioError(part, file.errorString());
+    if (file.write(body) != body.size() || !file.flush() || ::fsync(file.handle()) != 0)
+        return ioError(part, QStringLiteral("cannot append: ") + file.errorString());
+    return {};
+}
+
+// The path of the complete, verified package. A failure of the download
+// layer also sets `network` to its kind.
+Result<QString> obtainPackage(const PlayerPackage &package, const QString &cacheDir, const EnsureOptions &options,
+                              EnsureReport &report, net::NetError &network)
+{
+    const QString dir = QDir(cacheDir).filePath(QLatin1String(playerCacheDirName) + QLatin1Char('/') + package.version);
+    if (!QDir().mkpath(dir))
+        return ioError(dir, QStringLiteral("cannot create the download directory"));
+    const QString finalPath = dir + QLatin1Char('/') + packageFileName(package);
+    const QString part = finalPath + QStringLiteral(".part");
+
+    if (QFileInfo(finalPath).isFile()) {
+        auto md5 = md5OfFile(finalPath);
+        if (md5 && *md5 == package.md5 && QFileInfo(finalPath).size() == package.size) {
+            say(options, QStringLiteral("using the package already downloaded: %1").arg(finalPath));
+            report.cacheReused = true;
+            return finalPath;
+        }
+        say(options, QStringLiteral("the cached package does not match, downloading it again"));
+        QFile::remove(finalPath);
+    }
+
+    qint64 done = QFileInfo(part).isFile() ? QFileInfo(part).size() : 0;
+    if (done > package.size) {
+        QFile::remove(part);
+        done = 0;
+    }
+    if (done > 0) {
+        report.resumed = true;
+        say(options, QStringLiteral("resuming the download at %1 of %2 bytes").arg(done).arg(package.size));
+    }
+
+    const Endpoint endpoint = endpointOf(package.url);
+    net::Downloader downloader({endpoint.base}, options.network);
+    const qint64 step = std::clamp<qint64>(options.rangeBytes, 1, options.network.maxMemoryBytes);
+    while (done < package.size) {
+        const qint64 length = std::min(step, package.size - done);
+        net::Request request;
+        request.path = endpoint.path;
+        request.range = net::ByteRange{done, length};
+        request.maxBytes = length;
+        const net::Outcome outcome = net::fetch(downloader, request);
+        if (outcome.error == net::NetError::RangeNotSatisfied && done == 0) {
+            // A server that does not do ranges: one whole request, checked
+            // for size and MD5 by the download layer itself.
+            say(options, QStringLiteral("the server does not answer byte ranges, downloading the package whole"));
+            net::Request whole;
+            whole.path = endpoint.path;
+            whole.expectedSize = package.size;
+            whole.expectedMd5 = package.md5;
+            whole.destination = part;
+            whole.maxBytes = package.size;
+            const net::Outcome result = net::fetch(downloader, whole);
+            if (!result.ok()) {
+                network = result.error;
+                return netError(result, QStringLiteral("downloading the Unity package"));
+            }
+            report.bytesDownloaded += result.size;
+            done = package.size;
+            break;
+        }
+        if (!outcome.ok()) {
+            network = outcome.error;
+            return netError(outcome, QStringLiteral("downloading the Unity package at byte %1").arg(done));
+        }
+        if (outcome.body.size() != length)
+            return makeError(ErrorKind::Mismatch, QStringLiteral("a range of %1 bytes came back with %2").arg(length).arg(outcome.body.size()));
+        const Status appended = appendPart(part, outcome.body);
+        if (!appended)
+            return appended.error();
+        done += length;
+        report.bytesDownloaded += length;
+        say(options, QStringLiteral("downloaded %1 of %2 bytes").arg(done).arg(package.size));
+    }
+
+    auto md5 = md5OfFile(part);
+    if (!md5)
+        return md5.error();
+    if (QFileInfo(part).size() != package.size || *md5 != package.md5) {
+        QFile::remove(part);
+        return makeError(ErrorKind::Mismatch, QStringLiteral("the downloaded package has MD5 %1, the release API says %2; "
+                                                             "it was deleted")
+                                                  .arg(md5Hex(*md5), md5Hex(package.md5)));
+    }
+    if (::rename(QFile::encodeName(part).constData(), QFile::encodeName(finalPath).constData()) != 0)
+        return ioError(finalPath, QStringLiteral("cannot rename the finished download: ") + errnoText());
+    return finalPath;
+}
+
+// --- install ----------------------------------------------------------------
+
+Status installFiles(const QString &gameDir, const QString &stagingDir, const PlayerPackage &package,
+                    const std::vector<ExtractedFile> &files)
+{
+    const QString marker = QDir(gameDir).filePath(QLatin1String(playerMarkerName));
+    // The marker goes first: from here until the new one is written, the
+    // install is not trusted.
+    if (QFileInfo::exists(marker) && !QFile::remove(marker))
+        return ioError(marker, QStringLiteral("cannot remove the old marker"));
+    QStringList directories{gameDir};
+    for (const ExtractedFile &file : files) {
+        const QString target = QDir(gameDir).filePath(file.target);
+        const QString directory = QFileInfo(target).absolutePath();
+        if (!QDir().mkpath(directory))
+            return ioError(directory, QStringLiteral("cannot create the directory"));
+        const QFileInfo existing(target);
+        if (existing.isDir() && !existing.isSymLink())
+            return ioError(target, QStringLiteral("is a directory, the player file cannot replace it"));
+        const QString staged = stagingDir + QLatin1Char('/') + file.target;
+        // rename(2) replaces the target in one step and never follows a
+        // symlink at the target name (it replaces the link itself).
+        if (::rename(QFile::encodeName(staged).constData(), QFile::encodeName(target).constData()) != 0)
+            return ioError(target, QStringLiteral("cannot move the new file into place: ") + errnoText());
+        if (!directories.contains(directory))
+            directories << directory;
+    }
+    for (const QString &directory : directories) {
+        const Status synced = syncDirectory(directory);
+        if (!synced)
+            return synced;
+    }
+    QSaveFile save(marker);
+    if (!save.open(QIODevice::WriteOnly))
+        return ioError(marker, save.errorString());
+    save.write(QJsonDocument(markerJson(package, files)).toJson());
+    if (!save.commit())
+        return ioError(marker, save.errorString());
+    return syncDirectory(gameDir);
+}
+
+} // namespace
+
+QString nameOf(EnsureAction action)
+{
+    switch (action) {
+    case EnsureAction::AlreadyInstalled:
+        return QStringLiteral("already-installed");
+    case EnsureAction::Installed:
+        return QStringLiteral("installed");
+    case EnsureAction::Replaced:
+        return QStringLiteral("replaced");
+    case EnsureAction::Repaired:
+        return QStringLiteral("repaired");
+    }
+    return QStringLiteral("unknown");
+}
+
+Result<InstalledPlayer> readPlayerMarker(const QString &gameDir)
+{
+    const QString path = QDir(gameDir).filePath(QLatin1String(playerMarkerName));
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return makeError(ErrorKind::NotFound, QStringLiteral("%1: no marker (%2)").arg(path, file.errorString()));
+    if (file.size() > maxMarkerBytes)
+        return makeError(ErrorKind::TooLarge, QStringLiteral("%1: larger than %2 bytes").arg(path).arg(maxMarkerBytes));
+    QJsonParseError parseError{};
+    const QJsonObject root = QJsonDocument::fromJson(file.read(maxMarkerBytes), &parseError).object();
+    if (parseError.error != QJsonParseError::NoError || root.value(QLatin1String("format")).toInt() != markerFormat)
+        return makeError(ErrorKind::Malformed, QStringLiteral("%1: not a marker of format %2").arg(path).arg(markerFormat));
+    InstalledPlayer installed;
+    installed.version = root.value(QLatin1String("version")).toString();
+    installed.revision = root.value(QLatin1String("revision")).toString();
+    if (!isUnityVersion(installed.version))
+        return makeError(ErrorKind::Malformed, QStringLiteral("%1: no valid version").arg(path));
+    for (const QJsonValue &value : root.value(QLatin1String("files")).toArray()) {
+        const QJsonObject entry = value.toObject();
+        ExtractedFile file;
+        file.target = entry.value(QLatin1String("path")).toString();
+        file.size = qint64(entry.value(QLatin1String("size")).toDouble(-1));
+        bool modeOk = false;
+        file.mode = entry.value(QLatin1String("mode")).toString().toUInt(&modeOk, 8);
+        const auto md5 = md5FromHex(entry.value(QLatin1String("md5")).toString());
+        if (!isPlayerTarget(file.target) || file.size < 0 || !modeOk || !md5)
+            return makeError(ErrorKind::Malformed, QStringLiteral("%1: a broken file entry").arg(path));
+        file.md5 = *md5;
+        installed.files.push_back(std::move(file));
+    }
+    return installed;
+}
+
+Status checkInstalledPlayer(const QString &gameDir, const InstalledPlayer &installed)
+{
+    if (installed.files.size() != playerFiles.size())
+        return makeError(ErrorKind::Mismatch, QStringLiteral("the marker lists %1 files, not %2")
+                                                  .arg(installed.files.size())
+                                                  .arg(playerFiles.size()));
+    for (const PlayerFile &wanted : playerFiles) {
+        int count = 0;
+        for (const ExtractedFile &file : installed.files)
+            count += file.target == QLatin1String(wanted.target) ? 1 : 0;
+        if (count != 1)
+            return makeError(ErrorKind::Mismatch, QStringLiteral("the marker lists %1 %2 times").arg(QLatin1String(wanted.target)).arg(count));
+    }
+    for (const ExtractedFile &file : installed.files) {
+        const QString path = QDir(gameDir).filePath(file.target);
+        struct stat status{};
+        if (::lstat(QFile::encodeName(path).constData(), &status) != 0)
+            return makeError(ErrorKind::NotFound, QStringLiteral("%1 is missing").arg(file.target));
+        if (!S_ISREG(status.st_mode))
+            return makeError(ErrorKind::Mismatch, QStringLiteral("%1 is not a regular file").arg(file.target));
+        if (status.st_size != file.size)
+            return makeError(ErrorKind::Mismatch,
+                             QStringLiteral("%1 has %2 bytes, the marker says %3").arg(file.target).arg(status.st_size).arg(file.size));
+        if ((quint32(status.st_mode) & 07777) != file.mode)
+            return makeError(ErrorKind::Mismatch, QStringLiteral("%1 has mode %2, the marker says %3")
+                                                      .arg(file.target)
+                                                      .arg(quint32(status.st_mode) & 07777, 4, 8, QLatin1Char('0'))
+                                                      .arg(file.mode, 4, 8, QLatin1Char('0')));
+        auto md5 = md5OfFile(path);
+        if (!md5)
+            return md5.error();
+        if (*md5 != file.md5)
+            return makeError(ErrorKind::Mismatch, QStringLiteral("%1 has changed (MD5 %2, the marker says %3)")
+                                                      .arg(file.target, md5Hex(*md5), md5Hex(file.md5)));
+    }
+    return {};
+}
+
+EnsureOutcome ensurePlayer(const QString &gameDir, const QString &cacheDir, const EnsureOptions &options)
+{
+    auto version = requiredUnityVersion(gameDir);
+    if (!version)
+        return failed(version.error());
+    say(options, QStringLiteral("the game needs Unity %1").arg(*version));
+
+    EnsureReport report;
+    report.version = *version;
+    report.action = EnsureAction::Installed;
+    if (auto installed = readPlayerMarker(gameDir)) {
+        report.previousVersion = installed->version;
+        if (installed->version != *version) {
+            say(options, QStringLiteral("the installed player is Unity %1, replacing it").arg(installed->version));
+            report.action = EnsureAction::Replaced;
+        } else if (const Status matches = checkInstalledPlayer(gameDir, *installed); matches) {
+            report.action = EnsureAction::AlreadyInstalled;
+            report.revision = installed->revision;
+            report.files = installed->files;
+            say(options, QStringLiteral("the installed player matches Unity %1, nothing to do").arg(*version));
+            return EnsureOutcome{std::move(report), {}, net::NetError::None};
+        } else {
+            say(options, QStringLiteral("the installed player has changed: %1; reinstalling").arg(matches.error().message));
+            report.action = EnsureAction::Repaired;
+        }
+    } else {
+        say(options, QStringLiteral("no player installed by Tavern (%1)").arg(installed.error().message));
+    }
+
+    // 3. Which package.
+    net::Downloader api({options.apiBase}, options.network);
+    net::Request query;
+    query.path = releaseQueryPath(*version);
+    query.maxBytes = options.maxApiBytes;
+    const net::Outcome answer = net::fetch(api, query);
+    if (!answer.ok())
+        return failed(netError(answer, QStringLiteral("asking Unity's release API for %1").arg(*version)), answer.error);
+    ReleaseParseOptions parse;
+    parse.allowHttp = options.allowHttp;
+    parse.maxPackageBytes = options.maxPackageBytes;
+    auto package = parseReleaseResponse(answer.body, *version, parse);
+    if (!package)
+        return failed(package.error());
+    report.revision = package->revision;
+    report.packageUrl = package->url;
+    report.packageSize = package->size;
+    say(options, QStringLiteral("package %1 (%2 bytes, MD5 %3)").arg(package->url.toString()).arg(package->size).arg(md5Hex(package->md5)));
+
+    // 4. The package, resumable.
+    net::NetError network = net::NetError::None;
+    const auto download = obtainPackage(*package, cacheDir, options, report, network);
+    if (!download)
+        return failed(download.error(), network);
+
+    // 5. Extract into staging on the game's file system.
+    QTemporaryDir staging(QDir(gameDir).filePath(QStringLiteral(".tavern-unity-staging-XXXXXX")));
+    if (!staging.isValid())
+        return failed(ioError(gameDir, QStringLiteral("cannot create a staging directory: ") + staging.errorString()));
+    auto files = extractPlayer(*download, staging.path(), options.extract);
+    if (!files)
+        return failed(files.error().within(*download));
+    say(options, QStringLiteral("extracted and verified %1 player files").arg(files->size()));
+
+    // 6. Into place, marker last.
+    const Status installed = installFiles(gameDir, staging.path(), *package, *files);
+    if (!installed)
+        return failed(installed.error());
+    report.files = std::move(*files);
+
+    // 7. Nothing of the download is kept.
+    const QString cache = QDir(cacheDir).filePath(QLatin1String(playerCacheDirName));
+    if (QFileInfo::exists(cache) && !QDir(cache).removeRecursively())
+        report.cleanupWarning = QStringLiteral("could not remove %1").arg(cache);
+    say(options, QStringLiteral("Unity %1 player %2").arg(*version, nameOf(report.action)));
+    return EnsureOutcome{std::move(report), {}, net::NetError::None};
+}
+
+} // namespace tavern::unity
