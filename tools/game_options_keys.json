@@ -1,0 +1,264 @@
+{
+  "assembly_sha256": "c737364fc27559f2eaedec18cde3046369d54c5c61c43835dc7184b94468174d",
+  "annotations_reviewed_for_sha256": "c737364fc27559f2eaedec18cde3046369d54c5c61c43835dc7184b94468174d",
+  "keys": [
+    {
+      "name": "targetframerate",
+      "type": "int",
+      "default": 60,
+      "scope": "client",
+      "label": "Frame rate limit",
+      "allowed_values": {
+        "min": 1,
+        "max": 2147483647,
+        "special": [
+          -1
+        ]
+      },
+      "application": "options",
+      "default_rule": "Written by GraphicsManager when missing."
+    },
+    {
+      "name": "vsync",
+      "type": "int",
+      "default": null,
+      "scope": "client",
+      "label": "Vertical sync interval",
+      "allowed_values": [
+        0,
+        1,
+        2,
+        3,
+        4
+      ],
+      "application": "options",
+      "default_rule": "1 if target FPS equals integer display Hz and is not 30, otherwise 0."
+    },
+    {
+      "name": "graphicsquality",
+      "type": "int",
+      "default": 1,
+      "scope": "client",
+      "label": "Graphics quality",
+      "allowed_values": {
+        "0": "Low",
+        "1": "Medium",
+        "2": "High"
+      },
+      "application": "options"
+    },
+    {
+      "name": "graphicsfullscreen",
+      "type": "bool",
+      "default": true,
+      "scope": "client",
+      "label": "Fullscreen",
+      "allowed_values": [
+        false,
+        true
+      ],
+      "application": "unity-startup",
+      "default_rule": "Options fallback is true. Initial fullscreen state comes from Unity."
+    },
+    {
+      "name": "graphicswidth",
+      "type": "int",
+      "default": null,
+      "scope": "client",
+      "label": "Window width",
+      "allowed_values": {
+        "min": 400,
+        "unit": "pixels",
+        "pair": "supported display mode"
+      },
+      "application": "unity-startup",
+      "default_rule": "Unity starts the window. The menu falls back to Screen.currentResolution.width."
+    },
+    {
+      "name": "graphicsheight",
+      "type": "int",
+      "default": null,
+      "scope": "client",
+      "label": "Window height",
+      "allowed_values": {
+        "min": 400,
+        "unit": "pixels",
+        "pair": "supported display mode"
+      },
+      "application": "unity-startup",
+      "default_rule": "Unity starts the window. The menu falls back to Screen.currentResolution.height."
+    },
+    {
+      "name": "msaa",
+      "type": "int",
+      "default": null,
+      "scope": "client",
+      "label": "Allow camera MSAA",
+      "allowed_values": {
+        "off": 0,
+        "on": 1,
+        "test": "> 0"
+      },
+      "application": "options",
+      "default_rule": "Camera permission defaults to false on Low, true on Medium/High."
+    },
+    {
+      "name": "soundvolume",
+      "type": "float",
+      "default": 1.0,
+      "scope": "client",
+      "label": "Master volume",
+      "allowed_values": {
+        "min": 0,
+        "max": 1
+      },
+      "application": "options"
+    },
+    {
+      "name": "musicvolume",
+      "type": "float",
+      "default": 1.0,
+      "scope": "client",
+      "label": "Music volume",
+      "allowed_values": {
+        "min": 0,
+        "max": 1
+      },
+      "application": "options"
+    },
+    {
+      "name": "soundeffectvolume",
+      "type": "float",
+      "default": 1.0,
+      "scope": "client",
+      "label": "Sound effects volume",
+      "allowed_values": {
+        "min": 0,
+        "max": 1
+      },
+      "application": "options"
+    },
+    {
+      "name": "dialogvolume",
+      "type": "float",
+      "default": 1.0,
+      "scope": "client",
+      "label": "Dialogue volume",
+      "allowed_values": {
+        "min": 0,
+        "max": 1
+      },
+      "application": "options"
+    },
+    {
+      "name": "ambiencevolume",
+      "type": "float",
+      "default": 1.0,
+      "scope": "client",
+      "label": "Ambience volume",
+      "allowed_values": {
+        "min": 0,
+        "max": 1
+      },
+      "application": "options"
+    },
+    {
+      "name": "soundmonoenabled",
+      "type": "bool",
+      "default": false,
+      "scope": "client",
+      "label": "Mono audio",
+      "allowed_values": [
+        false,
+        true
+      ],
+      "application": "options"
+    },
+    {
+      "name": "backgroundsound",
+      "type": "bool",
+      "default": true,
+      "scope": "client",
+      "label": "Play sound in background",
+      "allowed_values": [
+        false,
+        true
+      ],
+      "application": "options"
+    },
+    {
+      "name": "sound",
+      "type": "bool",
+      "default": true,
+      "scope": "client",
+      "label": "Sound enabled",
+      "allowed_values": [
+        false,
+        true
+      ],
+      "application": "reset-at-public-startup"
+    },
+    {
+      "name": "music",
+      "type": "bool",
+      "default": true,
+      "scope": "client",
+      "label": "Music enabled",
+      "allowed_values": [
+        false,
+        true
+      ],
+      "application": "reset-at-public-startup"
+    },
+    {
+      "name": "ScreenshakeEnabled",
+      "type": "bool",
+      "default": true,
+      "scope": "client",
+      "label": "Screen shake",
+      "allowed_values": [
+        false,
+        true
+      ],
+      "application": "options"
+    },
+    {
+      "name": "streamerMode",
+      "type": "bool",
+      "default": false,
+      "scope": "client",
+      "label": "Streamer mode",
+      "allowed_values": [
+        false,
+        true
+      ],
+      "application": "options"
+    },
+    {
+      "name": "SignatureDisplayPreference",
+      "type": "int",
+      "default": 2,
+      "scope": "client",
+      "label": "Signature card text",
+      "allowed_values": {
+        "0": "Always off",
+        "1": "Rarely",
+        "2": "Dynamic",
+        "3": "Always on"
+      },
+      "application": "options"
+    },
+    {
+      "name": "spjNarrativeAutoplay",
+      "type": "bool",
+      "default": true,
+      "scope": "client",
+      "label": "Autoplay narrative sequences",
+      "allowed_values": [
+        false,
+        true
+      ],
+      "application": "options"
+    }
+  ]
+}
