@@ -1,0 +1,45 @@
+#!/bin/sh
+# Builds the download layer (src/net) and its tests on their own and runs
+# them offscreen, once with the normal build and once under ASan+UBSan, the
+# same two ways bin/check runs the other tests. Stands in until src/net and
+# tests/net are part of tavern.pro and tests/tests.pro.
+#
+#   tests/net/run              both builds, under build/net and build/net-sanitize
+#   tests/net/run --plain      only the normal build
+#   tests/net/run ARGS -- ...  ARGS after -- go to tst_net (e.g. a test name)
+set -eu
+
+ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
+SANITIZE=1
+if [ "${1:-}" = "--plain" ]; then
+    SANITIZE=0
+    shift
+fi
+if [ "${1:-}" = "--" ]; then
+    shift
+fi
+
+# The build tree mirrors the source tree (src/net, tests/net), so net.pri
+# finds the library two levels up from the test, as engine.pri does.
+build_and_test() {
+    dir="$1"
+    shift
+    mkdir -p "$dir/src/net" "$dir/tests/net"
+    (cd "$dir/src/net" && qmake6 "$ROOT/src/net/net.pro" "$@" && make -j"$(nproc)")
+    (cd "$dir/tests/net" && qmake6 "$ROOT/tests/net/net.pro" "$@" && make -j"$(nproc)")
+}
+
+export QT_QPA_PLATFORM=offscreen
+
+build_and_test "$ROOT/build/net" >"$ROOT/build/net.log" 2>&1 || { tail -n 40 "$ROOT/build/net.log"; exit 1; }
+echo "== tst_net"
+"$ROOT/build/net/tests/net/tst_net" "$@"
+
+if [ "$SANITIZE" = 1 ]; then
+    export ASAN_OPTIONS="detect_leaks=1:abort_on_error=1:strict_string_checks=1:detect_stack_use_after_return=1"
+    export UBSAN_OPTIONS="print_stacktrace=1:halt_on_error=1"
+    build_and_test "$ROOT/build/net-sanitize" CONFIG+=tavern_sanitize >"$ROOT/build/net-sanitize.log" 2>&1 \
+        || { tail -n 40 "$ROOT/build/net-sanitize.log"; exit 1; }
+    echo "== tst_net under ASan+UBSan"
+    "$ROOT/build/net-sanitize/tests/net/tst_net" "$@"
+fi
