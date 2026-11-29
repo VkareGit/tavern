@@ -1,0 +1,307 @@
+#!/usr/bin/env python3
+"""Notice a new Hearthstone build, record it, and check the parsers on every recorded build.
+
+    bin/watch-game-version                    ask Blizzard's patch service; record
+                                              and check what is new
+    bin/watch-game-version --game-dir DIR     also compare the game's native imports
+                                              with the stand-ins' listing
+    bin/watch-game-version --no-record        only say what is new
+    bin/watch-game-version --patch-service http://127.0.0.1:8123/hsb \\
+        --cdn-base http://127.0.0.1:8123 --fixtures /tmp/copy-of-fixtures
+                                              the same against a local server
+                                              (tools/fake_patch_service.py) and a
+                                              copy of fixtures/
+
+Steps:
+
+ 1. Reads the versions table of the patch service and, for every region
+    Tavern installs from (eu, us, kr), the build it serves: its VersionsName
+    and BuildConfig.
+ 2. A region's build is new when no directory under FIXTURES/ngdp holds that
+    version with that build config. Each new build is recorded with
+    bin/record-fixtures into its own directory (<version>-<region>); regions
+    that serve the same build share one recording.
+ 3. For each new recording, tools/verify_fixture_formats.py --write-expected
+    measures the numbers the parser tests are held to and writes them beside
+    the files (expected.json), and the differences from the newest earlier
+    build are printed for review. That file comes from the independent Python
+    reading of the formats, never from Tavern's parsers.
+ 4. Checks, on every recorded build: the format rules and the expected
+    numbers (tools/verify_fixture_formats.py); then every parser of the engine
+    and the install plan (tests/plan, everyRecordedBuild, built here into
+    build/watch and run with TAVERN_FIXTURES=FIXTURES); and, with --game-dir,
+    the game's native import list against stubs/imports/current.json
+    (stubs/stubgen.py diff), since a new build may import functions the
+    stand-ins lack.
+ 5. Prints a verdict and writes the result as JSON to
+    $XDG_STATE_HOME/tavern/game-version-watch.json (--state-dir), where
+    `tavern status` or the window can show it.
+
+The referee (tools/referee) is not part of this: its saved digests belong to
+the build it was run on, and a new build needs the pinned cascette-py
+installed (tools/referee/README.md).
+
+Exit status: 0 nothing new, or a new build recorded and every check passed;
+1 a check failed or a recording failed; 3 the patch service could not be
+reached (the result file says so too).
+"""
+import argparse
+import json
+import os
+import subprocess
+import sys
+import urllib.request
+from datetime import datetime, timezone
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+PATCH_SERVICE = "http://us.patch.battle.net:1119/hsb"
+# The regions Tavern installs from (src/game/clientconfig.h, Region).
+REGIONS = ["eu", "us", "kr"]
+RESULT_NAME = "game-version-watch.json"
+
+
+def table(text):
+    rows, columns = [], None
+    for line in text.splitlines():
+        if not line.strip() or line.startswith("#"):
+            continue
+        cells = line.split("|")
+        if columns is None:
+            columns = [cell.split("!")[0] for cell in cells]
+            continue
+        rows.append(dict(zip(columns, cells)))
+    return rows
+
+
+def recorded_builds(ngdp):
+    """(version, build config) -> directory name, for every recorded build."""
+    builds = {}
+    if not ngdp.is_dir():
+        return builds
+    for directory in sorted(ngdp.iterdir()):
+        index = directory / "index.json"
+        if not index.is_file():
+            continue
+        meta = json.loads(index.read_text())
+        row = next((r for r in table((directory / "versions").read_text()) if r.get("Region") == meta["region"]), {})
+        builds[(meta["version"], row.get("BuildConfig", ""))] = {"directory": directory.name,
+                                                                 "build_id": int(meta["build_id"])}
+    return builds
+
+
+def run(command, **options):
+    return subprocess.run([str(c) for c in command], capture_output=True, text=True, **options)
+
+
+def flat(value, prefix=""):
+    """A nested expected.json as path -> value, for a short diff."""
+    if isinstance(value, dict):
+        out = {}
+        for key, inner in value.items():
+            out.update(flat(inner, f"{prefix}.{key}" if prefix else key))
+        return out
+    return {prefix: value}
+
+
+def expected_diff(old, new):
+    a, b = flat(old), flat(new)
+    lines = []
+    for key in sorted(set(a) | set(b)):
+        if key == "build":
+            continue
+        if a.get(key) != b.get(key):
+            lines.append(f"    {key}: {a.get(key, '(none)')!r} -> {b.get(key, '(none)')!r}")
+    return lines
+
+
+def build_plan_test(work, log):
+    """Builds the engine and tst_plan in `work`, mirroring the source paths
+    (the layout tests/plan's engine.pri expects); incremental after the first
+    time."""
+    jobs = str(max(1, (os.cpu_count() or 2) // 2))
+    for project in ("src/engine/engine.pro", "tests/plan/plan.pro"):
+        out = work / Path(project).parent
+        out.mkdir(parents=True, exist_ok=True)
+        for command in (["qmake6", ROOT / project], ["make", f"-j{jobs}"]):
+            done = run(command, cwd=out)
+            log.write(done.stdout + done.stderr)
+            if done.returncode != 0:
+                return None
+    return work / "tests" / "plan" / "tst_plan"
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0], formatter_class=argparse.RawDescriptionHelpFormatter,
+                                     epilog=__doc__[__doc__.index("\n"):])
+    parser.add_argument("--patch-service", default=PATCH_SERVICE)
+    parser.add_argument("--cdn-base", help="fetch CDN files from this base URL instead (a local test server)")
+    parser.add_argument("--regions", default=",".join(REGIONS))
+    parser.add_argument("--fixtures", type=Path, default=ROOT / "fixtures",
+                        help="the fixture tree that holds ngdp/ (default: %(default)s)")
+    parser.add_argument("--game-dir", type=Path, help="an installed game whose native imports to compare")
+    parser.add_argument("--state-dir", type=Path,
+                        default=Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "tavern")
+    parser.add_argument("--work", type=Path, default=ROOT / "build" / "watch", help="where tst_plan is built")
+    parser.add_argument("--no-record", action="store_true", help="say what is new, record and check nothing")
+    parser.add_argument("--json", action="store_true", help="print the result as JSON instead of text")
+    args = parser.parse_args()
+    fixtures = args.fixtures.resolve()
+    ngdp = fixtures / "ngdp"
+    service = args.patch_service.rstrip("/")
+    work = args.work.resolve()
+    work.mkdir(parents=True, exist_ok=True)
+    say = (lambda *_: None) if args.json else (lambda text: print(text, flush=True))
+
+    result = {"checked_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "patch_service": service,
+              "fixtures": str(fixtures), "regions": {}, "new_builds": [], "checks": []}
+
+    def finish(verdict, status):
+        result["verdict"], result["exit_status"] = verdict, status
+        args.state_dir.mkdir(parents=True, exist_ok=True)
+        target = args.state_dir / RESULT_NAME
+        partial = target.with_suffix(".json.tmp")
+        partial.write_text(json.dumps(result, indent=2) + "\n")
+        partial.replace(target)
+        if args.json:
+            print(json.dumps(result, indent=2))
+        else:
+            say(f"verdict: {verdict}")
+            say(f"result written to {target}")
+        return status
+
+    say(f"watch-game-version: patch service {service}, fixtures {ngdp}")
+    try:
+        request = urllib.request.Request(f"{service}/versions", headers={"User-Agent": "tavern-fixtures"})
+        with urllib.request.urlopen(request, timeout=60) as response:
+            rows = {row.get("Region"): row for row in table(response.read().decode())}
+    except (OSError, ValueError) as error:
+        result["error"] = f"the patch service could not be read: {error}"
+        return finish(f"UNKNOWN: {result['error']}", 3)
+
+    recorded = recorded_builds(ngdp)
+    newest = max(recorded.values(), key=lambda b: b["build_id"], default=None)
+    wanted = []
+    for region in args.regions.split(","):
+        row = rows.get(region)
+        if row is None:
+            result["regions"][region] = {"error": "not in the versions table"}
+            say(f"  {region:<3} not in the versions table")
+            continue
+        key = (row["VersionsName"], row["BuildConfig"])
+        known = recorded.get(key)
+        result["regions"][region] = {"version": key[0], "build_id": int(row["BuildId"]), "build_config": key[1],
+                                     "recorded_in": known["directory"] if known else None}
+        say(f"  {region:<3} {key[0]} (build {row['BuildId']}, build config {key[1]})  "
+            + (f"recorded in {known['directory']}" if known else "NEW"))
+        if not known and key not in [k for _, k in wanted]:
+            wanted.append((region, key))
+
+    if not wanted:
+        say(f"nothing new: the newest recorded build ({newest['directory'] if newest else 'none'}) is the one served")
+    if args.no_record:
+        if not wanted:
+            return finish(f"nothing new ({newest['directory'] if newest else 'no build recorded'}); --no-record: nothing checked", 0)
+        result["new_builds"] = [{"region": r, "version": k[0], "build_config": k[1], "recorded": False} for r, k in wanted]
+        return finish(f"NEW BUILD (not recorded, --no-record): {', '.join(f'{k[0]} in {r}' for r, k in wanted)}", 0)
+
+    failed = False
+    for region, key in wanted:
+        say(f"recording {key[0]} for {region} with bin/record-fixtures ...")
+        command = [sys.executable, ROOT / "bin" / "record-fixtures", "--region", region, "--out", ngdp,
+                   "--patch-service", service, "--print-directory"]
+        if args.cdn_base:
+            command += ["--cdn-base", args.cdn_base]
+        done = run(command)
+        entry = {"region": region, "version": key[0], "build_config": key[1]}
+        if done.returncode != 0:
+            entry["error"] = (done.stderr or done.stdout).strip().splitlines()[-1:] or ["record-fixtures failed"]
+            result["new_builds"].append(entry)
+            say(f"  FAIL: bin/record-fixtures: {entry['error'][0]}")
+            failed = True
+            continue
+        directory = Path(done.stdout.strip().splitlines()[-1])
+        entry["directory"] = directory.name
+        say(f"  recorded {sum(1 for _ in directory.iterdir())} files in {directory}")
+        measured = run([sys.executable, ROOT / "tools" / "verify_fixture_formats.py", "--write-expected", directory])
+        if measured.returncode != 0:
+            entry["error"] = measured.stdout.strip().splitlines()[-1:]
+            say(f"  FAIL: the new build breaks a format rule: {entry['error'][0] if entry['error'] else ''}")
+            failed = True
+        else:
+            entry["expected"] = str(directory / "expected.json")
+            say(f"  wrote {directory / 'expected.json'} (tools/verify_fixture_formats.py); review it:")
+            if newest:
+                old = json.loads((ngdp / newest["directory"] / "expected.json").read_text())
+                changes = expected_diff(old, json.loads((directory / "expected.json").read_text()))
+                entry["changed_numbers"] = len(changes)
+                say(f"  {len(changes)} numbers differ from {newest['directory']}:")
+                for line in changes[:40]:
+                    say(line)
+                if len(changes) > 40:
+                    say(f"    ... and {len(changes) - 40} more")
+        result["new_builds"].append(entry)
+
+    say("checks:")
+
+    def check(name, status, detail):
+        result["checks"].append({"name": name, "result": status, "detail": detail})
+        say(f"  {name:<8} {status:<5} {detail}")
+        return status == "PASS" or status == "SKIP"
+
+    builds = sorted(p for p in ngdp.iterdir() if (p / "index.json").is_file())
+    formats = run([sys.executable, ROOT / "tools" / "verify_fixture_formats.py", *builds])
+    (work / "formats.log").write_text(formats.stdout + formats.stderr)
+    if formats.returncode == 0:
+        check("formats", "PASS", f"{len(builds)} build(s): every format rule holds and the numbers equal expected.json")
+    else:
+        lines = [l for l in formats.stdout.splitlines() if l.startswith(("Verification failed", "  "))]
+        failed |= not check("formats", "FAIL", "; ".join(lines[:6]) + f" (log: {work / 'formats.log'})")
+
+    with open(work / "build.log", "w") as log:
+        binary = build_plan_test(work, log)
+    if binary is None:
+        failed |= not check("parsers", "FAIL", f"tst_plan did not build (log: {work / 'build.log'})")
+    else:
+        environment = dict(os.environ, TAVERN_FIXTURES=str(fixtures), QT_QPA_PLATFORM="offscreen")
+        tests = run([binary, "everyRecordedBuild"], env=environment)
+        (work / "parsers.log").write_text(tests.stdout + tests.stderr)
+        passed = [l.split("(")[-1].rstrip(")") for l in tests.stdout.splitlines() if l.startswith("PASS   : TestPlan::everyRecordedBuild(")]
+        broken = [l for l in tests.stdout.splitlines() if l.startswith("FAIL!  :")]
+        if tests.returncode == 0 and passed:
+            check("parsers", "PASS", f"tests/plan everyRecordedBuild: every parser and the plan agree with "
+                                     f"expected.json on {len(passed)} build(s): {', '.join(passed)}")
+        else:
+            where = [l for l in tests.stdout.splitlines() if l.strip().startswith(("Actual", "Expected", "Loc:"))]
+            failed |= not check("parsers", "FAIL", "; ".join(broken[:3] + where[:6]) + f" (log: {work / 'parsers.log'})")
+
+    if args.game_dir:
+        managed = args.game_dir / "Bin" / "Hearthstone_Data" / "Managed"
+        listing = run([sys.executable, ROOT / "tools" / "list_native_imports.py", managed])
+        if listing.returncode != 0:
+            failed |= not check("imports", "FAIL", f"tools/list_native_imports.py could not read {managed}")
+        else:
+            (work / "imports.json").write_text(listing.stdout)
+            diff = run([sys.executable, ROOT / "stubs" / "stubgen.py", "diff", "--exit-code",
+                        ROOT / "stubs" / "imports" / "current.json", work / "imports.json"])
+            (work / "imports-diff.txt").write_text(diff.stdout + diff.stderr)
+            if diff.returncode == 0:
+                check("imports", "PASS", f"the game's native imports equal stubs/imports/current.json")
+            else:
+                failed |= not check("imports", "FAIL", "the game imports other native functions than the stand-ins "
+                                                       f"were made for; see {work / 'imports-diff.txt'} and run stubs/build")
+    else:
+        check("imports", "SKIP", "no --game-dir given")
+
+    recorded_now = [b.get("directory") for b in result["new_builds"] if b.get("directory")]
+    if failed:
+        return finish("FAILED: " + "; ".join(f"{c['name']}: {c['detail'][:160]}" for c in result["checks"] if c["result"] == "FAIL")
+                      + ("; a recording failed" if any("error" in b for b in result["new_builds"]) else ""), 1)
+    if recorded_now:
+        return finish(f"NEW BUILD recorded in {', '.join(recorded_now)}; every check passed. Review its expected.json "
+                      f"and commit the directory.", 0)
+    return finish(f"OK, nothing new ({newest['directory'] if newest else 'no build recorded'}); every check passed", 0)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

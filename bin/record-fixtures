@@ -5,6 +5,9 @@ The files are stored exactly as received and become test inputs with known
 hashes, so the parsers can be developed and checked without the network.
 
     bin/record-fixtures [--region eu] [--out fixtures/ngdp]
+    bin/record-fixtures --patch-service http://127.0.0.1:8123/hsb --cdn-base http://127.0.0.1:8123
+                       (record from a local server; tools/fake_patch_service.py
+                        serves a recorded build that way)
 
 What is fetched, following the public TACT/NGDP documentation
 (https://wowdev.wiki/TACT):
@@ -191,8 +194,14 @@ def parse_config(text: str) -> dict[str, list[str]]:
     return entries
 
 
+# --cdn-base: fetch every CDN file from this base URL instead of
+# http://<host>; the host the cdns table names is still the one recorded.
+CDN_BASE = None
+
+
 def cdn_url(host: str, path: str, kind: str, name: str, suffix: str = "") -> str:
-    return f"http://{host}/{path}/{kind}/{name[:2]}/{name[2:4]}/{name}{suffix}"
+    base = CDN_BASE or f"http://{host}"
+    return f"{base}/{path}/{kind}/{name[:2]}/{name[2:4]}/{name}{suffix}"
 
 
 def record_selected(out, cache, host, path, archives, encoding_blob, install_blob, tags, keep):
@@ -255,7 +264,15 @@ def main() -> int:
     parser.add_argument("--region", default="eu")
     parser.add_argument("--out", default="fixtures/ngdp")
     parser.add_argument("--locale", default="enUS", help="the locale whose selected files are sampled")
+    parser.add_argument("--patch-service", default=PATCH_SERVICE,
+                        help="the patch service's product URL (default: %(default)s)")
+    parser.add_argument("--cdn-base", help="fetch CDN files from this base URL (a local test server)")
+    parser.add_argument("--print-directory", action="store_true",
+                        help="print the build's directory as the last line, for scripts")
     args = parser.parse_args()
+    global CDN_BASE
+    CDN_BASE = args.cdn_base.rstrip("/") if args.cdn_base else None
+    service = args.patch_service.rstrip("/")
 
     root = Path(__file__).resolve().parent.parent
     recorded: list[dict[str, object]] = []
@@ -296,7 +313,7 @@ def main() -> int:
         print(f"  {role:<22} {len(data):>10} bytes  {name}")
         return data
 
-    versions_raw = fetch(f"{PATCH_SERVICE}/versions")
+    versions_raw = fetch(f"{service}/versions")
     version = next(
         (row for row in parse_table(versions_raw.decode()) if row.get("Region") == args.region),
         None,
@@ -315,8 +332,8 @@ def main() -> int:
     out.mkdir(parents=True, exist_ok=True)
     if not (out / "versions").exists():
         (out / "versions").write_bytes(versions_raw)
-    keep(out, "versions", f"{PATCH_SERVICE}/versions", "versions")
-    cdns = parse_table(keep(out, "cdns", f"{PATCH_SERVICE}/cdns", "cdns").decode())
+    keep(out, "versions", f"{service}/versions", "versions")
+    cdns = parse_table(keep(out, "cdns", f"{service}/cdns", "cdns").decode())
     cdn = next((row for row in cdns if row.get("Name") == args.region), cdns[0])
     host, path = cdn["Hosts"].split()[0], cdn["Path"]
 
@@ -361,6 +378,8 @@ def main() -> int:
         # Keep the first recording time so a re-run leaves the file untouched.
         index["recorded_at"] = json.loads(index_file.read_text()).get("recorded_at", index["recorded_at"])
     index_file.write_text(json.dumps(index, indent=2) + "\n")
+    if args.print_directory:
+        print(out)
     return 0
 
 

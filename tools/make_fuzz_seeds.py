@@ -1,7 +1,16 @@
 #!/usr/bin/env python3
-"""Write small, valid seed inputs for the binary-format fuzz harnesses.
+"""Write small, valid seed inputs for the fuzz harnesses.
 
-    tools/make_fuzz_seeds.py encodingtable|installmanifest|archiveindex OUT_DIR
+    tools/make_fuzz_seeds.py HARNESS OUT_DIR
+
+HARNESS is one of the harnesses of tests/fuzz and tests/unity/fuzz; bin/fuzz
+calls this for each before it runs it. Every seed is a recorded input or is
+cut from one (the source is named next to each maker below); a few formats
+that no recording covers in the tree get hand-written seeds in the
+documented format. Sources outside git (reference/, build/) are used when
+they are there and skipped otherwise, so a harness may start from fewer
+seeds on another machine; its corpus in build/fuzz-corpus keeps what earlier
+runs found either way.
 
 The recorded encoding table and install manifest are 3 and 4 MB after BLTE
 decoding, more than libFuzzer mutates well (it caps inputs at 1 MB), so the
@@ -103,17 +112,274 @@ def index_seeds():
             for record in meta["files"] if record["file"].endswith(".index")}
 
 
+ROOT = Path(__file__).resolve().parent.parent
+RECORDED = ROOT / "fixtures" / "ngdp"
+REFERENCE = ROOT / "reference" / "game"
+DATA = REFERENCE / "Bin" / "Hearthstone_Data"
+UNITY_DATA = ROOT / "tests" / "unity" / "data"
+EVIDENCE = ROOT / "build" / "launch-evidence"
+
+
+def recorded_builds():
+    """Every recorded build directory (the ones bin/record-fixtures wrote)."""
+    return sorted(path for path in RECORDED.iterdir() if (path / "index.json").exists())
+
+
+def read_if(path):
+    return path.read_bytes() if path.is_file() else None
+
+
+def text_seeds():
+    """The patch-service tables and configs of every recorded build."""
+    seeds = {}
+    for build in recorded_builds():
+        for path in build.iterdir():
+            if path.name in ("versions", "cdns") or path.suffix in (".buildconfig", ".cdnconfig"):
+                seeds[f"{build.name}-{path.name}"] = path.read_bytes()
+    return seeds
+
+
+def blte_seeds():
+    """The recorded BLTE objects of every build (encoding table, install manifest)."""
+    return {f"{build.name}-{path.name}": path.read_bytes()
+            for build in recorded_builds() for path in build.iterdir() if path.suffix in (".encoding", ".install")}
+
+
+def content_range_seeds():
+    """The Content-Range values recorded with the ranges (index.json), and edge cases."""
+    seeds = {}
+    for build in recorded_builds():
+        for record in json.loads((build / "index.json").read_text())["files"]:
+            if "content_range" in record:
+                seeds[f"{build.name}-{record['file']}"] = record["content_range"].encode()
+    for name, text in {"star": "bytes 0-0/*", "upper": "BYTES 5-9/10", "length": "28868",
+                       "max": "bytes 0-9223372036854775806/9223372036854775807"}.items():
+        seeds[name] = text.encode()
+    return seeds
+
+
+def callback_seeds():
+    """Callback addresses with the field names of the recorded login (doc-7 fact 2)."""
+    shape = Path.home() / ".local" / "state" / "tavern" / "login-callback-shape.json"
+    fields = ["ST", "accountId", "flowTrackingId", "flow_type"]
+    if shape.is_file():
+        fields = json.loads(shape.read_text()).get("fields", fields)
+    values = {"ST": "EU-FICTIONAL%2BONLY", "accountId": "17", "flowTrackingId": "0f1e2d3c-made-up",
+              "flow_type": "hard_account_login"}
+    query = "&".join(f"{name}={values.get(name, 'x')}" for name in fields)
+    return {
+        "recorded-fields": f"blizzard-hearthstone://localhost:0/?{query}".encode(),
+        "card-example": b"blizzard-hearthstone://localhost:0/?accountId=17&ST=EU-FICTIONAL%2BONLY&flow_type=hard_account_login",
+        "no-prefix": b"blizzard-hearthstone://localhost/?ST=FICTIONAL",
+        "stt": b"blizzard-hearthstone://localhost:0/?STT=EU-ABCDEF0123",
+        "login-page": b"https://eu.account.battle.net/login/en/?ref=blizzard-hearthstone://localhost:0/&app=wtcg",
+        "linking": b"https://account.battle.net/creation/flow/linking?ST=EU-x",
+    }
+
+
+def launch_settings_seeds():
+    """Prefixes and variables from the README and the settings tests; byte 0 splits."""
+    def seed(prefix, environment):
+        body = prefix + environment
+        split = 0 if not body else round(255 * len(prefix) / len(body))
+        return bytes([split]) + body
+    return {
+        "gamescope": seed(b"gamescope -f --", b"MANGOHUD=1\n"),
+        "quoted": seed(b"env 'A B'=1 mangohud", b"# a note\nDXVK_HUD=fps\n  LANG = C.UTF-8\n"),
+        "escaped": seed(b"echo \\\" done", b"A=1\nB=\n"),
+        "reserved": seed(b"", b"HOME=/tmp\n"),
+    }
+
+
+def settings_seeds():
+    """Settings files in the documented format (src/app/settingsfile.h)."""
+    full = {
+        "format": 1, "region": "us", "gameLocale": "deDE", "updateBeforePlaying": False, "graphicsQuality": "high",
+        "frameRateLimit": 60, "vsync": False, "commandPrefix": "gamescope -f --", "environment": "MANGOHUD=1\n# off\n",
+        "closeOnLaunch": True, "illustration": "fireside", "firelight": False, "screenMode": "window",
+        "windowSize": "", "game": {"soundVolume": 40, "streamerMode": 1, "unknownOption": 3}, "loginPageStyle": False,
+        "locations": {"gameDirectory": "/home/user/games/hs", "store": "/home/user/.cache/tavern/store",
+                      "gameHome": "/home/user/.local/share/tavern/game-home", "standIns": "/usr/lib/tavern/stubs"},
+        "addedByANewerTavern": [1, 2, 3],
+    }
+    return {
+        "full": json.dumps(full, indent=4).encode(),
+        "empty-object": b"{}",
+        "defaults": json.dumps({"format": 1, "region": "eu", "gameLocale": "enUS"}).encode(),
+    }
+
+
+def install_state_seeds():
+    """install.json in its documented format with real paths, sizes and MD5s of
+    the reference install (fixtures/reference-manifest.tsv)."""
+    rows = []
+    for line in (ROOT / "fixtures" / "reference-manifest.tsv").read_text().splitlines():
+        cells = line.split("\t")
+        if len(cells) == 3 and len(cells[0]) == 32:
+            rows.append((cells[2], int(cells[1]), cells[0]))
+    origins = ["blizzard", "unity-player", "mono-config", "stand-in", "player-icon", "stand-in-record"]
+    build = next(iter(recorded_builds()))
+    meta = json.loads((build / "index.json").read_text())
+    configs = {r["role"]: r["file"].split(".")[0] for r in meta["files"] if r["role"] in ("build config", "CDN config")}
+
+    def state(picked):
+        return json.dumps({
+            "format": 1, "generation": 3, "transaction": "9f3c1a", "product": "hsb", "region": meta["region"],
+            "locale": "enUS", "version": meta["version"], "buildId": int(meta["build_id"]),
+            "buildConfig": configs["build config"], "cdnConfig": configs["CDN config"], "only": [],
+            "unityVersion": "6000.3.11f1",
+            "files": [[path, size, md5, str(1764420000123456789 + i), 0o644, origins[i % len(origins)]]
+                      for i, (path, size, md5) in enumerate(picked)],
+        }, separators=(",", ":")).encode()
+
+    return {"first-files": state(rows[:40]), "spread-files": state(rows[::max(1, len(rows) // 25)]), "no-files": state([])}
+
+
+def state_file_seeds():
+    """The records of a real install (build/launch-evidence/game), the manifest
+    of a real stand-in build (build/stubs) and lock records in installlock.cpp's
+    format."""
+    seeds = {}
+    for name in (".tavern-stand-ins.json", ".tavern-unity-player.json"):
+        blob = read_if(EVIDENCE / "game" / name)
+        if blob:
+            seeds[name.strip(".")] = blob
+    blob = read_if(ROOT / "build" / "stubs" / "manifest.json")
+    if blob:
+        seeds["stubs-manifest.json"] = blob
+    seeds["lock-play"] = json.dumps({"pid": 4242, "purpose": "play", "command": "tavern launch",
+                                     "since": "2026-11-29T19:47:48Z", "gamePid": 4243,
+                                     "gameStart": "123456"}).encode()
+    seeds["lock-install"] = json.dumps({"pid": 4242, "purpose": "install", "command": "tavern install",
+                                        "since": "2026-11-29T19:47:48Z"}).encode()
+    return seeds
+
+
+def game_file_seeds():
+    """client.config of the reference install and the options.txt the game
+    wrote in a real run; byte 0 tells the harness where the file starts."""
+    seeds = {}
+    for name, path in (("client.config", REFERENCE / "client.config"),
+                       ("options.txt", EVIDENCE / "home" / "Library" / "Preferences" / "Blizzard" / "Hearthstone" / "options.txt")):
+        blob = read_if(path)
+        if blob:
+            seeds[name] = b"\x00" + blob
+            seeds[name + "-user-lines"] = b"\x00" + blob + b"Aurora.Port=1119\r\n aurora.env = custom\n\nno equals sign\n"
+    return seeds
+
+
+def mono_config_seeds():
+    """Mono's config from the Unity package, and the installed one with the block."""
+    seeds = {}
+    for name, path in (("package", ROOT / "reference" / "unity-player" / "6000.3.11f1" / "Data" / "MonoBleedingEdge" / "etc" / "mono" / "config"),
+                       ("installed", EVIDENCE / "game" / "Bin" / "Hearthstone_Data" / "MonoBleedingEdge" / "etc" / "mono" / "config")):
+        blob = read_if(path)
+        if blob:
+            seeds[name] = blob
+    return seeds
+
+
+def unity_version_seeds():
+    """The first 4 KiB of the serialized files of the reference install, after
+    their real size as 8 little-endian bytes."""
+    seeds = {}
+    for name in ("globalgamemanagers", "globalgamemanagers.assets", "resources.assets", "level0"):
+        path = DATA / name
+        if path.is_file():
+            with path.open("rb") as file:
+                seeds[name] = path.stat().st_size.to_bytes(8, "little") + file.read(4096)
+    return seeds
+
+
+def release_api_seeds():
+    """The recorded release API answer, whole and cut to one release."""
+    raw = (UNITY_DATA / "api-6000.3.11f1.json").read_bytes()
+    answer = json.loads(raw)
+    one = dict(answer, results=answer["results"][:1])
+    return {"recorded": raw, "one-release": json.dumps(one).encode()}
+
+
+def gzip_seeds():
+    """The recorded head of the player package's cpio payload, gzipped; byte 0
+    is the harness's piece size."""
+    import gzip
+    import io
+    import zlib
+    content = (UNITY_DATA / "cpio-head.cpio").read_bytes()[:3072]
+    plain = gzip.compress(content, compresslevel=9, mtime=0)
+    named = io.BytesIO()
+    with gzip.GzipFile(filename="Payload", mode="wb", fileobj=named, mtime=0) as file:
+        file.write(content[:1024])
+    # Every optional header field: FEXTRA, FNAME, FCOMMENT and FHCRC.
+    header = b"\x1f\x8b\x08\x1e" + bytes(4) + b"\x02\x03" + b"\x04\x00ab\x00\x00" + b"name\x00" + b"comment\x00"
+    header += (zlib.crc32(header) & 0xffff).to_bytes(2, "little")
+    body = zlib.compressobj(9, zlib.DEFLATED, -15)
+    deflated = body.compress(content[:512]) + body.flush()
+    full = header + deflated + zlib.crc32(content[:512]).to_bytes(4, "little") + (512).to_bytes(4, "little")
+    return {"payload-head": b"\x00" + plain, "named": b"\x07" + named.getvalue(), "every-field": b"\x01" + full}
+
+
+def managed_seeds():
+    """The smallest DLLs of the reference install that import native functions."""
+    managed = DATA / "Managed"
+    names = ["Assembly-CSharp-firstpass.dll", "Blizzard.T5.NativeApis.dll", "UniSDK.NgWebView.Runtime.dll",
+             "AppsFlyer.dll", "Blizzard.T5.Tact3.Runtime.dll", "Blizzard.Commerce.Bindings.dll"]
+    return {name: (managed / name).read_bytes() for name in names if (managed / name).is_file()}
+
+
+def elf_seeds():
+    """The stand-in libraries of a real build (build/stubs/lib), the small ones."""
+    lib = ROOT / "build" / "stubs" / "lib"
+    if not lib.is_dir():
+        return {}
+    return {path.name: path.read_bytes() for path in sorted(lib.glob("*.so")) if path.stat().st_size < 64 * 1024}
+
+
+def icns_seeds():
+    """PlayerIcon.icns of the reference install with only its small elements,
+    and with ic08 (the one Tavern reads) among them."""
+    blob = read_if(DATA / "Resources" / "PlayerIcon.icns")
+    if not blob:
+        return {}
+    elements, at = [], 8
+    while at + 8 <= len(blob):
+        size = int.from_bytes(blob[at + 4:at + 8], "big")
+        if size < 8:
+            break
+        elements.append(blob[at:at + size])
+        at += size
+
+    def icns(picked):
+        body = b"".join(picked)
+        return b"icns" + (8 + len(body)).to_bytes(4, "big") + body
+
+    small = [e for e in elements if len(e) < 8192]
+    ic08 = [e for e in elements if e[:4] == b"ic08"]
+    return {"small-elements": icns(small), "with-ic08": icns(small[:2] + ic08)}
+
+
+def write(out, seeds, label):
+    out.mkdir(parents=True, exist_ok=True)
+    for name, blob in seeds.items():
+        (out / name).write_bytes(blob)
+        print(f"{label}: {name} {len(blob)} bytes")
+
+
 def main():
     if len(sys.argv) != 3:
         sys.exit(__doc__)
-    makers = {"encodingtable": encoding_seeds, "installmanifest": manifest_seeds, "archiveindex": index_seeds}
+    makers = {
+        "encodingtable": encoding_seeds, "installmanifest": manifest_seeds, "archiveindex": index_seeds,
+        "blte": blte_seeds, "textparsers": text_seeds, "bytereader": dict,
+        "contentrange": content_range_seeds, "callback": callback_seeds, "launchsettings": launch_settings_seeds,
+        "settings": settings_seeds, "installstate": install_state_seeds, "statefiles": state_file_seeds,
+        "gamefiles": game_file_seeds, "monoconfig": mono_config_seeds, "unityversion": unity_version_seeds,
+        "releaseapi": release_api_seeds, "gzip": gzip_seeds, "managedimports": managed_seeds,
+        "elfexports": elf_seeds, "playericon": icns_seeds,
+    }
     if sys.argv[1] not in makers:
         sys.exit(f"unknown harness {sys.argv[1]!r}; one of {', '.join(makers)}")
-    out = Path(sys.argv[2])
-    out.mkdir(parents=True, exist_ok=True)
-    for name, blob in makers[sys.argv[1]]().items():
-        (out / name).write_bytes(blob)
-        print(f"{sys.argv[1]}: {name} {len(blob)} bytes")
+    write(Path(sys.argv[2]), makers[sys.argv[1]](), sys.argv[1])
 
 
 if __name__ == "__main__":

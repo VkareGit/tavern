@@ -59,9 +59,10 @@ The package installs:
 
 `sudo pacman -R tavern tavern-debug` removes only those files and the debug
 symbols. It leaves everything that is yours, listed in the next section: the
-settings in `~/.config/tavern`; the game, its own home and the game's side
-directory `.hearthstone.tavern` in `~/.local/share/tavern`; and the download
-store in `~/.cache/tavern`. Delete those directories by hand to remove Tavern
+settings in `~/.config/tavern`; the game, its own home, the saved login
+`.hearthstone.tavern-token` and the game's side directory
+`.hearthstone.tavern` in `~/.local/share/tavern`; and the download store in
+`~/.cache/tavern`. Delete those directories by hand to remove Tavern
 completely (the game folder holds many gigabytes and the login token). An
 upgrade (`bin/install` again) keeps them too.
 
@@ -74,6 +75,11 @@ upgrade (`bin/install` again) keeps them too.
 | The game's own home | `$XDG_DATA_HOME/tavern/game-home` | `--home` |
 | Download store | `$XDG_CACHE_HOME/tavern/store` | `--store` |
 | Stand-in libraries | `stubs/` next to the program: `build/stubs` in the checkout, `/usr/lib/tavern/stubs` when installed | `--stand-ins` |
+
+Two things live beside the game directory, in its parent: the saved login
+(`.<name>.tavern-token`, readable only by you; `<game>/token` is a link to
+it, so an update can neither bring back an old login nor lose a new one) and,
+while an install runs, the side directory `.<name>.tavern`.
 
 ## What happens when you press Install and Play
 
@@ -131,8 +137,9 @@ fuzz stage of the gate.
 ```sh
 bin/build                  # build into build/; the program is build/tavern
 bin/test                   # build, run every Qt Test binary offscreen, smoke-run tavern without a display
-bin/check                  # the gate: clean -Werror build, tests, tests under ASan+UBSan, 20 s of fuzzing
+bin/check                  # the gate: clean -Werror build, tests, tests under ASan+UBSan, 30 s of fuzzing split over every harness
 FUZZ_SECONDS=300 bin/check # the same with a longer fuzz run
+FUZZ_EACH=600 bin/fuzz     # only the fuzzers, every harness for 600 s (FUZZ_JOBS at once)
 build/tavern --help        # the commands; each one takes --json
 ```
 
@@ -146,8 +153,14 @@ reason. Full logs are in `build/check/logs/`, the fuzz corpus grows in
 
 ```sh
 bin/record-fixtures        # record what Blizzard's servers send for the current build
+bin/watch-game-version     # ask Blizzard for the current version; record a new one and run every parser and the plan on it
 bin/reference-manifest     # list the reference install with sizes and MD5 sums
 ```
+
+`tools/systemd/` holds a user service and timer that run
+`bin/watch-game-version` once a day (templates; nothing installs them), and
+`tools/fake_patch_service.py` serves a recorded build locally, optionally
+under a new version name, to rehearse a game update without Blizzard.
 
 ## Board
 

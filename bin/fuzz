@@ -1,0 +1,275 @@
+#!/usr/bin/env python3
+"""Build every libFuzzer harness and run them, several at a time.
+
+    bin/fuzz                          the short run bin/check makes: every
+                                      harness, FUZZ_SECONDS (default 60) of
+                                      wall-clock time in all, split between them
+    FUZZ_SECONDS=600 bin/fuzz         a longer run, split the same way
+    FUZZ_EACH=600 FUZZ_JOBS=11 bin/fuzz
+                                      a campaign: every harness 600 seconds,
+                                      11 at a time
+    bin/fuzz --only gzip,callback     some harnesses
+    bin/fuzz --list                   the harnesses and what each one reads
+
+Harnesses: tests/fuzz (the engine's parsers and, through tests/fuzz/parts,
+every reader above the engine) and tests/unity/fuzz (the Unity package's xar
+and cpio readers). Both projects are built with clang, libFuzzer,
+AddressSanitizer and UndefinedBehaviorSanitizer into DIR/fuzz (--dir, default
+build/check; bin/check passes its own directory).
+
+Every harness starts from two corpus directories: its own corpus,
+build/fuzz-corpus/<harness>, which libFuzzer adds new inputs to and which
+persists between runs (so each run starts from everything earlier runs
+found), and a seed directory DIR/fuzz-seeds/<harness>, filled before each run
+from recorded inputs by tools/make_fuzz_seeds.py and never written to. An
+input that crashes, breaks a harness's invariant, leaks, or runs past 10
+seconds is saved to build/fuzz-crashes/<harness>-<kind>-<sha1> and fails the
+run.
+
+Prints one line per harness (seconds, inputs run, edges covered, corpus
+size, result) and writes them to DIR/fuzz-summary.json. Exit status 0 only if
+every harness that ran passed; 2 when clang cannot link libFuzzer.
+"""
+import argparse
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+CORPUS = ROOT / "build" / "fuzz-corpus"
+CRASHES = ROOT / "build" / "fuzz-crashes"
+
+# name, project (relative to tests/), binary (relative to the project's build
+# directory), what it reads, extra libFuzzer flags.
+HARNESSES = [
+    ("archiveindex", "fuzz", "archiveindex/fuzz_archiveindex", "CDN archive indexes (network)", []),
+    ("blte", "fuzz", "blte/fuzz_blte", "BLTE objects, whole and streamed (network)", []),
+    ("bytereader", "fuzz", "bytereader/fuzz_bytereader", "the byte reader every binary parser uses", []),
+    ("encodingtable", "fuzz", "encodingtable/fuzz_encodingtable", "the encoding table (network)", []),
+    ("installmanifest", "fuzz", "installmanifest/fuzz_installmanifest", "the install manifest (network)", []),
+    ("textparsers", "fuzz", "textparsers/fuzz_textparsers",
+     "patch-service tables, build and CDN configs, CDN URLs (network)", []),
+    ("callback", "fuzz", "callback/fuzz_callback", "the login callback address and the login view's policy (web page)", []),
+    ("contentrange", "fuzz", "contentrange/fuzz_contentrange", "Content-Length and Content-Range (network)", []),
+    ("elfexports", "fuzz", "elfexports/fuzz_elfexports", "exports of the stand-in libraries (game directory)", []),
+    ("gamefiles", "fuzz", "gamefiles/fuzz_gamefiles", "client.config and the game's options.txt (game files)", []),
+    ("gzip", "fuzz", "gzip/fuzz_gzip", "the gzip stream of the Unity package (network)", ["-max_len=4097"]),
+    ("installstate", "fuzz", "installstate/fuzz_installstate", "the install state file (game directory)", []),
+    ("launchsettings", "fuzz", "launchsettings/fuzz_launchsettings",
+     "the command prefix and the extra environment (settings, command line)", []),
+    ("managedimports", "fuzz", "managedimports/fuzz_managedimports", "P/Invoke imports of the game's DLLs (archive)", []),
+    ("monoconfig", "fuzz", "monoconfig/fuzz_monoconfig", "the dllmap block in Mono's config (archive)", []),
+    ("playericon", "fuzz", "playericon/fuzz_playericon", "the game's PlayerIcon.icns (archive)", []),
+    ("releaseapi", "fuzz", "releaseapi/fuzz_releaseapi", "Unity's release API answer (network)", []),
+    ("settings", "fuzz", "settings/fuzz_settings", "Tavern's settings file (settings file)", []),
+    ("statefiles", "fuzz", "statefiles/fuzz_statefiles",
+     "stand-in record, player marker, lock record, stand-in manifest (game directory)", []),
+    ("unityversion", "fuzz", "unityversion/fuzz_unityversion", "the serialized-file header of the game (archive)", []),
+    ("unity-xartoc", "unity/fuzz", "xartoc/fuzz_xartoc", "the xar header and table of contents (network)",
+     ["-max_len=32768"]),
+    ("unity-cpio", "unity/fuzz", "cpio/fuzz_cpio", "the cpio payload, plain and gzip (network)", ["-max_len=32768"]),
+]
+NAMES = [h[0] for h in HARNESSES]
+
+
+def log(message):
+    print(message, flush=True)
+
+
+def probe(out):
+    """Whether clang++ links -fsanitize=fuzzer; the reason when it does not."""
+    if not shutil.which("clang++"):
+        return "clang++ is not installed"
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "probe.cpp").write_text('#include <cstddef>\n#include <cstdint>\n'
+                                   'extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t *, std::size_t) { return 0; }\n')
+    done = subprocess.run(["clang++", "-fsanitize=fuzzer", out / "probe.cpp", "-o", out / "probe"],
+                          capture_output=True, text=True)
+    return None if done.returncode == 0 else f"clang++ cannot link -fsanitize=fuzzer: {done.stderr.strip()[:200]}"
+
+
+def build(tree, projects, logs):
+    """Builds each project in a directory that mirrors its source path, so
+    qmake takes tree as the build root and keeps the clang settings there."""
+    for project in projects:
+        out = tree / "tests" / project
+        out.mkdir(parents=True, exist_ok=True)
+        with open(logs / "fuzz-build.log", "a") as stream:
+            for command in (["qmake6", "-spec", "linux-clang", str(ROOT / "tests" / project / "fuzz.pro")],
+                            ["make", f"-j{os.cpu_count() or 4}"]):
+                if subprocess.run(command, cwd=out, stdout=stream, stderr=subprocess.STDOUT).returncode != 0:
+                    return False
+    return True
+
+
+def seeds(name, directory):
+    """Fills the seed directory of a harness from recorded inputs."""
+    shutil.rmtree(directory, ignore_errors=True)
+    directory.mkdir(parents=True)
+    if name.startswith("unity-"):
+        data = ROOT / "tests" / "unity" / "data"
+        if name == "unity-xartoc":
+            for file in ("xar-head.bin", "xar-toc.xml"):
+                shutil.copy(data / file, directory / file)
+        else:
+            import gzip
+            head = (data / "cpio-head.cpio").read_bytes()
+            for step in (0, 7):
+                (directory / f"head-{step}").write_bytes(bytes([step]) + head)
+                (directory / f"head-{step}.gz").write_bytes(bytes([step]) + gzip.compress(head, 9, mtime=0))
+        return True
+    done = subprocess.run([sys.executable, ROOT / "tools" / "make_fuzz_seeds.py", name, directory],
+                          capture_output=True, text=True)
+    if done.returncode != 0:
+        log(f"bin/fuzz: seeds for {name} failed: {done.stderr.strip()}")
+    return done.returncode == 0
+
+
+def stats(text):
+    """The numbers libFuzzer printed: runs, speed, edges, corpus."""
+    result = {}
+    for key, field in (("runs", "number_of_executed_units"), ("execs_per_sec", "average_exec_per_sec"),
+                       ("new_units", "new_units_added"), ("peak_rss_mb", "peak_rss_mb")):
+        found = re.search(rf"^stat::{field}:\s*(\d+)", text, re.M)
+        if found:
+            result[key] = int(found.group(1))
+    lines = re.findall(r"^#\d+\s+\S+\s+cov: (\d+) ft: (\d+) corp: (\d+)/(\S+)", text, re.M)
+    if lines:
+        result["edges"], result["features"], result["corpus_units"] = map(int, lines[-1][:3])
+        result["corpus_size"] = lines[-1][3]
+    initial = re.search(r"^#\d+\s+INITED cov: (\d+)", text, re.M)
+    if initial:
+        result["edges_at_start"] = int(initial.group(1))
+    counters = re.search(r"INFO: Loaded \d+ modules\s+\((\d+) inline 8-bit counters\)", text)
+    if counters:
+        result["edges_instrumented"] = int(counters.group(1))
+    return result
+
+
+def run(entry, tree, directory, seconds, logs):
+    name, project, binary, _, extra = entry
+    corpus = CORPUS / name
+    corpus.mkdir(parents=True, exist_ok=True)
+    seed_dir = directory / "fuzz-seeds" / name
+    if not seeds(name, seed_dir):
+        return {"harness": name, "result": "FAIL", "detail": "seeds could not be made"}
+    # The harnesses that read through files write them under TMPDIR.
+    scratch = directory / "fuzz-tmp" / name
+    shutil.rmtree(scratch, ignore_errors=True)
+    scratch.mkdir(parents=True)
+    environment = dict(os.environ, TMPDIR=str(scratch), QT_QPA_PLATFORM="offscreen")
+    command = [str(tree / "tests" / project / binary), f"-max_total_time={seconds}", "-timeout=10",
+               "-rss_limit_mb=2048", "-print_final_stats=1", f"-artifact_prefix={CRASHES}/{name}-", *extra,
+               str(corpus), str(seed_dir)]
+    started = time.monotonic()
+    with open(logs / f"fuzz-{name}.log", "w") as stream:
+        stream.write(" ".join(command) + "\n")
+        stream.flush()
+        code = subprocess.run(command, stdout=stream, stderr=subprocess.STDOUT, env=environment).returncode
+    elapsed = time.monotonic() - started
+    text = (logs / f"fuzz-{name}.log").read_text(errors="replace")
+    result = {"harness": name, "seconds": round(elapsed), "exit": code, **stats(text),
+              "corpus_files": sum(1 for _ in corpus.iterdir())}
+    if code == 0:
+        result["result"] = "PASS"
+    else:
+        result["result"] = "FAIL"
+        artifact = re.search(r"Test unit written to (\S+)", text)
+        reason = re.search(r"check failed: .*|ERROR: \w+Sanitizer: [^\n]*|runtime error: [^\n]*|ERROR: libFuzzer: [^\n]*", text)
+        result["detail"] = (reason.group(0) if reason else f"exit status {code}") + (
+            f"; input {artifact.group(1)}" if artifact else "")
+    shutil.rmtree(scratch, ignore_errors=True)
+    return result
+
+
+def line(result):
+    if "runs" not in result:
+        return f"{result['harness']:<16} {result['result']:<5} {result.get('detail', '')}"
+    return (f"{result['harness']:<16} {result['result']:<5} {result['seconds']:>5}s {result['runs']:>11} runs "
+            f"{result.get('edges', 0):>6} edges ({result.get('edges_at_start', 0)} at start) "
+            f"{result['corpus_files']:>6} in corpus" + (f"  {result['detail']}" if "detail" in result else ""))
+
+
+def main():
+    signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0], formatter_class=argparse.RawDescriptionHelpFormatter,
+                                     epilog=__doc__[__doc__.index("\n"):])
+    parser.add_argument("--dir", type=Path, default=Path(os.environ.get("TAVERN_CHECK_DIR", ROOT / "build" / "check")))
+    parser.add_argument("--only", help="comma-separated harness names")
+    parser.add_argument("--no-build", action="store_true", help="use the harnesses already built in DIR/fuzz")
+    parser.add_argument("--list", action="store_true")
+    args = parser.parse_args()
+    if args.list:
+        for name, project, _, reads, _ in HARNESSES:
+            log(f"{name:<16} tests/{project:<11} {reads}")
+        return 0
+
+    chosen = HARNESSES
+    if args.only:
+        wanted = args.only.split(",")
+        unknown = [w for w in wanted if w not in NAMES]
+        if unknown:
+            log(f"bin/fuzz: unknown harness {', '.join(unknown)}; see bin/fuzz --list")
+            return 2
+        chosen = [h for h in HARNESSES if h[0] in wanted]
+    directory = args.dir.resolve()
+    if not directory.is_relative_to(ROOT / "build"):
+        log(f"bin/fuzz: the directory must be under {ROOT / 'build'}")
+        return 2
+    logs = directory / "logs"
+    logs.mkdir(parents=True, exist_ok=True)
+    tree = directory / "fuzz"
+    CRASHES.mkdir(parents=True, exist_ok=True)
+
+    reason = probe(directory / "fuzz-probe")
+    if reason:
+        log(f"bin/fuzz: SKIP: {reason}")
+        return 2
+    jobs = max(1, int(os.environ.get("FUZZ_JOBS", max(1, (os.cpu_count() or 4) // 4))))
+    each = os.environ.get("FUZZ_EACH")
+    total = int(os.environ.get("FUZZ_SECONDS", "60"))
+    # The split: every harness gets the same share of jobs x total seconds,
+    # so the run takes about `total` seconds of wall-clock time.
+    seconds = int(each) if each else max(2, total * min(jobs, len(chosen)) // len(chosen))
+
+    if not args.no_build:
+        started = time.monotonic()
+        if tree.exists():
+            shutil.rmtree(tree)
+        (logs / "fuzz-build.log").write_text("")
+        projects = sorted({h[1] for h in chosen})
+        if not build(tree, projects, logs):
+            log(f"bin/fuzz: the build failed; see {logs / 'fuzz-build.log'}")
+            return 1
+        log(f"bin/fuzz: built {len(chosen)} harnesses in {time.monotonic() - started:.0f}s")
+    log(f"bin/fuzz: {len(chosen)} harnesses, {seconds}s each, {jobs} at a time; corpus in {CORPUS}")
+    started = time.monotonic()
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        futures = [pool.submit(run, entry, tree, directory, seconds, logs) for entry in chosen]
+        results = []
+        for future in futures:
+            result = future.result()
+            results.append(result)
+            log(line(result))
+    elapsed = time.monotonic() - started
+    failed = [r["harness"] for r in results if r["result"] != "PASS"]
+    summary = {"seconds_each": seconds, "jobs": jobs, "wall_seconds": round(elapsed), "harnesses": results}
+    (directory / "fuzz-summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+    runs = sum(r.get("runs", 0) for r in results)
+    if failed:
+        log(f"bin/fuzz: FAILED: {', '.join(failed)}; inputs in {CRASHES}")
+        return 1
+    log(f"bin/fuzz: OK: {len(results)} harnesses, {seconds}s each, {runs} inputs in all, no crash or broken "
+        f"invariant ({elapsed:.0f}s)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

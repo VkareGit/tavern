@@ -1,0 +1,16 @@
+# Template: bin/watch-game-version once (tools/systemd/README.md has the two
+# commands that install and enable it). @TAVERN_ROOT@ is the checkout.
+[Unit]
+Description=Tavern: notice a new Hearthstone build and check the parsers on it
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=@TAVERN_ROOT@
+Environment=QT_QPA_PLATFORM=offscreen
+ExecStart=@TAVERN_ROOT@/bin/watch-game-version
+Nice=10
+IOSchedulingClass=idle
+# The verdict is in $XDG_STATE_HOME/tavern/game-version-watch.json; a failed
+# check also leaves the unit failed in `systemctl --user status`.

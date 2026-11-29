@@ -1,13 +1,16 @@
-# The libFuzzer harnesses, one directory each, and the instrumented engine
-# library they all link. Not part of tavern.pro because they need clang:
-# bin/check builds this project with -spec linux-clang when libFuzzer is
-# available and runs every harness, splitting FUZZ_SECONDS between them.
+# The libFuzzer harnesses, one directory each, and the two instrumented
+# libraries they link. Not part of tavern.pro because they need clang:
+# bin/fuzz builds this project with -spec linux-clang when libFuzzer is
+# available and runs every harness (bin/check calls it).
 TEMPLATE = subdirs
 
-SUBDIRS = engine archiveindex blte bytereader encodingtable installmanifest textparsers
-archiveindex.depends = engine
-blte.depends = engine
-bytereader.depends = engine
-encodingtable.depends = engine
-installmanifest.depends = engine
-textparsers.depends = engine
+# The engine's harnesses link engine/ only; the ones above the engine link
+# parts/ as well (parts.pri).
+ENGINE_HARNESSES = archiveindex blte bytereader encodingtable installmanifest textparsers
+PARTS_HARNESSES = callback contentrange elfexports gamefiles gzip installstate launchsettings managedimports \
+    monoconfig playericon releaseapi settings statefiles unityversion
+
+SUBDIRS = engine parts $$ENGINE_HARNESSES $$PARTS_HARNESSES
+parts.depends = engine
+for(harness, ENGINE_HARNESSES): $${harness}.depends = engine
+for(harness, PARTS_HARNESSES): $${harness}.depends = engine parts

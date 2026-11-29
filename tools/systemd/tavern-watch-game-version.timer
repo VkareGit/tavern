@@ -1,0 +1,12 @@
+# Template: runs tavern-watch-game-version.service once a day
+# (tools/systemd/README.md).
+[Unit]
+Description=Tavern: look for a new Hearthstone build once a day
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=1h
+Persistent=true
+
+[Install]
+WantedBy=timers.target

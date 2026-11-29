@@ -24,6 +24,7 @@
 #include <cstdint>
 #include <cstdio>
 
+#include "installlayout.h"
 #include "installmanifest.h"
 
 using namespace tavern;
@@ -77,6 +78,18 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t *data, std::size_t size
     const qsizetype entries = manifest->entries().size();
     for (const InstallTag &tag : manifest->tags())
         CHECK(tag.mask.size() == (entries + 7) / 8);
+
+    // Every path of the manifest goes through the layout rules before it
+    // names a file on disk (src/engine/installlayout.h): one that is not a
+    // safe relative path is refused, and one that maps somewhere maps to a
+    // safe relative path.
+    for (const InstallEntry &entry : manifest->entries()) {
+        const auto target = installTarget(entry.path);
+        if (!isSafeRelativePath(entry.path))
+            CHECK(!target);
+        if (target && !target->dropped())
+            CHECK(isSafeRelativePath(target->path));
+    }
 
     // The filter for the first one, two and three tags, against a plain
     // loop; names given twice must be refused instead.

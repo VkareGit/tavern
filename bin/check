@@ -11,13 +11,14 @@
 #   +  package   bin/install --lint: PKGBUILD, desktop entry, packaged files
 #   +  killtest  tests/install/kill-test --rounds 5 (KILL_ROUNDS) against the
 #                clean build
-#   4. fuzz      every libFuzzer harness (byte reader, BLTE decoder, text
-#                parsers, encoding table, install manifest, archive index),
-#                FUZZ_SECONDS seconds in all (default 20) split between them,
-#                when clang and libFuzzer are available
+#   4. fuzz      bin/fuzz: every libFuzzer harness (tests/fuzz, tests/unity/fuzz;
+#                bin/fuzz --list), FUZZ_SECONDS of wall-clock time in all
+#                (default 30) split between them, several at a time, when
+#                clang and libFuzzer are available
 #
 #   bin/check
-#   FUZZ_SECONDS=300 bin/check
+#   FUZZ_SECONDS=300 bin/check        a longer fuzz run, split the same way
+#   FUZZ_EACH=600 bin/check           every harness 600 seconds
 set -u
 
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
@@ -25,7 +26,8 @@ ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 # so several runs at the same time do not disturb each other.
 CHECK="${TAVERN_CHECK_DIR:-$ROOT/build/check}"
 LOGS="$CHECK/logs"
-FUZZ_SECONDS="${FUZZ_SECONDS:-20}"
+FUZZ_SECONDS="${FUZZ_SECONDS:-30}"
+export FUZZ_SECONDS
 mkdir -p "$LOGS"
 
 failures=0
@@ -177,14 +179,6 @@ else
     report gamefiles FAIL "the token and client.config checks failed"
 fi
 
-# The Unity package readers (xar table of contents, cpio) have their own
-# fuzz harnesses.
-if stage unityfuzz "$ROOT/tests/unity/run" --fuzz-only; then
-    report unityfuzz PASS "$(grep -m1 '^fuzz ' "$LOGS/unityfuzz.log" | sed 's/^fuzz *PASS *//') (${elapsed}s)"
-else
-    report unityfuzz FAIL "the Unity package fuzzers failed"
-fi
-
 # 3. The same tests built with sanitizers. Any report aborts the process
 # (common.pri builds with -fno-sanitize-recover), and leaks count too. Not
 # started alongside stage 1: measured, the two builds slowed each other to
@@ -197,101 +191,16 @@ else
     report sanitize FAIL "ASan+UBSan: $(totals "$LOGS/sanitize.log"); failed: $(failed_binaries "$LOGS/sanitize.log")"
 fi
 
-# 4. The fuzzer needs clang's libFuzzer; probe for it with a tiny program
-# rather than guessing from the compiler's version.
-fuzz_probe() {
-    command -v clang++ >/dev/null 2>&1 || { echo "clang++ is not installed"; return 1; }
-    probe="$CHECK/fuzz-probe"
-    mkdir -p "$probe"
-    printf '%s\n' '#include <cstddef>' '#include <cstdint>' \
-        'extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t *, std::size_t) { return 0; }' \
-        >"$probe/probe.cpp"
-    if ! clang++ -fsanitize=fuzzer "$probe/probe.cpp" -o "$probe/probe" >"$probe/probe.log" 2>&1; then
-        echo "clang++ cannot link -fsanitize=fuzzer (libFuzzer missing; see $probe/probe.log)"
-        return 1
-    fi
-}
-
-# The harnesses and their share of FUZZ_SECONDS, in percent; the last one
-# (the byte reader) gets what is left. The BLTE decoder gets the most because
-# its seeds (the two recorded objects, 3 MB each) make each run slower; the
-# three binary table parsers start from small seeds and need less. Each one
-# gets at least one second.
-FUZZ_SHARES="blte:25 encodingtable:20 textparsers:15 installmanifest:15 archiveindex:15 bytereader:0"
-FUZZ_HARNESSES="$(for entry in $FUZZ_SHARES; do printf '%s ' "${entry%%:*}"; done)"
-fuzz_share() {
-    given=0
-    share=""
-    for entry in $FUZZ_SHARES; do
-        name="${entry%%:*}" percent="${entry#*:}"
-        if [ "$name" = "$1" ] && [ "$percent" -gt 0 ]; then
-            share=$((FUZZ_SECONDS * percent / 100))
-        fi
-        given=$((given + FUZZ_SECONDS * percent / 100))
-    done
-    [ -n "$share" ] || share=$((FUZZ_SECONDS - given))
-    [ "$share" -ge 1 ] || share=1
-    echo "$share"
-}
-
-# Copies the recorded files a harness starts from into a seed directory of
-# its own. The seeds are a second, read-only corpus directory: libFuzzer
-# writes new inputs only to the first one (build/fuzz-corpus/<harness>), so
-# the fixtures are never touched. The binary table parsers start from small
-# tables cut out of the recorded ones by tools/make_fuzz_seeds.py (the
-# recorded tables are larger than libFuzzer mutates well).
-fuzz_seeds() {
-    seeds="$CHECK/fuzz-seeds/$1"
-    rm -rf -- "$seeds"
-    mkdir -p "$seeds"
-    recorded="$ROOT/fixtures/ngdp/37.0.2.256589.255790-eu"
-    case "$1" in
-        blte) cp "$recorded"/*.encoding "$recorded"/*.install "$seeds"/ ;;
-        textparsers) cp "$recorded"/versions "$recorded"/cdns "$recorded"/*.buildconfig "$recorded"/*.cdnconfig "$seeds"/ ;;
-        encodingtable | installmanifest | archiveindex)
-            python3 "$ROOT/tools/make_fuzz_seeds.py" "$1" "$seeds" >&2 || return 1 ;;
-    esac
-    echo "$seeds"
-}
-
-fuzz_build_and_run() {
-    # The build directory mirrors the source path (tests/fuzz), so qmake takes
-    # $CHECK/fuzz as this build's root and keeps its own clang settings
-    # there, instead of reusing the g++ settings it cached in build/.
-    out="$CHECK/fuzz/tests/fuzz"
-    rm -rf -- "$CHECK/fuzz"
-    mkdir -p "$out" "$ROOT/build/fuzz-crashes"
-    (cd "$out" && qmake6 -spec linux-clang "$ROOT/tests/fuzz/fuzz.pro" && make -j"$(nproc)") || return 1
-    # The corpus lives in build/ and grows across runs, so each run starts
-    # from everything earlier runs found. Inputs that crash go to
-    # build/fuzz-crashes (libFuzzer would otherwise write them to the current
-    # directory, which may be the source tree).
-    for harness in $FUZZ_HARNESSES; do
-        corpus="$ROOT/build/fuzz-corpus/$harness"
-        mkdir -p "$corpus"
-        seconds="$(fuzz_share "$harness")"
-        seeds="$(fuzz_seeds "$harness")" || return 1
-        echo "== fuzz_$harness for ${seconds}s"
-        "$out/$harness/fuzz_$harness" -max_total_time="$seconds" -timeout=10 -rss_limit_mb=2048 \
-            -print_final_stats=1 -artifact_prefix="$ROOT/build/fuzz-crashes/$harness-" \
-            "$corpus" "$seeds" || return 1
-    done
-}
-
-# One "name: N inputs" entry per harness, from the stats each run printed.
-fuzz_runs() {
-    awk '/^== fuzz_/ { name = substr($2, 6) }
-         /^stat::number_of_executed_units:/ { printf "%s%s %d", sep, name, $2; sep = ", " }' "$1"
-}
-
-if reason="$(fuzz_probe)"; then
-    if stage fuzz fuzz_build_and_run; then
-        report fuzz PASS "${FUZZ_SECONDS}s split, inputs run: $(fuzz_runs "$LOGS/fuzz.log"); no crash or model mismatch (${elapsed}s)"
-    else
-        report fuzz FAIL "the fuzz build or run failed; inputs that crashed are in build/fuzz-crashes"
-    fi
+# 4. Every fuzz harness, built with clang's libFuzzer and the sanitizers
+# (bin/fuzz; the Unity package's two harnesses are among them). The corpus
+# grows in build/fuzz-corpus across runs; inputs that crashed or broke a
+# harness's invariant land in build/fuzz-crashes.
+if stage fuzz "$ROOT/bin/fuzz" --dir "$CHECK"; then
+    report fuzz PASS "$(tail -n 1 "$LOGS/fuzz.log" | sed 's/^bin\/fuzz: OK: //') (${elapsed}s)"
+elif grep -q '^bin/fuzz: SKIP' "$LOGS/fuzz.log"; then
+    report fuzz SKIP "not run: $(sed -n 's/^bin\/fuzz: SKIP: //p' "$LOGS/fuzz.log")"
 else
-    report fuzz SKIP "not run: $reason"
+    report fuzz FAIL "$(grep -m1 '^bin/fuzz: FAILED\|^bin/fuzz: the build' "$LOGS/fuzz.log" || echo 'see the log')"
 fi
 
 echo

@@ -16,16 +16,24 @@
 #include <QSet>
 #include <QtTest>
 
+#include "archiveindex.h"
+#include "blte.h"
+#include "bpsv.h"
 #include "commandline.h"
+#include "encodingtable.h"
 #include "fixtures.h"
+#include "installmanifest.h"
 #include "installlayout.h"
 #include "installplan.h"
 #include "md5.h"
+#include "tactconfig.h"
 #include "tactsource.h"
+#include "versionservice.h"
 
 using namespace tavern;
 using tavern::test::fixturePath;
 using tavern::test::recordedBuild;
+using tavern::test::recordedBuilds;
 
 namespace {
 
@@ -228,6 +236,177 @@ private slots:
         QFETCH(QString, source);
         QVERIFY(!isSafeRelativePath(source));
         VERIFY_ERROR(installTarget(source), ErrorKind::Malformed, "not a safe relative path");
+    }
+
+    // Every recorded build (task 48): each directory under fixtures/ngdp
+    // that bin/record-fixtures wrote, found rather than named, and its
+    // numbers taken from the expected.json beside it, which
+    // tools/verify_fixture_formats.py measured with its own reading of the
+    // formats. Every parser of the engine reads the build's files and the
+    // plan is made from them; what they find must be what that file says.
+    void everyRecordedBuild_data()
+    {
+        QTest::addColumn<QString>("build");
+        const QStringList builds = recordedBuilds();
+        QVERIFY2(!builds.isEmpty(), qPrintable(fixturePath(QStringLiteral("ngdp")) + QStringLiteral(" holds no recorded build")));
+        for (const QString &build : builds)
+            QTest::newRow(qPrintable(build.section(u'/', 1))) << build;
+    }
+
+    void everyRecordedBuild()
+    {
+        QFETCH(QString, build);
+        const QString directory = fixturePath(build);
+        QFile expectedFile(directory + QStringLiteral("/expected.json"));
+        QVERIFY2(expectedFile.open(QIODevice::ReadOnly),
+                 qPrintable(directory + QStringLiteral(" has no expected.json; write it with "
+                                                       "tools/verify_fixture_formats.py --write-expected and review it")));
+        const QJsonObject expected = QJsonDocument::fromJson(expectedFile.readAll()).object();
+        QCOMPARE(expected.value("generated_by").toString(), QStringLiteral("tools/verify_fixture_formats.py"));
+        const QString region = expected.value("region").toString();
+        const auto number = [](const QJsonValue &value) { return quint64(value.toInteger(-1)); };
+        RecordedSource source(directory);
+
+        // The patch service's two tables and the region's rows.
+        const auto versionsBytes = source.patchTable(u"versions");
+        const auto cdnsBytes = source.patchTable(u"cdns");
+        VERIFY_OK(versionsBytes);
+        VERIFY_OK(cdnsBytes);
+        const auto versions = parseBpsv(*versionsBytes);
+        const auto cdns = parseBpsv(*cdnsBytes);
+        VERIFY_OK(versions);
+        VERIFY_OK(cdns);
+        QCOMPARE(quint64(versions->rows.size()), number(expected.value("versions_rows")));
+        QCOMPARE(quint64(cdns->rows.size()), number(expected.value("cdns_rows")));
+        const auto version = findVersion(*versions, region);
+        VERIFY_OK(version);
+        QCOMPARE(version->versionsName, expected.value("version").toString());
+        QCOMPARE(quint64(version->buildId), number(expected.value("build_id")));
+        QCOMPARE(toHex(version->buildConfig), expected.value("build_config").toString());
+        QCOMPARE(toHex(version->cdnConfig), expected.value("cdn_config").toString());
+        const auto cdn = findCdn(*cdns, region);
+        VERIFY_OK(cdn);
+        QCOMPARE(QJsonArray::fromStringList(cdn->hosts), expected.value("cdn_hosts").toArray());
+        QCOMPARE(cdn->path, expected.value("cdn_path").toString());
+
+        // The two configs.
+        const auto buildBytes = source.object(TactObject::BuildConfig, version->buildConfig);
+        const auto cdnBytes = source.object(TactObject::CdnConfig, version->cdnConfig);
+        VERIFY_OK(buildBytes);
+        VERIFY_OK(cdnBytes);
+        const auto buildConfig = readBuildConfig(*buildBytes, version->buildConfig);
+        const auto cdnConfig = readCdnConfig(*cdnBytes, version->cdnConfig);
+        VERIFY_OK(buildConfig);
+        VERIFY_OK(cdnConfig);
+        QCOMPARE(quint64(cdnConfig->archives.size()), number(expected.value("archives")));
+        QCOMPARE(toHex(cdnConfig->archives.last()), expected.value("last_archive").toString());
+        QCOMPARE(quint64(cdnConfig->patchArchives.size()), number(expected.value("patch_archives")));
+
+        // The encoding table and the install manifest, through BLTE.
+        const auto encodingBlob = source.object(TactObject::EncodingTable, buildConfig->encoding.encodingKey);
+        VERIFY_OK(encodingBlob);
+        const auto encodingObject = decodeBlte(*encodingBlob, BlteExpected{buildConfig->encoding.encodingKey,
+                                                                           buildConfig->encoding.contentKey,
+                                                                           buildConfig->encodingEncodedSize,
+                                                                           buildConfig->encodingDecodedSize});
+        VERIFY_OK(encodingObject);
+        QCOMPARE(quint64(encodingObject->content.size()), number(expected.value("encoding_bytes")));
+        QString modes;
+        for (const BlteChunk &chunk : encodingObject->chunks)
+            modes += QLatin1Char(chunk.mode);
+        QCOMPARE(modes, expected.value("encoding_blte_modes").toString());
+        const auto encoding = parseEncodingTable(encodingObject->content);
+        VERIFY_OK(encoding);
+        const QJsonObject en = expected.value("encoding").toObject();
+        QCOMPARE(quint64(encoding->contentCount()), number(en.value("content_keys")));
+        QCOMPARE(quint64(encoding->encodedCount()), number(en.value("encoded_keys")));
+        QCOMPARE(quint64(encoding->contentPageCount()), number(en.value("content_pages")));
+        QCOMPARE(quint64(encoding->encodedPageCount()), number(en.value("encoded_pages")));
+        QCOMPARE(quint64(encoding->especs().size()), number(en.value("especs")));
+        QCOMPARE(QString::fromLatin1(encoding->tableEspec()), en.value("file_espec").toString());
+        QCOMPARE(toHex(encoding->contentAt(0).contentKey), en.value("content_key_min").toString());
+        QCOMPARE(toHex(encoding->contentAt(encoding->contentCount() - 1).contentKey), en.value("content_key_max").toString());
+        QCOMPARE(toHex(encoding->encodedObjects().first().encodingKey), en.value("encoded_key_min").toString());
+        QCOMPARE(toHex(encoding->encodedObjects().last().encodingKey), en.value("encoded_key_max").toString());
+
+        QVERIFY(buildConfig->installEncodingKey.has_value());
+        const auto installBlob = source.object(TactObject::InstallManifest, *buildConfig->installEncodingKey);
+        VERIFY_OK(installBlob);
+        const auto installObject = decodeBlte(*installBlob, BlteExpected{*buildConfig->installEncodingKey,
+                                                                         buildConfig->installContentKey,
+                                                                         buildConfig->installEncodedSize,
+                                                                         buildConfig->installDecodedSize});
+        VERIFY_OK(installObject);
+        QCOMPARE(quint64(installObject->content.size()), number(expected.value("install_bytes")));
+        const auto manifest = parseInstallManifest(installObject->content);
+        VERIFY_OK(manifest);
+        const QJsonObject in = expected.value("install").toObject();
+        QCOMPARE(quint64(manifest->tags().size()), number(in.value("tags")));
+        QCOMPARE(quint64(manifest->entries().size()), number(in.value("entries")));
+        QStringList selection;
+        for (const QJsonValue &tag : in.value("selection_tags").toArray())
+            selection.append(tag.toString());
+        const auto selected = manifest->select(selection);
+        VERIFY_OK(selected);
+        QCOMPARE(quint64(selected->size()), number(in.value("selected_files")));
+        QSet<QString> selectedKeys;
+        quint64 selectedBytes = 0;
+        for (const qsizetype entry : *selected) {
+            selectedKeys.insert(toHex(manifest->entries().at(entry).contentKey));
+            selectedBytes += manifest->entries().at(entry).size;
+        }
+        QCOMPARE(quint64(selectedKeys.size()), number(in.value("selected_unique_content_keys")));
+        QCOMPARE(selectedBytes, number(in.value("selected_bytes")));
+
+        // Every recorded archive index.
+        const QJsonObject indexes = expected.value("archive_indexes").toObject();
+        QVERIFY(!indexes.isEmpty());
+        for (auto it = indexes.begin(); it != indexes.end(); ++it) {
+            const auto key = md5FromHex(it.key().left(32));
+            QVERIFY(key.has_value());
+            const auto bytes = source.object(TactObject::ArchiveIndex, *key);
+            VERIFY_OK(bytes);
+            const auto index = parseArchiveIndex(*bytes, *key);
+            VERIFY_OK(index);
+            const QJsonObject numbers = it.value().toObject();
+            QCOMPARE(quint64(index->entries().size()), number(numbers.value("entries")));
+            QCOMPARE(quint64(index->blockCount()), number(numbers.value("blocks")));
+            const QJsonArray first = numbers.value("first").toArray(), last = numbers.value("last").toArray();
+            QCOMPARE(toHex(index->entries().first().encodingKey), first.at(0).toString());
+            QCOMPARE(toHex(index->entries().last().encodingKey), last.at(0).toString());
+            QCOMPARE(quint64(index->entries().first().size), number(first.at(1)));
+            QCOMPARE(quint64(index->entries().first().offset), number(first.at(2)));
+        }
+
+        // Every recorded object of a selected file decodes to its bytes.
+        const QJsonObject objects = expected.value("objects").toObject();
+        QFile indexFile(directory + QStringLiteral("/index.json"));
+        QVERIFY(indexFile.open(QIODevice::ReadOnly));
+        QHash<QString, QJsonObject> records;
+        for (const QJsonValue &value : QJsonDocument::fromJson(indexFile.readAll()).object().value("files").toArray())
+            records.insert(value.toObject().value("file").toString(), value.toObject());
+        for (auto it = objects.begin(); it != objects.end(); ++it) {
+            QFile file(directory + QLatin1Char('/') + it.key());
+            QVERIFY2(file.open(QIODevice::ReadOnly), qPrintable(it.key()));
+            const QJsonObject record = records.value(it.key());
+            const auto encodingKey = md5FromHex(record.value("encoding_key").toString());
+            QVERIFY(encodingKey.has_value());
+            const auto object = decodeBlte(file.readAll(), BlteExpected{*encodingKey, {}, {}, {}});
+            VERIFY_OK(object);
+            QCOMPARE(quint64(object->content.size()), number(it.value().toObject().value("decoded_bytes")));
+            QCOMPARE(toHex(md5Of(object->content)), it.value().toObject().value("decoded_md5").toString());
+        }
+
+        // The plan, from the same source, agrees with the selection.
+        const auto plan = planInstall(source, PlanRequest{region, QStringLiteral("enUS")});
+        VERIFY_OK(plan);
+        QCOMPARE(plan->version.versionsName, expected.value("version").toString());
+        QCOMPARE(plan->tags, selection);
+        QCOMPARE(quint64(plan->manifestEntries), number(in.value("entries")));
+        QCOMPARE(quint64(plan->selectedEntries), number(in.value("selected_files")));
+        QCOMPARE(plan->installBytes() + plan->droppedBytes(), number(in.value("selected_bytes")));
+        QCOMPARE(quint64(plan->files.size() + plan->dropped.size()), number(in.value("selected_files")));
+        QCOMPARE(quint64(plan->cdnConfig.archives.size()), number(expected.value("archives")));
     }
 
     void recordedPlan()
