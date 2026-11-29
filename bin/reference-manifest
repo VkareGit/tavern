@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Lists every file of the reference install with its size and MD5, sorted by
+# path. The result is the target a fresh install by tavern must reproduce.
+#
+#   bin/reference-manifest [install-dir] [output.tsv]
+#
+# Output: one line per file, "<md5>\t<size>\t<relative path>".
+set -euo pipefail
+cd "$(dirname "$0")/.."
+install_dir="${1:-reference/game}"
+output="${2:-fixtures/reference-manifest.tsv}"
+
+[ -d "$install_dir" ] || { echo "no such directory: $install_dir" >&2; exit 1; }
+
+tmp="$(mktemp)"
+trap 'rm -f "$tmp"' EXIT
+(
+  cd "$install_dir"
+  find . -type f -printf '%P\0' \
+    | LC_ALL=C sort -z \
+    | xargs -0 -P "$(nproc)" -n 64 sh -c '
+        for path in "$@"; do
+          printf "%s\t%s\t%s\n" "$(md5sum < "$path" | cut -d" " -f1)" "$(stat -c %s "$path")" "$path"
+        done' _
+) | LC_ALL=C sort -t "$(printf '\t')" -k3 > "$tmp"
+
+mkdir -p "$(dirname "$output")"
+mv "$tmp" "$output"
+trap - EXIT
+echo "$(wc -l < "$output") files, $(awk -F'\t' '{s+=$2} END {printf "%.1f GiB", s/1024/1024/1024}' "$output") -> $output"

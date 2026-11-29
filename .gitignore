@@ -1,0 +1,24 @@
+# Build output.
+build/
+*.o
+moc_*
+qrc_*
+Makefile
+.qmake.stash
+
+# The copied reference install (13 GB of game files) and other large inputs.
+reference/
+
+# Everything the app writes while it runs: game, cache, logs, login token.
+userdata/
+
+# Packaging output.
+pkgbuild/pkg/
+pkgbuild/src/
+pkgbuild/*.pkg.tar.*
+
+# Editor and OS leftovers.
+*.swp
+*~
+.idea/
+.vscode/
