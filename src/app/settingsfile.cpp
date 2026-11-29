@@ -34,6 +34,16 @@ const char *qualityName(SettingsValues::GraphicsQuality quality)
     return "low";
 }
 
+const char *screenModeName(SettingsValues::ScreenMode mode)
+{
+    switch (mode) {
+    case SettingsValues::ScreenMode::Game: return "game";
+    case SettingsValues::ScreenMode::Window: return "window";
+    case SettingsValues::ScreenMode::Fullscreen: return "fullscreen";
+    }
+    return "game";
+}
+
 // Reads one key into `target` when it is there; false (with the reason)
 // when it is there but unusable.
 class Reader {
@@ -148,7 +158,36 @@ SettingsFile parseSettings(const QByteArray &bytes, const QStringList &gameLocal
                         }) &&
               read.flag("closeOnLaunch", values.closeOnLaunch) &&
               read.text("illustration", values.illustration, [](const QString &v) { return oneOf(v, Settings::illustrations()); }) &&
-              read.flag("firelight", values.firelight);
+              read.flag("firelight", values.firelight) &&
+              read.flag("loginPageStyle", values.loginPageStyle);
+    QString screenMode = screenModeName(values.screenMode);
+    ok = ok && read.text("screenMode", screenMode, [](const QString &v) { return oneOf(v, {"game", "window", "fullscreen"}); }) &&
+         read.text("windowSize", values.windowSize, [](const QString &v) {
+             return v.isEmpty() ? QString() : oneOf(v, Settings::windowSizes());
+         });
+    values.screenMode = screenMode == "window"       ? SettingsValues::ScreenMode::Window
+                        : screenMode == "fullscreen" ? SettingsValues::ScreenMode::Fullscreen
+                                                     : SettingsValues::ScreenMode::Game;
+    // The game's options: names Tavern does not know are kept for a newer
+    // Tavern (settingsObject writes them back); a known name with a value
+    // outside its range makes the file unreadable, as any other bad value.
+    if (ok && object.contains("game")) {
+        if (!object.value("game").isObject()) {
+            ok = read.refuse("game", QStringLiteral("is not an object"));
+        } else {
+            const QJsonObject game = object.value("game").toObject();
+            for (auto it = game.begin(); it != game.end() && ok; ++it) {
+                if (!Settings::gameSetting(it.key()))
+                    continue;
+                const QJsonValue value = it.value();
+                if (!value.isDouble() || double(value.toInt()) != value.toDouble() ||
+                    !Settings::gameValueValid(it.key(), value.toInt()))
+                    ok = read.refuse("game", QStringLiteral("names %1 with a value Tavern cannot use").arg(it.key()));
+                else
+                    values.game.insert(it.key(), value.toInt());
+            }
+        }
+    }
     if (ok && object.contains("frameRateLimit")) {
         const QJsonValue limit = object.value("frameRateLimit");
         if (!limit.isDouble() || !Settings::frameRateLimits().contains(limit.toInt()) || double(limit.toInt()) != limit.toDouble())
@@ -216,6 +255,15 @@ QJsonObject settingsObject(const SettingsValues &values, const QJsonObject &raw)
     object.insert("closeOnLaunch", values.closeOnLaunch);
     object.insert("illustration", values.illustration);
     object.insert("firelight", values.firelight);
+    object.insert("screenMode", QLatin1String(screenModeName(values.screenMode)));
+    object.insert("windowSize", values.windowSize);
+    object.insert("loginPageStyle", values.loginPageStyle);
+    QJsonObject game = raw.value("game").toObject();
+    for (const GameSetting &setting : Settings::gameSettings())
+        game.remove(setting.name);
+    for (auto it = values.game.cbegin(); it != values.game.cend(); ++it)
+        game.insert(it.key(), it.value());
+    object.insert("game", game);
     return object;
 }
 

@@ -23,11 +23,13 @@
 #include "logincontroller.h"
 #include "loginmodule.h"
 #include "loginpolicy.h"
+#include "pagestyle.h"
 #include "tokencipher.h"
 #include "tokenfile.h"
 
 #include <QDesktopServices>
 #include <QDirIterator>
+#include <QElapsedTimer>
 #include <QGuiApplication>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -214,6 +216,39 @@ class TestLogin : public QObject {
         QTest::qWait(400);
         QDir().mkpath(directory);
         harness.view->grabWindow().save(directory + QLatin1Char('/') + name + QStringLiteral(".png"));
+    }
+
+    // Waits until the view shows the page (its first load ended well) and
+    // the page has painted.
+    bool waitForPage(Harness &harness)
+    {
+        QElapsedTimer clock;
+        clock.start();
+        while (clock.elapsed() < webTimeout) {
+            QQuickItem *web = item(harness, "loginWebView");
+            if (web && web->property("shownOnce").toBool()) {
+                QTest::qWait(1200);
+                return true;
+            }
+            QTest::qWait(30);
+        }
+        return false;
+    }
+
+    // Pixels of the grabbed window within `tolerance` of `colour`, in the
+    // page's part of the panel (right of the text column).
+    static int pixelsNear(const QImage &image, const QColor &colour, int tolerance = 10, int fromX = 0, int toX = -1)
+    {
+        int count = 0;
+        const int end = toX < 0 ? image.width() : toX;
+        for (int y = 0; y < image.height(); ++y)
+            for (int x = fromX; x < end; ++x) {
+                const QColor c = image.pixelColor(x, y);
+                if (std::abs(c.red() - colour.red()) <= tolerance && std::abs(c.green() - colour.green()) <= tolerance
+                    && std::abs(c.blue() - colour.blue()) <= tolerance)
+                    ++count;
+            }
+        return count;
     }
 
     // Runs this binary as `tavern login --callback URI`. With `hold`, the
@@ -823,6 +858,109 @@ private slots:
         QCoreApplication::removeTranslator(&polish);
     }
 
+    // --- what Tavern adds to the page (pagestyle.h) ------------------------
+
+    void styleRulesTouchOnlyTheChrome()
+    {
+        const QString css = login::pageStyleCss(QStringLiteral("Adwaita Sans"));
+        QVERIFY(css.contains(QStringLiteral("\"Adwaita Sans\", sans-serif")));
+        // Nothing that could hide or change the form: no input, button,
+        // form, frame, main or script selector, and display:none only on
+        // the chrome.
+        for (const char *forbidden : {"input", "button", "form", "iframe", "main", "script", "select", "textarea",
+                                      "pointer-events", "visibility", "opacity", "position"})
+            QVERIFY2(!css.contains(QLatin1String(forbidden)), forbidden);
+        static const QRegularExpression hidden(QStringLiteral("([^}]*)\\{ display: none !important; \\}"));
+        QStringList hiddenSelectors;
+        for (auto it = hidden.globalMatch(css); it.hasNext();)
+            hiddenSelectors.append(it.next().captured(1).trimmed());
+        QCOMPARE(hiddenSelectors, QStringList({QStringLiteral("[class*=\"cobrandBackground\"]"),
+                                               QStringLiteral("[class*=\"pageContainer\"] > header"),
+                                               QStringLiteral("body > footer, [class*=\"pageShell\"] > footer")}));
+        // A font name cannot end the rule.
+        QVERIFY(!login::pageStyleCss(QStringLiteral("x\"; } body { display: none")).contains(QStringLiteral("display: none; }")));
+        QVERIFY(login::pageStyleScript(QStringLiteral("A")).contains(QLatin1String(login::pageStyleId)));
+        QVERIFY(login::colorSchemeScript().contains(QStringLiteral("color-scheme: dark")));
+    }
+
+    // The page shaped like Battle.net's: its red artwork, blue logo bar and
+    // green footer are gone, the card and its blue button are there.
+    void pageStyleHidesTheChromeAndKeepsTheForm()
+    {
+        auto harness = makeHarness(QStringLiteral("styled"));
+        QVERIFY(harness->controller->pageStyleEnabled());
+        harness->controller->start();
+        QVERIFY(waitForPage(*harness));
+        const QImage image = harness->view->grabWindow();
+        QCOMPARE(pixelsNear(image, QColor(0xe0, 0x10, 0x10)), 0);
+        QCOMPARE(pixelsNear(image, QColor(0x20, 0x40, 0xe0)), 0);
+        QCOMPARE(pixelsNear(image, QColor(0x10, 0xc0, 0x40)), 0);
+        QVERIFY(pixelsNear(image, QColor(0, 0x74, 0xe0), 6) > 2000);
+        QVERIFY(pixelsNear(image, QColor(21, 23, 30), 2) > 20000);
+        shot(*harness, QStringLiteral("browsing-styled"));
+    }
+
+    // Switched off in the settings: the page as the site draws it.
+    void pageStyleOffShowsThePageAsItIs()
+    {
+        auto harness = makeHarness(QStringLiteral("styled"));
+        harness->controller->setPageStyleEnabled(false);
+        harness->controller->start();
+        QVERIFY(waitForPage(*harness));
+        const QImage image = harness->view->grabWindow();
+        QVERIFY(pixelsNear(image, QColor(0xe0, 0x10, 0x10)) > 5000);
+        QVERIFY(pixelsNear(image, QColor(0x20, 0x40, 0xe0)) > 5000);
+        QVERIFY(pixelsNear(image, QColor(0, 0x74, 0xe0), 6) > 2000);
+        shot(*harness, QStringLiteral("browsing-unstyled"));
+    }
+
+    // A page without any of the selectors (Blizzard changed its page): the
+    // style matches nothing and the form shows as drawn, never blank.
+    void aPageWithoutTheSelectorsIsNeverBlank()
+    {
+        auto harness = makeHarness(QStringLiteral("form"));
+        harness->controller->start();
+        QVERIFY(waitForPage(*harness));
+        const QImage image = harness->view->grabWindow();
+        QVERIFY(pixelsNear(image, QColor(0x16, 0x1a, 0x22), 2) > 20000);
+        QVERIFY(pixelsNear(image, QColor(0, 0x74, 0xe0), 6) > 2000);
+    }
+
+    // A page whose content security policy refuses inline styles: the
+    // style still applies (as a constructed style sheet) and the form
+    // still shows.
+    void aStrictPolicyStillShowsTheForm()
+    {
+        auto harness = makeHarness(QStringLiteral("strictcsp"));
+        harness->controller->start();
+        QVERIFY(waitForPage(*harness));
+        const QImage image = harness->view->grabWindow();
+        // The page's own <style> is refused too, so the inputs are the
+        // browser's; the form's words and fields are drawn either way.
+        QVERIFY2(pixelsNear(image, QColor(0xe0, 0x10, 0x10)) == 0,
+                 "the style did not reach a page with a strict policy");
+        QVERIFY(pixelsNear(image, QColor(0x16, 0x16, 0x1a), 3) < image.width() * image.height());
+        shot(*harness, QStringLiteral("browsing-strict-policy"));
+    }
+
+    // The page's scrollbar is dark like the window (the colour scheme is
+    // always set, style or not).
+    void theScrollbarIsDark()
+    {
+        auto harness = makeHarness(QStringLiteral("styledtall"));
+        harness->controller->setPageStyleEnabled(false);
+        harness->controller->start();
+        QVERIFY(waitForPage(*harness));
+        QQuickItem *web = item(*harness, "loginWebView");
+        QVERIFY(web);
+        const QImage image = harness->view->grabWindow();
+        // The scrollbar's track along the view's right edge, below the top.
+        const QPointF edge = web->mapToScene(QPointF(web->width() - 6, web->height() / 2));
+        const QColor track = image.pixelColor(edge.toPoint());
+        QVERIFY2(track.lightness() < 110, qPrintable(track.name()));
+        shot(*harness, QStringLiteral("browsing-scrollbar"));
+    }
+
     // --- the real page, once, on request ----------------------------------
 
     void realLoginPageRenders()
@@ -940,6 +1078,19 @@ int main(int argc, char **argv)
     qputenv("TMPDIR", (root + QStringLiteral("/tmp")).toUtf8());
     qputenv("XDG_RUNTIME_DIR", (root + QStringLiteral("/run")).toUtf8());
 
+    // Nothing reaches the desktop this runs from, whoever starts it
+    // (tests/login/run or bin/test): offscreen, Qt Quick's software
+    // renderer (so Qt WebEngine composites in software too, with no GPU
+    // context, window or shader cache), and none of the session's plugins.
+    qputenv("QT_QPA_PLATFORM", "offscreen");
+    qputenv("QT_QUICK_BACKEND", "software");
+    // Qt WebEngine's GPU side looks for a display of its own (EGL, GLX):
+    // without these it finds none and draws nothing outside the process.
+    qunsetenv("DISPLAY");
+    qunsetenv("WAYLAND_DISPLAY");
+    qunsetenv("QT_QPA_PLATFORMTHEME");
+    qunsetenv("QT_STYLE_OVERRIDE");
+    qunsetenv("QT_IM_MODULE");
     QQuickWindow::setGraphicsApi(QSGRendererInterface::Software);
     login::prepareProcess();
     QGuiApplication app(argc, argv);

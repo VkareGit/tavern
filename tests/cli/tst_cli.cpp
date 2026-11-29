@@ -175,7 +175,8 @@ private slots:
         }
         QCOMPARE(names, (QStringList{QStringLiteral("help"), QStringLiteral("version"), QStringLiteral("plan"), QStringLiteral("store"),
                                      QStringLiteral("install"), QStringLiteral("verify"), QStringLiteral("status"), QStringLiteral("launch"),
-                                     QStringLiteral("selftest"), QStringLiteral("open")}));
+                                     QStringLiteral("selftest"), QStringLiteral("login"), QStringLiteral("logout"),
+                                     QStringLiteral("open")}));
     }
 
     void everyCommandReportsErrorsAsJson_data()

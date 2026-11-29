@@ -1,7 +1,9 @@
 #pragma once
 
 // The settings Tavern writes into the game's own options file before a
-// start: graphics quality, the frame rate limit and vertical sync. Written
+// start: graphics quality, the frame rate limit, vertical sync, and (task 62)
+// the sound volumes and switches, screen shake,
+// streamer mode, signature card text and narrative autoplay. Written
 // from card doc-8 ("Karta: uruchomienie gry") F7 and card doc-9 ("Karta:
 // ustawienia gry (options.txt)"), "Plik, zakres i zapis" and "Ustawienia
 // obrazu".
@@ -30,6 +32,21 @@
 // and a game without the key draws Medium), and so is a frame rate limit or
 // vsync the player chose in Tavern.
 //
+// Values: Tavern's settings are ints; each option's spelling in the file
+// is the game's own (doc-9 "Plik, zakres i zapis"): a volume is a percent
+// written as a fraction with a dot ("0.4"), a switch True or False (the
+// game reads true/on/1 as true and writes True/False), the rest a number.
+//
+// Volumes and the game's migration (doc-9: on a new profile, or a file
+// without clientOptionsVersion 4, the game moves the music volume to
+// clamp(x, 0, 0.5) / 0.5 and the master volume to x^0.5714286 when it
+// starts; trial A: 0.625 -> 1 and 0.375 -> 0.5709385; a format-4 file kept
+// both). So that the game ends with the volume chosen in Tavern, a volume
+// written into a file older than format 4 is written as the value the
+// migration turns into it: master v^1.75, music v * 0.5 (below format 3).
+// The format thresholds are read from the migration step names (V3 music,
+// V4 master); only "no version" and "4" were tried on the game.
+//
 // Editing keeps every other line, comment and blank line where it is: a
 // managed key's lines get the new value in place (all of them, so the last
 // one, which the game reads, is Tavern's), a missing key is added at the
@@ -48,7 +65,23 @@
 
 namespace tavern::game {
 
-enum class GameOption : quint8 { GraphicsQuality, FrameRateLimit, VSync };
+enum class GameOption : quint8 {
+    GraphicsQuality,
+    FrameRateLimit,
+    VSync,
+    // Task 62, card doc-9 "Dźwięk i pozostałe ustawienia użytkowe".
+    SoundVolume,
+    MusicVolume,
+    EffectsVolume,
+    DialogueVolume,
+    AmbienceVolume,
+    MonoSound,
+    BackgroundSound,
+    ScreenShake,
+    StreamerMode,
+    NarrativeAutoplay,
+    SignatureText,
+};
 
 // One row of the table of keys Tavern may write.
 struct GameOptionKey {
@@ -68,6 +101,11 @@ QByteArrayView keyOf(GameOption option);
 bool isSupported(GameOption option);
 // A short stable name, for messages and the record file.
 QString nameOf(GameOption option);
+
+// How an option's int is spelled in the file; `fileVersion` is the file's
+// clientOptionsVersion (0 when it names none), for the volume migration
+// above.
+QByteArray encodeOption(GameOption option, int value, int fileVersion);
 
 // What Tavern's settings ask for one option. nullopt value: "the game
 // decides" (the key is removed). `atDefault`: the value is Tavern's own

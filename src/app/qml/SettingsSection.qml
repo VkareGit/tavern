@@ -7,6 +7,8 @@ import QtQuick.Layouts
 ColumnLayout {
     id: section
     property string title
+    // A sentence under the title, for what holds for every row.
+    property string description
     default property alias rows: body.data
     spacing: 10
 
@@ -17,6 +19,19 @@ ColumnLayout {
         font.pixelSize: 13
         font.weight: Font.DemiBold
         font.letterSpacing: 0.3
+    }
+    Label {
+        Layout.fillWidth: true
+        Layout.leftMargin: 4
+        Layout.rightMargin: 4
+        Layout.topMargin: -4
+        visible: text !== ""
+        horizontalAlignment: Text.AlignLeft
+        text: section.description
+        color: Ink.faint
+        font.pixelSize: 12
+        lineHeight: 1.1
+        wrapMode: Text.Wrap
     }
     Rectangle {
         Layout.fillWidth: true

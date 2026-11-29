@@ -1,6 +1,7 @@
 #include "window.h"
 
 #include "backend.h"
+#include "loginlibrary.h"
 #include "theme.h"
 #include "translator.h"
 
@@ -10,7 +11,10 @@
 #include <QQmlContext>
 #include <QQmlEngine>
 #include <QQuickStyle>
+#include <QStyleHints>
 #include <QUrl>
+
+#include <memory>
 
 // Q_INIT_RESOURCE expands to a declaration that must sit in the global
 // namespace.
@@ -51,9 +55,18 @@ void prepareEngine(QQmlEngine &engine, Backend &backend, Theme &theme, Translato
     engine.rootContext()->setContextProperty("translator", &translator);
 }
 
-int runWindow(int &argc, char **argv, const std::function<std::unique_ptr<Backend>()> &makeBackend)
+void followTranslator(QQmlEngine &engine, Translator &translator)
+{
+    QObject::connect(&translator, &Translator::changed, &engine, &QQmlEngine::retranslate);
+}
+
+int runWindow(int &argc, char **argv, const std::function<std::unique_ptr<Backend>()> &makeBackend, LoginLibrary *login)
 {
     QGuiApplication app(argc, argv);
+    // The window is dark whatever the desktop's theme; asked of the
+    // platform so what follows it (Qt WebEngine's pages, where the platform
+    // passes it on) is dark too.
+    QGuiApplication::styleHints()->setColorScheme(Qt::ColorScheme::Dark);
     app.setApplicationName("tavern");
     // Matches the window to tavern.desktop, so the compositor (Wayland app
     // id) and the launcher pick up the installed icon.
@@ -68,6 +81,12 @@ int runWindow(int &argc, char **argv, const std::function<std::unique_ptr<Backen
     // Installed before anything is translated.
     Translator translator;
     app.installTranslator(&translator);
+    std::unique_ptr<Translator> loginStrings;
+    if (login) {
+        login->bridge().registerQmlTypes();
+        loginStrings = std::make_unique<Translator>(QString(), login->bridge().catalogDirectory());
+        app.installTranslator(loginStrings.get());
+    }
     Theme theme;
     const std::unique_ptr<Backend> backend = makeBackend();
     if (!backend)
@@ -75,6 +94,8 @@ int runWindow(int &argc, char **argv, const std::function<std::unique_ptr<Backen
 
     QQmlApplicationEngine engine;
     prepareEngine(engine, *backend, theme, translator);
+    if (loginStrings)
+        followTranslator(engine, *loginStrings);
     engine.load(QUrl(mainQmlUrl));
     if (engine.rootObjects().isEmpty())
         return 1;

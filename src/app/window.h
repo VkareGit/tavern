@@ -11,6 +11,7 @@ class QQmlEngine;
 namespace tavern::app {
 
 class Backend;
+class LoginLibrary;
 class Theme;
 class Translator;
 
@@ -26,10 +27,17 @@ void initResources();
 // language change. Call before loading mainQmlUrl.
 void prepareEngine(QQmlEngine &engine, Backend &backend, Theme &theme, Translator &translator);
 
+// A second catalog (the login area's) follows the same language and
+// retranslates the same engine.
+void followTranslator(QQmlEngine &engine, Translator &translator);
+
 // The window program: QGuiApplication, Omarchy's theme and language, the
 // backend from makeBackend (called once the application exists), the event
 // loop. Returns the exit status. For `tavern open`, once a real backend
-// exists; nothing calls it with the fake one.
-int runWindow(int &argc, char **argv, const std::function<std::unique_ptr<Backend>()> &makeBackend);
+// exists; nothing calls it with the fake one. `login`, when the login
+// library was loaded (loginlibrary.h; its prepareProcess() already ran),
+// registers its QML types and its catalog before anything is loaded.
+int runWindow(int &argc, char **argv, const std::function<std::unique_ptr<Backend>()> &makeBackend,
+              LoginLibrary *login = nullptr);
 
 } // namespace tavern::app

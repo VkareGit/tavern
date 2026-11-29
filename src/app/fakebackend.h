@@ -34,8 +34,14 @@
 //
 // Every script is checked when it is loaded, so a typo fails the test that
 // loads it instead of silently doing nothing.
+//
+// With a login provider (setLoginProvider; the screenshots use the real
+// login view on a fake login site) "Log in" runs the provider instead of
+// the "logIn" handler, as RealBackend does: LoggingIn until it finishes,
+// then LoggedIn only when it ended LoggedIn.
 
 #include "backend.h"
+#include "loginprovider.h"
 
 #include <QJsonArray>
 #include <QJsonObject>
@@ -67,6 +73,11 @@ public:
     QStringList calls() const { return m_calls; }
     QList<SettingsValues> writtenSettings() const { return m_written; }
     QString tavernVersion() const override { return "0.1.0"; }
+    void setLoginProvider(std::unique_ptr<LoginProvider> provider);
+    LoginProvider *loginProvider() const { return m_login.get(); }
+    bool loginAvailable() const override { return !m_login || m_login->available(); }
+    QUrl loginComponent() const override { return m_login ? m_login->component() : QUrl(); }
+    QObject *loginController() const override { return m_login ? m_login->controller() : nullptr; }
 
     // The locales the game names (src/game knownLocales(), from its
     // Assembly-CSharp.dll); kept as data here because the window area does
@@ -112,6 +123,7 @@ private:
     QStringList m_calls;
     QList<SettingsValues> m_written;
     QString m_writeFailure;
+    std::unique_ptr<LoginProvider> m_login;
 };
 
 } // namespace tavern::app

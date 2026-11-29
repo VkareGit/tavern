@@ -3,6 +3,9 @@
 # added, so every command can be tested without a process. install.pri
 # brings the launch area and everything below it.
 include($$TAVERN_ROOT/common.pri)
+# `tavern login --callback` (src/login/callbackchannel.h), without Qt
+# WebEngine; first, because it calls the game library app.pri brings.
+include($$TAVERN_ROOT/src/login/logincallback.pri)
 # app.pri brings the window area and, after it, the installer and
 # everything below; the program decides at start whether it needs a display.
 include($$TAVERN_ROOT/src/app/app.pri)

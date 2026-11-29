@@ -3,23 +3,27 @@
 HEADERS += \
     $$PWD/backend.h \
     $$PWD/fakebackend.h \
+    $$PWD/loginlibrary.h \
     $$PWD/loginprovider.h \
     $$PWD/realbackend.h \
     $$PWD/settings.h \
     $$PWD/settingsfile.h \
     $$PWD/theme.h \
     $$PWD/translator.h \
+    $$PWD/weblogin.h \
     $$PWD/window.h
 
 SOURCES += \
     $$PWD/backend.cpp \
     $$PWD/fakebackend.cpp \
+    $$PWD/loginlibrary.cpp \
     $$PWD/loginprovider.cpp \
     $$PWD/realbackend.cpp \
     $$PWD/settings.cpp \
     $$PWD/settingsfile.cpp \
     $$PWD/theme.cpp \
     $$PWD/translator.cpp \
+    $$PWD/weblogin.cpp \
     $$PWD/window.cpp
 
 RESOURCES += $$PWD/app.qrc $$PWD/illustrations.qrc

@@ -80,6 +80,12 @@ class LoginController : public QObject {
     // entry).
     Q_PROPERTY(HandlerStatus systemHandlerStatus READ systemHandlerStatus NOTIFY systemHandlerChanged)
     Q_PROPERTY(QString systemHandler READ systemHandler NOTIFY systemHandlerChanged)
+    // The cosmetic style on Battle.net's page (pagestyle.h); a setting of
+    // the window, on by default. Read when a page view is made, so a change
+    // reaches the next login.
+    Q_PROPERTY(bool pageStyleEnabled READ pageStyleEnabled WRITE setPageStyleEnabled NOTIFY pageStyleChanged)
+    // The always-on colour scheme script (pagestyle.h).
+    Q_PROPERTY(QString colorSchemeScript READ colorSchemeScript CONSTANT)
 
 public:
     enum class State {
@@ -183,6 +189,11 @@ public:
     bool noticeCanOpen() const;
     HandlerStatus systemHandlerStatus() const { return m_handlerStatus; }
     QString systemHandler() const { return m_handler; }
+    bool pageStyleEnabled() const { return m_pageStyleEnabled; }
+    void setPageStyleEnabled(bool enabled);
+    static QString colorSchemeScript();
+    // The cosmetic style's script with the window's font family.
+    Q_INVOKABLE static QString pageStyleScript(const QString &fontFamily);
 
     // Every sentence `message` and `noticeMessage` can hold, for the
     // translation test.
@@ -212,7 +223,8 @@ public:
     Q_INVOKABLE void makeTavernSystemHandler();
 
     // The view's events (LoginView.qml).
-    // A new off-the-record profile for the view `owner`, which owns it.
+    // A new off-the-record profile for the view `owner`; it is deleted once
+    // that view has gone.
     Q_INVOKABLE QQuickWebEngineProfile *createWebProfile(QObject *owner);
     Q_INVOKABLE void handleNavigation(QWebEngineNavigationRequest *request);
     Q_INVOKABLE void handleNewWindow(QWebEngineNewWindowRequest *request);
@@ -228,6 +240,7 @@ signals:
     void pageChanged();
     void noticeChanged();
     void systemHandlerChanged();
+    void pageStyleChanged();
     // The view should show `url` itself (an identity provider the page
     // opened as a popup).
     void loadInView(const QUrl &url);
@@ -263,6 +276,7 @@ private:
     HandlerStatus m_handlerStatus = HandlerStatus::Unknown;
     QString m_handler;
     QPointer<QProcess> m_handlerQuery;
+    bool m_pageStyleEnabled = true;
     CallbackListener *m_listener = nullptr;
 };
 

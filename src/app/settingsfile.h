@@ -27,7 +27,9 @@
 //    "updateBeforePlaying": true, "graphicsQuality": "low",
 //    "frameRateLimit": 0, "vsync": true, "commandPrefix": "",
 //    "environment": "", "closeOnLaunch": false, "illustration": "fireside",
-//    "firelight": true,
+//    "firelight": true, "screenMode": "game", "windowSize": "",
+//    "game": {"soundVolume": 40, "streamerMode": 1, ...},
+//    "loginPageStyle": true,
 //    "locations": {"gameDirectory": "...", "store": "...", "gameHome": "...",
 //                  "standIns": "..."}}
 //

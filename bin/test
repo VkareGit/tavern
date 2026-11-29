@@ -164,6 +164,14 @@ if [ -z "$smoke_failed" ]; then
         *) smoke_failed="${smoke_failed:-"tavern without a display said '$message'"}" ;;
     esac
 fi
+# Qt WebEngine is the window's login library's (src/login/loginbridge.h),
+# never the program's: the headless commands must not load it.
+if [ -z "$smoke_failed" ] && readelf -d "$DIR/tavern" | grep -q 'libQt6WebEngine'; then
+    smoke_failed="tavern links Qt WebEngine; only libtavern-login.so may"
+fi
+if [ -z "$smoke_failed" ] && ! readelf -d "$DIR/libtavern-login.so" 2>/dev/null | grep -q 'libQt6WebEngineCore'; then
+    smoke_failed="$DIR/libtavern-login.so is missing or does not link Qt WebEngine"
+fi
 if [ -z "$smoke_failed" ]; then
     echo "PASS   : tavern --version without a display: $version"
 else
@@ -181,8 +189,11 @@ env -u DISPLAY -u WAYLAND_DISPLAY -u QT_QPA_PLATFORMTHEME -u QT_STYLE_OVERRIDE Q
     --settings "$open_dir/settings.json" --patch-url http://127.0.0.1:9 >"$LOGDIR/tavern-open.log" 2>&1 || status=$?
 written="$(find "$open_dir" -mindepth 1 | head -n 1)"
 rm -rf -- "$open_dir"
-if [ "$status" = 124 ] && [ -z "$written" ]; then
-    echo "PASS   : tavern open stays up offscreen and writes nothing unasked"
+if [ "$status" = 124 ] && [ -z "$written" ] && grep -q 'logging in is not available' "$LOGDIR/tavern-open.log"; then
+    echo "FAIL!  : tavern open did not load the login library: $(grep 'logging in' "$LOGDIR/tavern-open.log")"
+    failed="$failed open-smoke"
+elif [ "$status" = 124 ] && [ -z "$written" ]; then
+    echo "PASS   : tavern open stays up offscreen with the login library and writes nothing unasked"
 else
     echo "FAIL!  : tavern open offscreen: status $status (124 = still up), wrote '${written:-nothing}'; see $LOGDIR/tavern-open.log"
     failed="$failed open-smoke"

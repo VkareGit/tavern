@@ -2,7 +2,7 @@
 # whose `tavern open` is the window, and the window's tests). Like game.pri it assumes the program
 # sits two levels below the build root (src/cli, tests/<name>), so separate
 # build directories stay apart.
-INCLUDEPATH += $$TAVERN_ROOT/src/app
+INCLUDEPATH += $$TAVERN_ROOT/src/app $$TAVERN_ROOT/src/login
 DEPENDPATH += $$TAVERN_ROOT/src/app
 
 TAVERN_APP_DIR = $$clean_path($$OUT_PWD/../../src/app)

@@ -6,9 +6,8 @@ use only.
 
 Status: Tavern installs, checks, updates and starts the game, from the
 command line and from its window. `tavern` (or `tavern open`) opens the
-window; every other command works without a display. Logging in from Tavern is
-still being built: until then the game uses a login token already present in
-the game folder. See the board (`backlog board`) for where the project stands.
+window; every other command works without a display. Logging in to Battle.net happens in the window, on Blizzard's own
+page, with the system browser as a fallback. See the board (`backlog board`) for where the project stands.
 
 ## Commands
 
@@ -19,6 +18,7 @@ tavern install --game-dir DIR
 tavern verify  --game-dir DIR [--deep]
 tavern launch  --game-dir DIR
 tavern selftest --game-dir DIR   # start the game headless and check a healthy start
+tavern logout --game-dir DIR     # remove the saved Battle.net login
 tavern help                 # every command with its options; --json works for all
 ```
 

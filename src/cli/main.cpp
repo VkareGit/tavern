@@ -8,10 +8,12 @@
 // display or a platform plugin. Which one is decided from argv before any
 // Qt application exists.
 //
-// When the Battle.net login (src/login) is wired in, its process-wide
-// setup (login::prepareProcess) goes before the QGuiApplication in
-// openWindow, and its provider into RealBackend::Options::login
-// (src/app/loginprovider.h).
+// The Battle.net login (src/login, task 35) reaches the program in two
+// parts. The window's part, on Qt WebEngine, is libtavern-login.so beside
+// the program; only `tavern open` loads it (src/app/loginlibrary.h), before
+// its QGuiApplication, so no other command loads Qt WebEngine. The command
+// line's part (`tavern login --callback URI`, the system browser's way back)
+// is linked in and needs no web engine and no display.
 
 #include <QCoreApplication>
 #include <QDir>
@@ -22,12 +24,19 @@
 #include <memory>
 #include <vector>
 
+#include "callbackchannel.h"
 #include "commandline.h"
 #include "installcommands.h"
 #include "launchcommands.h"
+#include "loginlibrary.h"
 #include "realbackend.h"
+#include "tokenfile.h"
 #include "version.h"
+#include "weblogin.h"
 #include "window.h"
+
+#include <QJsonObject>
+#include <QStandardPaths>
 
 namespace {
 
@@ -54,6 +63,79 @@ int openMisplaced(const tavern::CommandContext &context)
 
 constexpr tavern::ExtraCommand openCommand[] = {
     {QLatin1StringView("open"), QLatin1StringView("Open the window (also what 'tavern' alone does)"), openMisplaced, openOptions},
+};
+
+// --- logging in and out from the command line ------------------------------------
+
+// The browser's callback, taken out of argv as the first thing main() does
+// (callbackchannel.h); the command below hands it to the waiting window.
+const tavern::login::CallbackArgument *takenCallback = nullptr;
+
+constexpr tavern::CommandOption loginOptions[] = {
+    {QLatin1StringView("--callback"), QLatin1StringView("URI"),
+     QLatin1StringView("the address the browser hands back at the end of a login started in the window "
+                       "(tavern-login.desktop runs this)")},
+};
+
+int runLogin(const tavern::CommandContext &context)
+{
+    // The parser sees "--callback" followed by the emptied value, or
+    // "--callback=" (the value's bytes are zeros by now).
+    bool callback = false;
+    for (qsizetype i = 0; i < context.arguments.size(); ++i) {
+        const QString &argument = context.arguments.at(i);
+        if (argument == QLatin1String("--callback")) {
+            callback = true;
+            ++i;
+        } else if (argument.startsWith(QLatin1String("--callback="))) {
+            callback = true;
+        } else {
+            return tavern::commandFailed(context, QStringLiteral("'login' does not take '%1'; run 'tavern help'").arg(argument));
+        }
+    }
+    if (!callback || !takenCallback || !takenCallback->present())
+        return tavern::commandFailed(
+            context, QStringLiteral("to log in, open the window (tavern) and press Log in; 'tavern login --callback URI' only "
+                                    "hands the browser's answer to a window that waits for it"));
+    const tavern::login::CallbackCommandResult result = tavern::login::runCallbackCommand(*takenCallback);
+    if (result.exitCode == 0)
+        return tavern::commandSucceeded(context, result.json, result.sentence + QLatin1Char('\n'));
+    return tavern::commandFailed(context, result.sentence, result.json);
+}
+
+constexpr tavern::CommandOption logoutOptions[] = {
+    {QLatin1StringView("--game-dir"), QLatin1StringView("DIR"), QLatin1StringView("the game directory whose saved login is removed")},
+};
+
+int runLogout(const tavern::CommandContext &context)
+{
+    QString gameDir;
+    for (qsizetype i = 0; i < context.arguments.size(); ++i) {
+        const QString &argument = context.arguments.at(i);
+        if (argument == QLatin1String("--game-dir") && i + 1 < context.arguments.size())
+            gameDir = context.arguments.at(++i);
+        else
+            return tavern::commandFailed(context, QStringLiteral("'logout' does not take '%1'; run 'tavern help'").arg(argument));
+    }
+    if (gameDir.isEmpty())
+        return tavern::commandFailed(context, QStringLiteral("--game-dir is required"));
+    gameDir = QDir::cleanPath(QDir(gameDir).absolutePath());
+    const bool was = tavern::game::tokenFilePresent(gameDir);
+    const auto removed = tavern::game::removeTokenFile(gameDir);
+    if (!removed.ok())
+        return tavern::commandFailed(context, removed.failure().message);
+    const QJsonObject json{{QStringLiteral("gameDir"), gameDir}, {QStringLiteral("removed"), was},
+                           {QStringLiteral("tokenPresent"), tavern::game::tokenFilePresent(gameDir)}};
+    return tavern::commandSucceeded(context, json,
+                                    was ? QStringLiteral("%1: logged out, the saved login is removed\n").arg(gameDir)
+                                        : QStringLiteral("%1: no saved login\n").arg(gameDir));
+}
+
+constexpr tavern::ExtraCommand loginCommands[] = {
+    {QLatin1StringView("login"), QLatin1StringView("Hand the browser's login to the window that waits for it"), runLogin,
+     loginOptions},
+    {QLatin1StringView("logout"), QLatin1StringView("Remove the saved Battle.net login from a game directory"), runLogout,
+     logoutOptions},
 };
 
 bool wantsWindow(int argc, char **argv)
@@ -114,19 +196,45 @@ int openWindow(int argc, char **argv)
         std::fprintf(stderr, "tavern: there is no display to open the window on; 'tavern help' lists the commands, which need none\n");
         return 1;
     }
+    // The login library, and with it Qt WebEngine, only now and before the
+    // QGuiApplication. Without it the window still installs and starts the
+    // game, and says that logging in is not available.
+    QString loginError;
+    std::unique_ptr<tavern::app::LoginLibrary> login =
+        tavern::app::LoginLibrary::load(tavern::app::LoginLibrary::besideProgram(), &loginError);
+    if (login)
+        login->prepareProcess();
+    else
+        std::fprintf(stderr, "tavern: logging in is not available: %s\n", qPrintable(loginError));
     auto shared = std::make_shared<tavern::app::RealBackend::Options>(std::move(*options));
-    return tavern::app::runWindow(argc, argv, [shared]() -> std::unique_ptr<tavern::app::Backend> {
-        QCoreApplication::setApplicationVersion(QString::fromLatin1(tavern::version));
-        auto backend = std::make_unique<tavern::app::RealBackend>(std::move(*shared));
-        backend->begin();
-        return backend;
-    });
+    tavern::app::LoginLibrary *library = login.get();
+    return tavern::app::runWindow(
+        argc, argv,
+        [shared, library]() -> std::unique_ptr<tavern::app::Backend> {
+            QCoreApplication::setApplicationVersion(QString::fromLatin1(tavern::version));
+            if (library) {
+                tavern::login::BridgeOptions bridgeOptions;
+                // The first login's callback shape, field names only, for
+                // card doc-7 (src/login/callbackshape.h).
+                bridgeOptions.shapeRecordPath = QStandardPaths::writableLocation(QStandardPaths::GenericStateLocation)
+                                              + QStringLiteral("/tavern/login-callback-shape.json");
+                shared->login = std::make_unique<tavern::app::WebLogin>(library->bridge(), bridgeOptions);
+            }
+            auto backend = std::make_unique<tavern::app::RealBackend>(std::move(*shared));
+            backend->begin();
+            return backend;
+        },
+        library);
 }
 
 } // namespace
 
 int main(int argc, char *argv[])
 {
+    // First: the browser's callback leaves argv before anything copies it.
+    const tavern::login::CallbackArgument callback = tavern::login::CallbackArgument::extract(argc, argv);
+    takenCallback = &callback;
+
     if (wantsWindow(argc, argv))
         return openWindow(argc, argv);
 
@@ -141,6 +249,7 @@ int main(int argc, char *argv[])
     QTextStream err(stderr);
     std::vector<tavern::ExtraCommand> commands;
     for (const auto &list : {tavern::install::installCommands(), tavern::launch::launchCommands(),
+                             std::span<const tavern::ExtraCommand>(loginCommands),
                              std::span<const tavern::ExtraCommand>(openCommand)})
         commands.insert(commands.end(), list.begin(), list.end());
     return tavern::runCommandLine(arguments, out, err, commands);

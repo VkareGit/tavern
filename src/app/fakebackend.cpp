@@ -59,8 +59,8 @@ void FakeBackend::writeSettings(const SettingsValues &values)
 
 namespace {
 
-const QStringList settingsTextKeys{"region", "gameLocale", "commandPrefix", "environment", "illustration"};
-const QStringList settingsBoolKeys{"updateBeforePlaying", "vsync", "closeOnLaunch", "firelight"};
+const QStringList settingsTextKeys{"region", "gameLocale", "commandPrefix", "environment", "illustration", "windowSize"};
+const QStringList settingsBoolKeys{"updateBeforePlaying", "vsync", "closeOnLaunch", "firelight", "loginPageStyle"};
 
 } // namespace
 
@@ -86,7 +86,14 @@ QString FakeBackend::checkSettings(const QJsonObject &settings)
                     ok = parseEnum<SettingsValues::GraphicsQuality>(v.value(), nullptr);
                 else if (name == "frameRateLimit")
                     ok = isCount(v.value());
-                else
+                else if (name == "screenMode")
+                    ok = parseEnum<SettingsValues::ScreenMode>(v.value(), nullptr);
+                else if (name == "game") {
+                    ok = v.value().isObject();
+                    const QJsonObject game = v.value().toObject();
+                    for (auto g = game.begin(); ok && g != game.end(); ++g)
+                        ok = g.value().isDouble() && Settings::gameValueValid(g.key(), g.value().toInt());
+                } else
                     return QString("unknown setting \"%1\"").arg(name);
                 if (!ok)
                     return QString("bad value for setting \"%1\"").arg(name);
@@ -126,6 +133,15 @@ void FakeBackend::applySettings(const QJsonObject &step)
     parseEnum<SettingsValues::GraphicsQuality>(values.value("graphicsQuality"), &next.graphicsQuality);
     if (values.contains("frameRateLimit"))
         next.frameRateLimit = values.value("frameRateLimit").toInt();
+    text("windowSize", next.windowSize);
+    flag("loginPageStyle", next.loginPageStyle);
+    parseEnum<SettingsValues::ScreenMode>(values.value("screenMode"), &next.screenMode);
+    if (values.contains("game")) {
+        next.game.clear();
+        const QJsonObject game = values.value("game").toObject();
+        for (auto g = game.begin(); g != game.end(); ++g)
+            next.game.insert(g.key(), g.value().toInt());
+    }
     settings()->load(next, gameLocales(), step.value("unreadable").toString());
 }
 
@@ -269,8 +285,39 @@ void FakeBackend::call(const QString &handler)
 void FakeBackend::startInstall() { call("install"); }
 void FakeBackend::startVerify() { call("verify"); }
 void FakeBackend::cancelInstall() { call("cancelInstall"); }
-void FakeBackend::logIn() { call("logIn"); }
-void FakeBackend::cancelLogIn() { call("cancelLogIn"); }
+void FakeBackend::setLoginProvider(std::unique_ptr<LoginProvider> provider)
+{
+    m_login = std::move(provider);
+    if (!m_login)
+        return;
+    connect(m_login.get(), &LoginProvider::finished, this, [this](const LoginOutcome &outcome) {
+        setLoginState(outcome.end == LoginOutcome::End::LoggedIn ? LoginState::LoggedIn : LoginState::LoggedOut);
+        if (outcome.end == LoginOutcome::End::Failed && !outcome.explained)
+            reportError(ErrorKind::Login, outcome.message);
+    });
+    emit stateChanged();
+}
+
+void FakeBackend::logIn()
+{
+    if (!m_login) {
+        call("logIn");
+        return;
+    }
+    m_calls.append("logIn");
+    setLoginState(LoginState::LoggingIn);
+    m_login->start();
+}
+
+void FakeBackend::cancelLogIn()
+{
+    if (!m_login) {
+        call("cancelLogIn");
+        return;
+    }
+    m_calls.append("cancelLogIn");
+    m_login->cancel();
+}
 void FakeBackend::logOut() { call("logOut"); }
 void FakeBackend::play() { call("play"); }
 void FakeBackend::stop() { call("stop"); }

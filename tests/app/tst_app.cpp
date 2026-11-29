@@ -7,11 +7,17 @@
 
 #include "backend.h"
 #include "fakebackend.h"
+#include "fakesite.h"
+#include "gameprofile.h"
+#include "loginlibrary.h"
 #include "settings.h"
+#include "settingsfile.h"
 #include "theme.h"
 #include "translator.h"
+#include "weblogin.h"
 #include "window.h"
 
+#include <QDesktopServices>
 #include <QDir>
 #include <QDirIterator>
 #include <QFile>
@@ -45,6 +51,10 @@ using tavern::app::Theme;
 using tavern::app::Translator;
 
 namespace {
+
+// The login library (src/login/loginbridge.h), loaded by main() before the
+// application exists, as the program does.
+tavern::app::LoginLibrary *loginLibrary = nullptr;
 
 const QString sourceRoot = QStringLiteral(TAVERN_SOURCE_ROOT);
 
@@ -92,8 +102,11 @@ public:
         theme = std::make_unique<Theme>(current, nullptr, radius >= 0 ? fakeHyprctl(dir.path(), radius) : QString());
         translator = std::make_unique<Translator>(dir.path() + "/language");
         QCoreApplication::installTranslator(translator.get());
+        loginTranslator = std::make_unique<Translator>(dir.path() + "/language", loginLibrary->bridge().catalogDirectory());
+        QCoreApplication::installTranslator(loginTranslator.get());
         engine = std::make_unique<QQmlEngine>();
         tavern::app::prepareEngine(*engine, backend, *theme, *translator);
+        tavern::app::followTranslator(*engine, *loginTranslator);
     }
 
     ~Fixture()
@@ -101,6 +114,7 @@ public:
         object.reset();
         engine.reset();
         QCoreApplication::removeTranslator(translator.get());
+        QCoreApplication::removeTranslator(loginTranslator.get());
     }
 
     // Loads Main.qml and waits until the window is shown and active, so
@@ -195,11 +209,61 @@ public:
     QTemporaryDir dir;
     std::unique_ptr<Theme> theme;
     std::unique_ptr<Translator> translator;
+    std::unique_ptr<Translator> loginTranslator;
     FakeBackend backend;
     std::unique_ptr<QQmlEngine> engine;
     std::unique_ptr<QObject> object;
     QQuickWindow *window = nullptr;
 };
+
+// The login of the screenshots (task 35): the real login view and
+// controller from the login library, on tests/login's fake site, with the
+// system browser and xdg-mime replaced by recorders, and a game profile in a
+// temporary directory. One per process, shared by every window.
+class LoginSite : public QObject {
+    Q_OBJECT
+
+public:
+    LoginSite()
+    {
+        if (!site.start() || !dir.isValid())
+            qFatal("no fake login site");
+        mime = dir.path() + "/xdg-mime";
+        writeFile(mime, "#!/bin/sh\n[ \"$1\" = query ] && echo tavern-login.desktop\nexit 0\n");
+        QFile::setPermissions(mime, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+        for (const char *scheme : {"http", "https", "blizzard-hearthstone", "wtcg"})
+            QDesktopServices::setUrlHandler(scheme, this, "open");
+    }
+    ~LoginSite() override
+    {
+        for (const char *scheme : {"http", "https", "blizzard-hearthstone", "wtcg"})
+            QDesktopServices::unsetUrlHandler(scheme);
+    }
+
+    std::optional<tavern::game::GameProfile> profile() const
+    {
+        auto user = tavern::game::currentGameUser();
+        if (!user)
+            return std::nullopt;
+        QDir().mkpath(dir.path() + "/game");
+        auto made = tavern::game::makeGameProfile(dir.path() + "/game", dir.path() + "/home", user.value());
+        return made ? std::optional(made.value()) : std::nullopt;
+    }
+
+    tavern::test::FakeSite site;
+    QTemporaryDir dir;
+    QString mime;
+    QList<QUrl> opened;
+
+public slots:
+    void open(const QUrl &url) { opened.append(url); }
+};
+
+LoginSite &loginSite()
+{
+    static LoginSite site;
+    return site;
+}
 
 QRectF sceneBox(QQuickItem *item)
 {
@@ -366,6 +430,35 @@ QList<ContrastResult> measureContrast(QQuickWindow *window)
 bool isQmlType(QQuickItem *item, const char *name)
 {
     return QString::fromLatin1(item->metaObject()->className()).startsWith(QLatin1String(name) + "_QML");
+}
+
+// Gives the fixture's backend the real login, once.
+void attachLogin(Fixture &fixture)
+{
+    if (fixture.backend.loginProvider())
+        return;
+    LoginSite &site = loginSite();
+    tavern::login::BridgeOptions options;
+    options.loginUrl = QUrl(site.site.url("battle", "/next"));
+    options.siteDomains = {"battle.localhost"};
+    options.identityProviderDomains = {"idp.localhost"};
+    options.accountHost = "account.battle.localhost";
+    options.allowPlainHttp = true;
+    options.callbackSocketPath = site.dir.path() + "/login.socket";
+    options.xdgMime = site.mime;
+    auto provider = std::make_unique<tavern::app::WebLogin>(loginLibrary->bridge(), options);
+    provider->setProfile(site.profile());
+    fixture.backend.setLoginProvider(std::move(provider));
+}
+
+// The login controller's state by its name (LoginController::State).
+bool loginStateIs(Fixture &fixture, const char *name)
+{
+    QObject *controller = fixture.backend.loginController();
+    if (!controller)
+        return false;
+    const QMetaObject *meta = controller->metaObject();
+    return controller->property("state").toInt() == meta->enumerator(meta->indexOfEnumerator("State")).keyToValue(name);
 }
 
 } // namespace
@@ -900,6 +993,62 @@ private slots:
         QVERIFY(!settings.retrySave());
     }
 
+    // Task 62: the game's own options on the settings page. Each name has
+    // its range; null gives the option back to the game; the file keeps
+    // them under "game", with names a newer Tavern may add left as they are.
+    void gameSettingsAreCheckedAndKept()
+    {
+        QList<SettingsValues> written;
+        Settings settings([&](const SettingsValues &values) { written.append(values); });
+        settings.load({}, FakeBackend::gameLocales());
+        const auto set = [&settings](const char *name, const QVariant &value) {
+            return settings.change(Settings::Field::GameOption, QVariantMap{{"name", name}, {"value", value}});
+        };
+        QVERIFY(set("soundVolume", 0).ok());
+        QVERIFY(set("soundVolume", 100).ok());
+        QCOMPARE(set("soundVolume", 101).problem, SettingsIssue::Problem::UnknownChoice);
+        QCOMPARE(set("soundVolume", 2.5).problem, SettingsIssue::Problem::UnknownChoice);
+        QCOMPARE(set("signatureText", 4).problem, SettingsIssue::Problem::UnknownChoice);
+        QCOMPARE(set("streamerMode", 2).problem, SettingsIssue::Problem::UnknownChoice);
+        // The switches the game resets at every start are not offered.
+        QCOMPARE(set("sound", 0).problem, SettingsIssue::Problem::UnknownChoice);
+        QCOMPARE(set("music", 0).problem, SettingsIssue::Problem::UnknownChoice);
+        QVERIFY(set("streamerMode", 1).ok());
+        QCOMPARE(settings.game().value("streamerMode").toInt(), 1);
+        QVERIFY(set("streamerMode", QVariant()).ok());
+        QVERIFY(!settings.game().contains("streamerMode"));
+        QCOMPARE(settings.change(Settings::Field::WindowSize, "1000x1000").problem, SettingsIssue::Problem::UnknownChoice);
+        QVERIFY(settings.change(Settings::Field::WindowSize, "2560x1440").ok());
+        QVERIFY(settings.change(Settings::Field::ScreenMode, int(SettingsValues::ScreenMode::Fullscreen)).ok());
+        QCOMPARE(settings.change(Settings::Field::ScreenMode, 3).problem, SettingsIssue::Problem::UnknownChoice);
+        QVERIFY(settings.change(Settings::Field::LoginPageStyle, false).ok());
+        QCOMPARE(written.size(), 7);
+
+        // The file: written, read back the same, unknown names kept.
+        SettingsValues values = written.last();
+        QJsonObject raw{{"game", QJsonObject{{"futureOption", 7}}}};
+        const QJsonObject object = tavern::app::settingsObject(values, raw);
+        QCOMPARE(object.value("screenMode").toString(), QString("fullscreen"));
+        QCOMPARE(object.value("windowSize").toString(), QString("2560x1440"));
+        QCOMPARE(object.value("loginPageStyle").toBool(true), false);
+        QCOMPARE(object.value("game").toObject().value("soundVolume").toInt(), 100);
+        QCOMPARE(object.value("game").toObject().value("futureOption").toInt(), 7);
+        const tavern::app::SettingsFile read =
+            tavern::app::parseSettings(QJsonDocument(object).toJson(), FakeBackend::gameLocales(), "settings.json");
+        QVERIFY2(read.unreadable.isEmpty(), qPrintable(read.unreadable));
+        QVERIFY(read.values == values);
+        // A known name with a value Tavern cannot use makes the file
+        // unreadable, as any other bad value does.
+        QJsonObject bad = object;
+        bad.insert("game", QJsonObject{{"musicVolume", 140}});
+        QVERIFY(tavern::app::parseSettings(QJsonDocument(bad).toJson(), FakeBackend::gameLocales(), "settings.json")
+                    .unreadable.contains("musicVolume"));
+        bad = object;
+        bad.insert("screenMode", "borderless");
+        QVERIFY(!tavern::app::parseSettings(QJsonDocument(bad).toJson(), FakeBackend::gameLocales(), "settings.json")
+                     .unreadable.isEmpty());
+    }
+
     void anUnreadableFileIsNotOverwritten()
     {
         // Task 39, criterion 3: the defaults are used, and nothing is written
@@ -1235,6 +1384,7 @@ private slots:
         QCOMPARE(fixture.settings().region(), QString("us"));
         QCOMPARE(fixture.text("saveStatusText"), QString("Saved"));
         QVERIFY(!fixture.shown("qualityWarning"));
+        reveal(fixture, qPrintable(QString("qualityChoice-%1").arg(int(SettingsValues::GraphicsQuality::High))));
         fixture.click(qPrintable(QString("qualityChoice-%1").arg(int(SettingsValues::GraphicsQuality::High))));
         QCOMPARE(fixture.settings().graphicsQuality(), int(SettingsValues::GraphicsQuality::High));
         QTRY_VERIFY(fixture.shown("qualityWarning"));
@@ -1288,12 +1438,16 @@ private slots:
         // it gets the focus.
         const QStringList expected{
             "regionChoice-eu", "regionChoice-us", "regionChoice-kr", "localeChoice", "updateBeforePlayingSwitch",
+            "screenModeChoice-0", "screenModeChoice-1", "screenModeChoice-2", "windowSizeChoice",
             "qualityChoice-0", "qualityChoice-1", "qualityChoice-2", "frameRateChoice", "vsyncSwitch",
-            "commandPrefixField", "environmentField", "closeOnLaunchSwitch", "illustration-fireside",
+            "soundVolumeSlider", "musicVolumeSlider", "effectsVolumeSlider", "dialogueVolumeSlider", "ambienceVolumeSlider",
+            "monoSoundChoice--1", "monoSoundChoice-1", "monoSoundChoice-0", "backgroundSoundChoice-0",
+            "screenShakeChoice-1", "streamerModeChoice-1", "signatureTextChoice", "narrativeAutoplayChoice-0",
+            "commandPrefixField", "environmentField", "closeOnLaunchSwitch", "loginPageStyleSwitch", "illustration-fireside",
             "illustration-hearth", "illustration-table", "firelightSwitch"};
         QStringList seen;
         QQuickItem *flick = fixture.item("settingsFlick");
-        for (int step = 0; step < 40; ++step) {
+        for (int step = 0; step < 100; ++step) {
             fixture.key(Qt::Key_Tab);
             QTest::qWait(10);
             for (const QString &name : expected)
@@ -1311,7 +1465,7 @@ private slots:
 
         // And Space, arrows and typing operate them.
         auto focusOn = [&](const char *name) {
-            for (int step = 0; step < 40 && !fixture.focused(name); ++step)
+            for (int step = 0; step < 100 && !fixture.focused(name); ++step)
                 fixture.key(Qt::Key_Tab);
             QVERIFY2(fixture.focused(name), name);
         };
@@ -1353,6 +1507,45 @@ private slots:
         fixture.key(Qt::Key_Escape);
         QTRY_VERIFY(fixture.shown("mainPage"));
         QTRY_VERIFY(fixture.item("primaryButton")->hasActiveFocus());
+    }
+
+    // Task 62: a volume slider, by keyboard and by mouse. A drag writes
+    // once, when it is let go; the round button gives the volume back to
+    // the game.
+    void volumeSlidersWriteOnceAndCanBeGivenBack()
+    {
+        Fixture fixture;
+        QCOMPARE(fixture.backend.apply({{"set", QJsonObject{{"install", "Installed"}, {"login", "LoggedIn"}}}}), QString());
+        QVERIFY(fixture.load());
+        fixture.key(Qt::Key_Comma, Qt::ControlModifier);
+        QTRY_VERIFY(fixture.shown("settingsPage"));
+        fixture.settle();
+        reveal(fixture, "musicVolumeSlider");
+        QCOMPARE(fixture.text("musicVolumeValue"), QString("Game decides"));
+        QVERIFY(!fixture.item("musicVolumeReset")->isEnabled());
+
+        fixture.item("musicVolumeSlider")->forceActiveFocus(Qt::TabFocusReason);
+        fixture.key(Qt::Key_Left);
+        QCOMPARE(fixture.settings().game().value("musicVolume").toInt(), 95);
+        QCOMPARE(fixture.text("musicVolumeValue"), QString("95%"));
+        const qsizetype writes = fixture.backend.writtenSettings().size();
+
+        // A drag from the slider's middle to its first quarter: one write.
+        QQuickItem *slider = fixture.item("musicVolumeSlider");
+        const QPointF from = slider->mapToScene(QPointF(slider->width() / 2, slider->height() / 2));
+        const QPointF to = slider->mapToScene(QPointF(slider->width() * 0.25, slider->height() / 2));
+        QTest::mousePress(fixture.window, Qt::LeftButton, Qt::NoModifier, from.toPoint());
+        for (int step = 1; step <= 10; ++step)
+            QTest::mouseMove(fixture.window, (from + (to - from) * step / 10.0).toPoint(), 10);
+        QTest::mouseRelease(fixture.window, Qt::LeftButton, Qt::NoModifier, to.toPoint());
+        QTRY_COMPARE(fixture.backend.writtenSettings().size(), writes + 1);
+        const int dragged = fixture.settings().game().value("musicVolume").toInt();
+        QVERIFY2(dragged >= 10 && dragged <= 35, qPrintable(QString::number(dragged)));
+        QCOMPARE(dragged % 5, 0);
+
+        fixture.click("musicVolumeReset");
+        QVERIFY(!fixture.settings().game().contains("musicVolume"));
+        QCOMPARE(fixture.text("musicVolumeValue"), QString("Game decides"));
     }
 
     void settingsSayWhatTheyRefuse()
@@ -1552,7 +1745,7 @@ private slots:
         QFETCH(bool, smallest);
         QFETCH(bool, save);
         const QJsonArray states = readJson(sourceRoot + "/tests/app/states.json").value("states").toArray();
-        QCOMPARE(states.size(), 17);
+        QCOMPARE(states.size(), 28);
 
         Fixture fixture(language, accent);
         QVERIFY(fixture.load());
@@ -1588,6 +1781,33 @@ private slots:
             if (settingsPage) {
                 fixture.key(Qt::Key_Comma, Qt::ControlModifier);
                 QTRY_VERIFY(fixture.shown("settingsPage"));
+            }
+            // The login page (task 35) on the fake site: "slow" keeps
+            // loading, "styled" is a page shaped like Battle.net's,
+            // "linking" ends at the account site's dead end, "drop" fails
+            // to load, "browser" hands the login to the system browser.
+            const QString login = state.value("login").toString();
+            if (!login.isEmpty()) {
+                attachLogin(fixture);
+                loginSite().site.setNext(login == "browser" ? QByteArray("styled") : login.toUtf8());
+                QVERIFY(fixture.backend.run(Backend::Action::LogIn));
+                QTRY_VERIFY(fixture.shown("loginView"));
+                if (login == "slow") {
+                    QTRY_VERIFY(fixture.shown("loadingState"));
+                } else if (login == "linking" || login == "drop") {
+                    QTRY_VERIFY_WITH_TIMEOUT(loginStateIs(fixture, "Failed"), 30000);
+                } else {
+                    QTRY_VERIFY_WITH_TIMEOUT(fixture.item("loginWebView") && fixture.item("loginWebView")->property("shownOnce").toBool(),
+                                             30000);
+                    if (login == "browser") {
+                        QMetaObject::invokeMethod(fixture.backend.loginController(), "openInSystemBrowser");
+                        QTRY_VERIFY(loginStateIs(fixture, "WaitingForBrowser"));
+                        QTRY_COMPARE(loginSite().opened.value(0).path(), QString("/next"));
+                        loginSite().opened.clear();
+                    }
+                }
+                // The page's first paint, and the fades.
+                QTest::qWait(900);
             }
             fixture.settle();
             if (state.contains("edit")) {
@@ -1630,7 +1850,33 @@ private slots:
             qInfo().noquote() << QString("contrast %1: %2 texts, lowest %3 (needs %4) for %5")
                                      .arg(where).arg(contrast.size())
                                      .arg(lowest->ratio, 0, 'f', 2).arg(lowest->required).arg(lowest->text);
-            if (!settingsPage) {
+            if (!login.isEmpty()) {
+                // The login page's own buttons, with the main page's gone.
+                QVERIFY2(fixture.shown("loginBackButton"), qPrintable(where));
+                QVERIFY2(!fixture.shown("primaryButton"), qPrintable(where));
+                if (login == "styled") {
+                    QVERIFY2(fixture.shown("systemBrowserButton"), qPrintable(where));
+                    QVERIFY2(fixture.shown("helpButton"), qPrintable(where));
+                }
+                if (login == "linking")
+                    QVERIFY2(fixture.shown("accountSiteButton"), qPrintable(where));
+                if (login == "browser")
+                    QVERIFY2(fixture.shown("browserButton"), qPrintable(where));
+                // Back ends the login and the main page comes back (with
+                // the help open, the first Back closes the help).
+                fixture.click("loginBackButton");
+                if (state.value("click").toString() == "helpButton") {
+                    QTRY_VERIFY(!fixture.shown("loginHelp"));
+                    fixture.click("loginBackButton");
+                }
+                // Off the button, so its tooltip does not stay for the next
+                // state.
+                QTest::mouseMove(fixture.window, QPoint(fixture.window->width() - 2, fixture.window->height() - 2));
+                QTRY_VERIFY(fixture.backend.loginState() != Backend::LoginState::LoggingIn);
+                QTRY_VERIFY(!fixture.shown("loginPage"));
+                QTRY_VERIFY(fixture.shown("primaryButton"));
+                QCOMPARE(fixture.backend.errorKind(), Backend::ErrorKind::NoError);
+            } else if (!settingsPage) {
                 // Every action the state allows has a visible button.
                 for (const int action : fixture.backend.allowedActions()) {
                     if (action == int(fixture.backend.primaryAction()))
@@ -1661,7 +1907,7 @@ private slots:
                 fixture.settle();
             }
         }
-        QVERIFY(fixture.backend.calls().isEmpty());
+        QVERIFY(fixture.backend.calls().isEmpty() || fixture.backend.calls() == QStringList(6, "logIn"));
     }
 
     void sharpAtScaleTwo()
@@ -1734,13 +1980,26 @@ int main(int argc, char **argv)
 {
     qputenv("QT_QPA_PLATFORM", "offscreen");
     qputenv("QT_QUICK_BACKEND", "software");
+    // Qt WebEngine's GPU side (the login page) looks for a display of its
+    // own (EGL, GLX): without these it finds none.
+    qunsetenv("DISPLAY");
+    qunsetenv("WAYLAND_DISPLAY");
     qunsetenv("QT_QPA_PLATFORMTHEME");
     qunsetenv("QT_STYLE_OVERRIDE");
     qunsetenv("QT_IM_MODULE");
     qunsetenv("QT_SCALE_FACTOR");
     if (qEnvironmentVariable("TAVERN_APP_SCALE") == "2")
         qputenv("QT_SCALE_FACTOR", "2");
+    // As `tavern open`: the login library, and Qt WebEngine with it, before
+    // the application exists.
+    QString error;
+    std::unique_ptr<tavern::app::LoginLibrary> library = tavern::app::LoginLibrary::load(TAVERN_LOGIN_LIBRARY, &error);
+    if (!library)
+        qFatal("%s", qPrintable(error));
+    library->prepareProcess();
+    loginLibrary = library.get();
     QGuiApplication app(argc, argv);
+    loginLibrary->bridge().registerQmlTypes();
     AppTests tests;
     QTEST_SET_MAIN_SOURCE_PATH
     return QTest::qExec(&tests, argc, argv);

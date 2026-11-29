@@ -182,6 +182,43 @@ private:
 
 } // namespace
 
+namespace {
+
+// The settings page's names for the game's options (settings.h
+// gameSettings) and the options they set (src/game/gameoptions.h).
+const QList<QPair<QString, game::GameOption>> &gameOptionNames()
+{
+    using O = game::GameOption;
+    static const QList<QPair<QString, O>> names = {
+        {"soundVolume", O::SoundVolume},       {"musicVolume", O::MusicVolume},
+        {"effectsVolume", O::EffectsVolume},   {"dialogueVolume", O::DialogueVolume},
+        {"ambienceVolume", O::AmbienceVolume}, {"monoSound", O::MonoSound},
+        {"backgroundSound", O::BackgroundSound},
+        {"screenShake", O::ScreenShake},       {"streamerMode", O::StreamerMode},
+        {"narrativeAutoplay", O::NarrativeAutoplay}, {"signatureText", O::SignatureText},
+    };
+    return names;
+}
+
+// The screen mode and window size as the Unity player's start arguments
+// (card doc-9: the game overwrites a size written into its options file
+// before it starts, and its own code does not set the first mode; Unity
+// documents -screen-fullscreen, -screen-width and -screen-height,
+// https://docs.unity3d.com/6000.3/Documentation/Manual/PlayerCommandLineArguments.html).
+QStringList screenArguments(const SettingsValues &values)
+{
+    QStringList arguments;
+    if (values.screenMode != SettingsValues::ScreenMode::Game)
+        arguments << QStringLiteral("-screen-fullscreen")
+                  << (values.screenMode == SettingsValues::ScreenMode::Fullscreen ? QStringLiteral("1") : QStringLiteral("0"));
+    const QStringList size = values.windowSize.split(QLatin1Char('x'));
+    if (size.size() == 2)
+        arguments << QStringLiteral("-screen-width") << size.at(0) << QStringLiteral("-screen-height") << size.at(1);
+    return arguments;
+}
+
+} // namespace
+
 // What a job needs from the window's side, copied when it is posted, so
 // the engine thread never reads the backend's members.
 struct RealBackend::EngineSetup {
@@ -244,6 +281,15 @@ struct RealBackend::EngineSetup {
              values.frameRateLimit == defaults.frameRateLimit},
             {game::GameOption::VSync, values.vsync ? 1 : 0, values.vsync == defaults.vsync},
         };
+        // Task 62: the game's own options by their settings name; a name
+        // that is not set is "the game decides" (the key is removed if
+        // Tavern wrote it before, else left alone).
+        for (const auto &[name, option] : gameOptionNames()) {
+            const auto found = values.game.constFind(name);
+            const bool set = found != values.game.cend();
+            settings.gameOptions.append({option, set ? std::optional<int>(*found) : std::nullopt, !set});
+        }
+        settings.gameArguments = screenArguments(values);
         return settings;
     }
 };
@@ -843,8 +889,15 @@ std::optional<game::GameProfile> RealBackend::profile() const
 
 void RealBackend::logIn()
 {
+    // The token is saved in the game directory (doc-7), which does not exist
+    // before the first install; the window offers "Log in" from the start
+    // ("You can log in while the download runs"), so the directory is made
+    // here, empty, as the user asks to log in. The installer installs into
+    // it and keeps the token (tests/realbackend logs in before installing).
+    QDir().mkpath(m_locations.gameDirectory);
     setLoginState(LoginState::LoggingIn);
     m_login->setProfile(profile());
+    m_login->setPageStyle(settings()->values().loginPageStyle);
     m_login->start();
 }
 
@@ -861,7 +914,8 @@ void RealBackend::loginFinished(const LoginOutcome &outcome)
         const bool token = game::tokenFilePresent(gameDir);
         toWindow([this, token, outcome] {
             setLoginState(token ? LoginState::LoggedIn : LoginState::LoggedOut);
-            if (outcome.end == LoginOutcome::End::Failed)
+            // A failure the login's own view explained is not repeated.
+            if (outcome.end == LoginOutcome::End::Failed && !outcome.explained)
                 reportError(ErrorKind::Login, outcome.message);
         });
     });

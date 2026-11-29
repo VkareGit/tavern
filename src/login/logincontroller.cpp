@@ -2,6 +2,7 @@
 
 #include "callbackshape.h"
 #include "logincallback.h"
+#include "pagestyle.h"
 #include "tokenfile.h"
 
 #include <QDesktopServices>
@@ -90,6 +91,24 @@ void LoginController::setProfile(std::optional<game::GameProfile> profile)
         cancel();
     m_profile = std::move(profile);
     emit changed();
+}
+
+void LoginController::setPageStyleEnabled(bool enabled)
+{
+    if (enabled == m_pageStyleEnabled)
+        return;
+    m_pageStyleEnabled = enabled;
+    emit pageStyleChanged();
+}
+
+QString LoginController::colorSchemeScript()
+{
+    return login::colorSchemeScript();
+}
+
+QString LoginController::pageStyleScript(const QString &fontFamily)
+{
+    return login::pageStyleScript(fontFamily);
 }
 
 bool LoginController::loggedIn() const
@@ -391,11 +410,16 @@ void LoginController::makeTavernSystemHandler()
 
 QQuickWebEngineProfile *LoginController::createWebProfile(QObject *owner)
 {
-    // No storage name: off the record. The view owns its profile, so the
-    // profile is destroyed after the page that uses it (a profile must
-    // outlive its pages).
-    auto *profile = new QQuickWebEngineProfile(owner);
+    // No storage name: off the record. The profile goes when its view has
+    // gone, so it outlives the page that uses it (a profile must outlive its
+    // pages). It has no QObject parent: Qt WebEngine 6.9 and later warn about
+    // a profile made inside a QML object instead of through
+    // WebEngineProfilePrototype (whose profiles are shared by storage name,
+    // not one fresh off-the-record session per login).
+    auto *profile = new QQuickWebEngineProfile();
     QQmlEngine::setObjectOwnership(profile, QQmlEngine::CppOwnership);
+    if (owner)
+        connect(owner, &QObject::destroyed, profile, &QObject::deleteLater);
     profile->setHttpCacheType(QQuickWebEngineProfile::MemoryHttpCache);
     profile->setPersistentCookiesPolicy(QQuickWebEngineProfile::NoPersistentCookies);
     profile->setPersistentPermissionsPolicy(QQuickWebEngineProfile::PersistentPermissionsPolicy::AskEveryTime);

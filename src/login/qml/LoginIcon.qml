@@ -21,13 +21,22 @@ Item {
         retry: "M19.5 11a7.5 7.5 0 1 0-2.2 5.3M19.5 5v6h-6",
         cancel: "M6.5 6.5l11 11M17.5 6.5l-11 11",
         check: "M5 12.5l4.5 4.5L19 7.5",
-        warning: "M12 4.5L2.8 19.5h18.4zM12 10v4.2M12 16.9v.1"
+        warning: "M12 4.5L2.8 19.5h18.4zM12 10v4.2M12 16.9v.1",
+        back: "M14.5 5.5L8 12l6.5 6.5",
+        help: "M9.2 9.2a2.9 2.9 0 1 1 4.1 2.6c-.8.4-1.3 1.1-1.3 2v.7M12 17.8v.1"
     })
+    // Icons that point turn round in right-to-left languages, as the
+    // window's own (src/app/qml/Icon.qml).
+    readonly property bool mirrored: Qt.application.layoutDirection === Qt.RightToLeft
+                                     && ["logIn", "logOut", "back"].indexOf(name) >= 0
 
     Shape {
         anchors.fill: parent
         preferredRendererType: Shape.CurveRenderer
-        transform: Scale { xScale: icon.width / 24; yScale: icon.height / 24 }
+        transform: [
+            Scale { xScale: icon.width / 24 * (icon.mirrored ? -1 : 1); yScale: icon.height / 24 },
+            Translate { x: icon.mirrored ? icon.width : 0 }
+        ]
         ShapePath {
             strokeColor: icon.color
             strokeWidth: icon.strokeWidth

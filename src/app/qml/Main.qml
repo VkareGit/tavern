@@ -28,9 +28,14 @@ ApplicationWindow {
     Material.roundedScale: Material.MediumScale
 
     property bool settingsOpen: false
+    // The login page (task 35): while the backend logs in through a real
+    // login component, it takes the window, with the picture dimmed behind.
+    readonly property bool loginOpen: backend.loginState === Backend.LoggingIn
+                                      && backend.loginComponent.toString() !== ""
     readonly property bool popupOpen: shortcutOverlay.opened || quitDialog.opened
-    // The action keys work only where their buttons are, on the main page.
-    readonly property bool actionKeys: !popupOpen && !settingsOpen
+    // The action keys work only where their buttons are, on the main page;
+    // on the login page every key belongs to Blizzard's form.
+    readonly property bool actionKeys: !popupOpen && !settingsOpen && !loginOpen
     readonly property int primary: backend.primaryAction
     readonly property var store: backend.settings
     property bool quitConfirmed: false
@@ -209,7 +214,7 @@ ApplicationWindow {
         case Backend.FileAccess: return qsTr("Tavern could not read or write a file.")
         case Backend.Damaged: return qsTr("Some game files are damaged.")
         case Backend.Login: return backend.loginAvailable ? qsTr("Battle.net did not accept the login.")
-                                                          : qsTr("Logging in from Tavern is not available yet.")
+                                                          : qsTr("Logging in from Tavern is not available.")
         case Backend.Launch: return qsTr("Hearthstone did not start.")
         case Backend.Unsupported: return qsTr("This game version is not supported yet.")
         case Backend.Busy: return qsTr("Another Tavern is using the game folder.")
@@ -224,7 +229,7 @@ ApplicationWindow {
         case Backend.FileAccess: return qsTr("Check that the folder named in the details exists and that you may write to it, then try again.")
         case Backend.Damaged: return qsTr("Check the files: Tavern downloads the damaged ones again.")
         case Backend.Login: return backend.loginAvailable ? qsTr("Log in again.")
-                                                          : qsTr("Until it is, Tavern installs, updates and checks the game, and uses a login already saved in the game folder.")
+                                                          : qsTr("Its login part could not be loaded (the details say why). Tavern still installs, updates and checks the game, and uses a login already saved in the game folder.")
         case Backend.Launch: return qsTr("Try again. If it keeps failing, look at the command before the game in the settings, or check the files.")
         case Backend.Unsupported: return qsTr("Your installed game was not changed. A newer Tavern is needed for this version.")
         case Backend.Busy: return qsTr("Wait until it has finished, or close it, then try again.")
@@ -359,20 +364,21 @@ ApplicationWindow {
     }
 
     function focusPrimary() {
-        if (!settingsOpen && primaryButton.visible && primaryButton.enabled)
+        if (!settingsOpen && !loginOpen && primaryButton.visible && primaryButton.enabled)
             primaryButton.forceActiveFocus(Qt.OtherFocusReason)
     }
 
     // Keep the focus on a button that is still there: when the main action
     // changes (Install became Cancel), the focus moves to the new one.
     onPrimaryChanged: Qt.callLater(focusPrimary)
+    onLoginOpenChanged: Qt.callLater(focusPrimary)
     Component.onCompleted: Qt.callLater(focusPrimary)
 
     // Also inside the quit dialog, where Enter presses its focused button
     // (Quit, unless Tab moved to Stay); Controls buttons only take Space. On
     // the settings page the controls take Space and Enter themselves.
     Shortcut { sequences: ["Space", "Return", "Enter"]; context: Qt.ApplicationShortcut
-               enabled: !shortcutOverlay.opened && (!win.settingsOpen || quitDialog.opened)
+               enabled: !shortcutOverlay.opened && !win.loginOpen && (!win.settingsOpen || quitDialog.opened)
                onActivated: win.activate() }
     Shortcut { sequence: "I"; context: Qt.ApplicationShortcut; enabled: win.actionKeys
                onActivated: backend.run(win.allowed(Backend.Update) ? Backend.Update : Backend.Install) }
@@ -382,15 +388,15 @@ ApplicationWindow {
     Shortcut { sequence: "V"; context: Qt.ApplicationShortcut; enabled: win.actionKeys; onActivated: backend.run(Backend.Verify) }
     Shortcut { sequence: "L"; context: Qt.ApplicationShortcut; enabled: win.actionKeys; onActivated: backend.run(Backend.LogIn) }
     Shortcut { sequence: "Shift+L"; context: Qt.ApplicationShortcut; enabled: win.actionKeys; onActivated: backend.run(Backend.LogOut) }
-    Shortcut { sequences: ["Ctrl+,"]; context: Qt.ApplicationShortcut; enabled: !win.popupOpen
+    Shortcut { sequences: ["Ctrl+,"]; context: Qt.ApplicationShortcut; enabled: !win.popupOpen && !win.loginOpen
                onActivated: win.settingsOpen ? win.closeSettings() : win.openSettings() }
     Shortcut { sequence: "Esc"; context: Qt.ApplicationShortcut
-               enabled: !win.popupOpen && (win.settingsOpen || backend.errorKind !== Backend.NoError)
+               enabled: !win.popupOpen && !win.loginOpen && (win.settingsOpen || backend.errorKind !== Backend.NoError)
                onActivated: win.settingsOpen ? win.closeSettings() : backend.dismissError() }
-    Shortcut { sequences: ["?", "Shift+?", "F1"]; context: Qt.ApplicationShortcut; enabled: !quitDialog.opened
+    Shortcut { sequences: ["?", "Shift+?", "F1"]; context: Qt.ApplicationShortcut; enabled: !quitDialog.opened && !win.loginOpen
                onActivated: shortcutOverlay.opened ? shortcutOverlay.close() : shortcutOverlay.open() }
     // A bare Q only on the main page, where no field takes typing.
-    Shortcut { sequence: "Q"; context: Qt.ApplicationShortcut; enabled: !shortcutOverlay.opened && !win.settingsOpen
+    Shortcut { sequence: "Q"; context: Qt.ApplicationShortcut; enabled: !shortcutOverlay.opened && !win.settingsOpen && !win.loginOpen
                onActivated: quitDialog.opened ? quitDialog.confirmed() : win.requestQuit() }
     Shortcut { sequence: "Ctrl+Q"; context: Qt.ApplicationShortcut; enabled: !shortcutOverlay.opened
                onActivated: quitDialog.opened ? quitDialog.confirmed() : win.requestQuit() }
@@ -422,10 +428,12 @@ ApplicationWindow {
             // is flipped to keep its dark side toward the words.
             mirrored: root.LayoutMirroring.enabled
             dimmed: win.gameUp || win.installBusy
-            flicker: win.store.firelight && !win.gameUp && !win.settingsOpen
-            opacity: win.settingsOpen ? 0 : 1
+            flicker: win.store.firelight && !win.gameUp && !win.settingsOpen && !win.loginOpen
+            // Behind the login page the picture stays, faint, so the page
+            // reads as part of the same room.
+            opacity: win.settingsOpen ? 0 : win.loginOpen ? 0.2 : 1
             visible: opacity > 0
-            Behavior on opacity { NumberAnimation { duration: 220 } }
+            Behavior on opacity { NumberAnimation { duration: 260; easing.type: Easing.OutCubic } }
         }
         // The text side darkens toward the edge, so the words read over any
         // part of any picture (a test measures every text's contrast in the
@@ -450,11 +458,11 @@ ApplicationWindow {
             id: mainPage
             objectName: "mainPage"
             anchors.fill: parent
-            opacity: win.settingsOpen ? 0 : 1
+            opacity: win.settingsOpen || win.loginOpen ? 0 : 1
             // Visible from the moment it is chosen, so it can take the focus
             // while it fades in.
-            visible: !win.settingsOpen || opacity > 0
-            enabled: !win.settingsOpen
+            visible: !(win.settingsOpen || win.loginOpen) || opacity > 0
+            enabled: !win.settingsOpen && !win.loginOpen
             Behavior on opacity { NumberAnimation { duration: 180 } }
 
             RowLayout {
@@ -561,25 +569,6 @@ ApplicationWindow {
                     secondLine: win.progressSecondLine()
                 }
 
-                // The login slot (task 35): while logging in, the backend's
-                // login component (src/login's LoginView.qml) is loaded
-                // here with the backend's login controller as its
-                // "controller". Empty until the login is wired in
-                // (src/app/loginprovider.h says how).
-                Loader {
-                    id: loginSlot
-                    objectName: "loginSlot"
-                    Layout.fillWidth: true
-                    Layout.topMargin: 22
-                    active: backend.loginState === Backend.LoggingIn && backend.loginComponent.toString() !== ""
-                    visible: active && status === Loader.Ready
-                    source: active ? backend.loginComponent : ""
-                    onLoaded: {
-                        if (item && item.hasOwnProperty("controller"))
-                            item.controller = backend.loginController
-                    }
-                }
-
                 ErrorPanel {
                     objectName: "errorPanel"
                     Layout.fillWidth: true
@@ -652,6 +641,49 @@ ApplicationWindow {
                 color: Ink.faint
                 font.pixelSize: 12
                 elide: Text.ElideRight
+            }
+        }
+
+        // ---- The login page (task 35): the backend's login component
+        // (src/login LoginView.qml) with the backend's login controller as
+        // its "controller", in the window's colours. It slides in a little
+        // from the picture's side while the main page fades out.
+
+        Item {
+            id: loginPage
+            objectName: "loginPage"
+            anchors.fill: parent
+            opacity: win.loginOpen ? 1 : 0
+            visible: opacity > 0
+            enabled: win.loginOpen
+            Behavior on opacity { NumberAnimation { duration: 260; easing.type: Easing.OutCubic } }
+            transform: Translate {
+                x: (win.loginOpen ? 0 : 28) * (root.LayoutMirroring.enabled ? -1 : 1)
+                Behavior on x { NumberAnimation { duration: 320; easing.type: Easing.OutCubic } }
+            }
+
+            Loader {
+                id: loginSlot
+                objectName: "loginSlot"
+                anchors.fill: parent
+                // Kept while the page fades out, so the last state stays on
+                // screen instead of vanishing under the fade.
+                active: win.loginOpen || (loginPage.opacity > 0 && status === Loader.Ready)
+                source: active ? backend.loginComponent : ""
+                onLoaded: {
+                    item.controller = Qt.binding(() => backend.loginController)
+                    item.accent = Qt.binding(() => theme.accent)
+                    item.accentForeground = Qt.binding(() => theme.accentForeground)
+                    item.accentInk = Qt.binding(() => theme.accentInk)
+                    item.ground = Ink.window
+                    item.surface = Ink.raised
+                    item.line = Ink.line
+                    item.textColor = Ink.text
+                    item.muted = Ink.muted
+                    item.faint = Ink.faint
+                    item.warning = Ink.warning
+                    item.danger = Ink.dangerInk
+                }
             }
         }
 

@@ -12,9 +12,12 @@ LOGIN_CALLBACK_SOURCES = \
     $$PWD/loginpolicy.cpp
 
 LOGIN_VIEW_HEADERS = \
+    $$PWD/loginbridge.h \
     $$PWD/logincontroller.h \
-    $$PWD/loginmodule.h
+    $$PWD/loginmodule.h \
+    $$PWD/pagestyle.h
 
 LOGIN_VIEW_SOURCES = \
     $$PWD/logincontroller.cpp \
-    $$PWD/loginmodule.cpp
+    $$PWD/loginmodule.cpp \
+    $$PWD/pagestyle.cpp

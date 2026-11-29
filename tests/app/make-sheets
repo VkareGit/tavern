@@ -1,8 +1,8 @@
 #!/bin/sh
 # Builds the overview sheets of the window from the screenshots that
 # tests/app/run saves, for review: every main state, the settings
-# page, the window at scale 2, and a before/after pair against the first
-# window (kept in SHEETS/old by whoever replaced it).
+# page, the login page (task 35), the window at scale 2, and a before/after
+# pair against the first window (kept in SHEETS/old by whoever replaced it).
 #
 #   tests/app/make-sheets [--dir DIR]   (default build/app; reads DIR/screenshots,
 #                                        writes DIR/sheets)
@@ -50,7 +50,8 @@ sheet() {
 }
 
 states="not-installed installing-40 logged-out update-available ready running verifying error error-details quit-while-installing shortcuts"
-settings="settings settings-graphics settings-launch settings-appearance settings-save-failed settings-unreadable"
+settings="settings settings-display settings-graphics settings-sound settings-gameplay settings-running settings-launch settings-login settings-appearance settings-save-failed settings-unreadable"
+login="login-loading login-page login-help login-linking login-failed login-browser"
 
 # One sheet per language and accent pair: English on the Omarchy yellow,
 # Polish on a light accent.
@@ -72,6 +73,16 @@ for set in en-default pl-light; do
 done
 # shellcheck disable=SC2086
 sheet "$SHEETS/settings.png" "Tavern: settings page" 3 640x400 $pairs
+
+# The login page in each of its states, both languages.
+pairs=""
+for set in en-default pl-light; do
+    for state in $login; do
+        pairs="$pairs $set-$state=$SHOTS/$set-$state.png"
+    done
+done
+# shellcheck disable=SC2086
+sheet "$SHEETS/login.png" "Tavern: the Battle.net login page" 3 640x400 $pairs
 
 # Scale 2: a 1:1 crop of the 1920x1200 image, where the picture and the text
 # must be as sharp as the screen.

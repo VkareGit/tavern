@@ -27,6 +27,7 @@
         <file>qml/SaveStatus.qml</file>
         <file>qml/Notice.qml</file>
         <file>qml/IllustrationCard.qml</file>
+        <file>qml/VolumeSlider.qml</file>
         <file>i18n/en.json</file>
         <file>i18n/pl.json</file>
         <!-- The drawn icon set (design/icon), the same files the package

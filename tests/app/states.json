@@ -1,5 +1,5 @@
 {
-  "comment": "One window state per screenshot. Versions, hosts and sizes are made up but shaped like the real ones; no personal data. 'page' opens the settings, 'reveal' scrolls a control into view, 'edit' types into a field and commits it, 'click' presses a button by its object name, 'popup' opens a dialog.",
+  "comment": "One window state per screenshot. Versions, hosts and sizes are made up but shaped like the real ones; no personal data. 'page' opens the settings, 'reveal' scrolls a control into view, 'edit' types into a field and commits it, 'click' presses a button by its object name, 'popup' opens a dialog, 'login' logs in through the real login view on tests/login's fake site (the variant it shows).",
   "states": [
     { "name": "not-installed",
       "set": { "install": "NotInstalled", "login": "LoggedOut", "game": "Stopped", "installedVersion": "", "availableVersion": "37.0.2.256589" } },
@@ -44,6 +44,31 @@
       "set": { "install": "Installed", "login": "LoggedIn", "game": "Stopped", "installedVersion": "37.0.2.256589", "availableVersion": "37.0.2.256589" } },
     { "name": "settings-unreadable", "page": "settings",
       "settings": { "unreadable": "/home/user/.config/tavern/settings.json: line 4: expected a value after \"region\":" },
-      "set": { "install": "Installed", "login": "LoggedIn", "game": "Stopped", "installedVersion": "37.0.2.256589", "availableVersion": "37.0.2.256589" } }
+      "set": { "install": "Installed", "login": "LoggedIn", "game": "Stopped", "installedVersion": "37.0.2.256589", "availableVersion": "37.0.2.256589" } },
+    { "name": "settings-display", "page": "settings", "reveal": "windowSizeChoice",
+      "settings": { "values": { "screenMode": "Window", "windowSize": "1920x1080" } },
+      "set": { "install": "Installed", "login": "LoggedIn", "game": "Stopped", "installedVersion": "37.0.2.256589", "availableVersion": "37.0.2.256589" } },
+    { "name": "settings-sound", "page": "settings", "reveal": "backgroundSoundChoice",
+      "settings": { "values": { "game": { "soundVolume": 40, "musicVolume": 0, "monoSound": 0 } } },
+      "set": { "install": "Installed", "login": "LoggedIn", "game": "Stopped", "installedVersion": "37.0.2.256589", "availableVersion": "37.0.2.256589" } },
+    { "name": "settings-gameplay", "page": "settings", "reveal": "narrativeAutoplayChoice",
+      "settings": { "values": { "game": { "streamerMode": 1, "signatureText": 3 } } },
+      "set": { "install": "Installed", "login": "LoggedIn", "game": "Stopped", "installedVersion": "37.0.2.256589", "availableVersion": "37.0.2.256589" } },
+    { "name": "settings-running", "page": "settings",
+      "set": { "install": "Installed", "login": "LoggedIn", "game": "Running", "installedVersion": "37.0.2.256589", "availableVersion": "37.0.2.256589" } },
+    { "name": "settings-login", "page": "settings", "reveal": "loginPageStyleSwitch",
+      "set": { "install": "Installed", "login": "LoggedIn", "game": "Stopped", "installedVersion": "37.0.2.256589", "availableVersion": "37.0.2.256589" } },
+    { "name": "login-loading", "login": "slow",
+      "set": { "install": "Installed", "login": "LoggedOut", "game": "Stopped", "installedVersion": "37.0.2.256589", "availableVersion": "37.0.2.256589" } },
+    { "name": "login-page", "login": "styled",
+      "set": { "install": "Installed", "login": "LoggedOut", "game": "Stopped", "installedVersion": "37.0.2.256589", "availableVersion": "37.0.2.256589" } },
+    { "name": "login-help", "login": "styled", "click": "helpButton",
+      "set": { "install": "Installed", "login": "LoggedOut", "game": "Stopped", "installedVersion": "37.0.2.256589", "availableVersion": "37.0.2.256589" } },
+    { "name": "login-linking", "login": "linking",
+      "set": { "install": "Installed", "login": "LoggedOut", "game": "Stopped", "installedVersion": "37.0.2.256589", "availableVersion": "37.0.2.256589" } },
+    { "name": "login-failed", "login": "drop",
+      "set": { "install": "Installed", "login": "LoggedOut", "game": "Stopped", "installedVersion": "37.0.2.256589", "availableVersion": "37.0.2.256589" } },
+    { "name": "login-browser", "login": "browser",
+      "set": { "install": "Installed", "login": "LoggedOut", "game": "Stopped", "installedVersion": "37.0.2.256589", "availableVersion": "37.0.2.256589" } }
   ]
 }

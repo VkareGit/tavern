@@ -19,7 +19,7 @@ QByteArray page(const QByteArray &title, const QByteArray &body, const QByteArra
 {
     // Light text on a transparent ground, as Blizzard's form draws it.
     return "<!doctype html><html><head><meta charset=utf-8><title>" + title
-         + "</title><style>body{background:transparent;color:#eee;font-family:sans-serif;margin:40px}"
+         + "</title><style>*{box-sizing:border-box}body{background:transparent;color:#eee;font-family:sans-serif;margin:40px}"
            "form{max-width:420px;margin:auto;padding:28px;border-radius:12px;background:#161a22}"
            "input{display:block;width:100%;margin:8px 0 16px;padding:10px;border-radius:6px;border:1px solid #445;"
            "background:#0b0d12;color:#eee}button{width:100%;padding:12px;border:0;border-radius:6px;"
@@ -31,6 +31,33 @@ const QByteArray loginForm =
     "<form onsubmit='return false'><h1>Fake login</h1><label>E-mail or phone</label><input name=email>"
     "<label>Password</label><input name=password type=password><button>Continue</button>"
     "<p><a id=privacy target=_blank href='https://example.invalid/privacy'>Privacy Policy</a></p></form>";
+
+// Shaped like identity.battle.net's login page as rendered offscreen on
+// 2026-11-29 (src/login/pagestyle.h): CSS-module class names with a build
+// hash, the game's artwork behind the form, a header with the game logo
+// above it and a footer below. The artwork is bright red and the footer
+// green, so a test sees in the pixels whether the cosmetic style hid them.
+QByteArray blizzardLikePage(const QByteArray &extraBody = {})
+{
+    return "<!doctype html><html><head><meta charset=utf-8><title>Fake Battle.net</title><style>"
+           "*{box-sizing:border-box}body{margin:0;background:rgb(17,18,24);color:#eee;font-family:serif}"
+           ".layout-module-scss-module__ZZ1__pageContainer{min-height:100vh;position:relative}"
+           ".background-module-scss-module__ZZ2__cobrandBackgroundWrapper{position:absolute;inset:0;background:#e01010}"
+           "header{position:relative;height:90px;text-align:center;font-size:28px;line-height:90px;background:#2040e0}"
+           "main{position:relative;padding:20px}"
+           ".card-module-scss-module__ZZ3__card{max-width:420px;margin:auto;padding:28px;border-radius:8px;background:rgb(21,23,30)}"
+           "input{display:block;width:100%;margin:8px 0 16px;padding:10px;border-radius:6px;border:1px solid #445;"
+           "background:#0b0d12;color:#eee}button{width:100%;padding:12px;border:0;border-radius:6px;"
+           "background:#0074e0;color:#fff;font-weight:bold}"
+           "footer{height:120px;background:#10c040}</style></head>"
+           "<body class='layout-module-scss-module__ZZ1__pageShell'>"
+           "<div class='layout-module-scss-module__ZZ1__pageContainer'>"
+           "<div class='background-module-scss-module__ZZ2__cobrandBackgroundWrapper'></div>"
+           "<header class='header-module-scss-module__ZZ4__header'>HEARTHSTONE</header>"
+           "<main><div class='card-module-scss-module__ZZ3__card'>"
+         + loginForm + extraBody + "</div></main></div><footer class='footer-module-scss-module__ZZ5__footer'>footer</footer>"
+           "</body></html>";
+}
 
 } // namespace
 
@@ -117,6 +144,13 @@ void FakeSite::serve()
                     hit.cookie = value;
             }
             m_hits.append(hit);
+            if (hit.path.split('?').value(0) == "/next" && (m_next == "slow" || m_next == "drop")) {
+                if (m_next == "drop")
+                    socket->abort();
+                // "slow": the socket stays open and unanswered; it closes
+                // with the site.
+                return;
+            }
             socket->write(respond(hit.host, hit.path));
             socket->disconnectFromHost();
         });
@@ -134,7 +168,9 @@ QByteArray FakeSite::respond(const QByteArray &host, const QByteArray &rawPath)
     auto redirect = [](const QByteArray &location) {
         return "HTTP/1.1 302 Found\r\nLocation: " + location + "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
     };
-    const QByteArray variant = path.mid(1);
+    QByteArray variant = path.mid(1);
+    if (variant == "next")
+        variant = m_next;
 
     if (host.startsWith("idp.localhost"))
         return redirect(m_callbacks.value("idp"));
@@ -153,6 +189,15 @@ QByteArray FakeSite::respond(const QByteArray &host, const QByteArray &rawPath)
         return "HTTP/1.1 302 Found\r\nLocation: " + location + "\r\n" + cookie
              + "Content-Length: 0\r\nConnection: close\r\n\r\n";
     }
+    if (variant == "styled")
+        return ok(blizzardLikePage());
+    if (variant == "styledtall")
+        return ok(blizzardLikePage("<div style='height:2400px'></div>"));
+    // The same page under a policy that refuses inline styles: the page's
+    // own <style> is refused too (it looks plain); what matters is whether
+    // Tavern's style still applies and the form still shows.
+    if (variant == "strictcsp")
+        return ok(blizzardLikePage(), "Content-Security-Policy: style-src 'self'\r\n");
     if (variant == "form" || variant == "never")
         return ok(page("Fake login", loginForm), "Set-Cookie: fakesession=" + randomHex(8) + "; Path=/\r\n");
     if (variant == "redirect302" || variant == "nost" || variant == "plus" || variant == "accountb"

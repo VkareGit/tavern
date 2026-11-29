@@ -6,21 +6,14 @@
 // RealBackend owns one LoginProvider. Pressing "Log in" calls start(); the
 // backend shows LoggingIn until finished() comes, and decides "logged in"
 // only from the token file afterwards (src/game tokenFilePresent), never
-// from the provider's word. While LoggingIn, Main.qml loads component()
-// into its login slot (objectName "loginSlot") with controller() set as the
-// item's "controller" property, so the login's own QML (src/login
+// from the provider's word. While LoggingIn, Main.qml shows its login page
+// and loads component() into it (the Loader "loginSlot") with controller()
+// set as the item's "controller" property, so the login's own QML (src/login
 // LoginView.qml with its LoginController) appears inside the window.
 //
-// Wiring the real login, for whoever does it:
-//  - a provider class (in src/login or here) that wraps LoginController:
-//    component() = login::loginViewUrl, controller() = the controller,
-//    setProfile() forwards, start()/cancel() forward, and finished() is
-//    emitted when the controller's state becomes LoggedIn, Cancelled or
-//    Failed (with its message and detail);
-//  - main() calls login::prepareProcess() before the QGuiApplication and
-//    login::registerQmlTypes() after it (loginmodule.h);
-//  - RealBackend::Options::login gets the provider instead of the
-//    placeholder below.
+// The real provider is WebLogin (weblogin.h), over the login library the
+// program loads at start (loginlibrary.h); without that library (a build
+// without Qt WebEngine, a test) the placeholder below says so.
 // Logging out stays the backend's: it removes the token file (src/game
 // removeTokenFile) on its file thread.
 
@@ -39,6 +32,9 @@ struct LoginOutcome {
     End end = End::Failed;
     // In English, for the error's details; empty when there is nothing to say.
     QString message;
+    // The login's own view already told the user why it failed and what to
+    // do, and the user left it; the window then shows no second error.
+    bool explained = false;
 };
 
 class LoginProvider : public QObject {
@@ -58,12 +54,16 @@ public:
     // Exactly one finished() follows each start(), never from inside it.
     virtual void start() = 0;
     virtual void cancel() = 0;
+    // The cosmetic style on Battle.net's page (a setting; src/login
+    // pagestyle.h). Ignored by a provider without a page.
+    virtual void setPageStyle(bool) {}
 
 signals:
     void finished(const tavern::app::LoginOutcome &outcome);
 };
 
-// Until the login of task 35 is wired in: says so at once.
+// Without the login library (it is missing or could not be loaded): says so
+// at once.
 class UnavailableLogin final : public LoginProvider {
     Q_OBJECT
 

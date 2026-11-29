@@ -14,4 +14,4 @@ CONFIG += testcase
 DEFINES += TAVERN_SOURCE_ROOT=\\\"$$TAVERN_ROOT\\\"
 
 HEADERS += fakesite.h
-SOURCES += fakesite.cpp tst_login.cpp
+SOURCES += fakesite.cpp tst_login.cpp webenginelsan.cpp

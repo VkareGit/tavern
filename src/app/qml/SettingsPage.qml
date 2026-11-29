@@ -72,6 +72,36 @@ Item {
         return id
     }
 
+    // The game's own options (task 62): a missing name is "the game decides".
+    function gameValue(name) {
+        const value = page.store.game[name]
+        return value === undefined ? -1 : value
+    }
+    function setGame(name, value) {
+        page.store.change(Settings.GameOption, { name: name, value: value < 0 ? null : value })
+    }
+    function switchChoices() {
+        return [{ value: -1, text: qsTr("Game decides") }, { value: 1, text: qsTr("On") }, { value: 0, text: qsTr("Off") }]
+    }
+    function sizeName(size) {
+        if (size === "")
+            return qsTr("Game decides")
+        const parts = size.split("x")
+        return translator.language, qsTr("%1 × %2").arg(Number(parts[0]).toLocaleString(Qt.locale(), 'f', 0))
+                                                   .arg(Number(parts[1]).toLocaleString(Qt.locale(), 'f', 0))
+    }
+    function signatureName(value) {
+        switch (value) {
+        case -1: return qsTr("Game decides")
+        case 0: return qsTr("Never")
+        case 1: return qsTr("Rarely")
+        case 2: return qsTr("When it fits")
+        case 3: return qsTr("Always")
+        }
+        return ""
+    }
+    readonly property string appliedAtStart: qsTr("Tavern writes these into the game's own settings each time it starts the game. A change you make in the game's menu stays until you change the same setting here.")
+
     function focusFirst() {
         flick.contentY = 0
         backButton.forceActiveFocus(Qt.OtherFocusReason)
@@ -231,11 +261,83 @@ Item {
                 }
             }
 
+            // ---- While the game runs, its settings wait
+
+            Rectangle {
+                objectName: "gameRunningNote"
+                Layout.fillWidth: true
+                visible: backend.gameState !== Backend.Stopped
+                implicitHeight: runningRow.implicitHeight + 24
+                radius: Ink.cardRadius
+                color: Ink.raised
+                border.width: 1
+                border.color: Ink.lineStrong
+                RowLayout {
+                    id: runningRow
+                    anchors.fill: parent
+                    anchors.margins: 12
+                    anchors.leftMargin: 18
+                    spacing: 12
+                    Icon {
+                        Layout.alignment: Qt.AlignTop
+                        name: "play"
+                        width: 18
+                        height: 18
+                        color: theme.accentInk
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        horizontalAlignment: Text.AlignLeft
+                        text: qsTr("Hearthstone is running. Changes to the game's settings below are saved now and reach the game the next time Tavern starts it.")
+                        color: Ink.text
+                        font.pixelSize: 13
+                        wrapMode: Text.Wrap
+                    }
+                }
+            }
+
+            // ---- Display
+
+            SettingsSection {
+                Layout.fillWidth: true
+                title: qsTr("Display")
+                description: qsTr("How the game's window opens. Tavern hands this to the game when it starts it.")
+
+                SettingRow {
+                    divider: false
+                    label: qsTr("Screen")
+                    description: qsTr("Game decides opens it the way it was last time.")
+                    Segmented {
+                        objectName: "screenModeChoice"
+                        current: page.store.screenMode
+                        options: [{ value: SettingsValues.Game, text: qsTr("Game decides") },
+                                  { value: SettingsValues.Window, text: qsTr("Window") },
+                                  { value: SettingsValues.Fullscreen, text: qsTr("Full screen") }]
+                        onActivated: value => page.store.change(Settings.ScreenMode, value)
+                    }
+                }
+                SettingRow {
+                    label: qsTr("Size")
+                    description: qsTr("In a window, its size; on the full screen, the resolution the game draws at.")
+                    Combo {
+                        objectName: "windowSizeChoice"
+                        implicitWidth: 236
+                        model: [""].concat(page.store.windowSizes).map(size => ({ value: size, text: page.sizeName(size) }))
+                        textRole: "text"
+                        valueRole: "value"
+                        currentIndex: [""].concat(page.store.windowSizes).indexOf(page.store.windowSize)
+                        onActivated: page.store.change(Settings.WindowSize, currentValue)
+                        Accessible.name: qsTr("Size")
+                    }
+                }
+            }
+
             // ---- Graphics
 
             SettingsSection {
                 Layout.fillWidth: true
                 title: qsTr("Graphics")
+                description: page.appliedAtStart
 
                 SettingRow {
                     divider: false
@@ -299,6 +401,145 @@ Item {
                         checked: page.store.vsync
                         onToggled: page.store.change(Settings.VSync, checked)
                         Accessible.name: qsTr("Vertical sync")
+                    }
+                }
+            }
+
+            // ---- Sound
+
+            SettingsSection {
+                Layout.fillWidth: true
+                title: qsTr("Sound")
+                description: page.appliedAtStart
+
+                SettingRow {
+                    divider: false
+                    label: qsTr("Volume")
+                    description: qsTr("Everything the game plays. To mute the game, set it to 0: the game turns its own sound switch back on every time it starts.")
+                    VolumeSlider {
+                        objectName: "soundVolume"
+                        name: qsTr("Volume")
+                        value: page.gameValue("soundVolume")
+                        onChanged: value => page.setGame("soundVolume", value)
+                        onCleared: page.setGame("soundVolume", -1)
+                    }
+                }
+                SettingRow {
+                    label: qsTr("Music")
+                    description: qsTr("The music of menus and matches.")
+                    VolumeSlider {
+                        objectName: "musicVolume"
+                        name: qsTr("Music")
+                        value: page.gameValue("musicVolume")
+                        onChanged: value => page.setGame("musicVolume", value)
+                        onCleared: page.setGame("musicVolume", -1)
+                    }
+                }
+                SettingRow {
+                    label: qsTr("Effects")
+                    description: qsTr("Cards, attacks and everything else that happens on the board.")
+                    VolumeSlider {
+                        objectName: "effectsVolume"
+                        name: qsTr("Effects")
+                        value: page.gameValue("effectsVolume")
+                        onChanged: value => page.setGame("effectsVolume", value)
+                        onCleared: page.setGame("effectsVolume", -1)
+                    }
+                }
+                SettingRow {
+                    label: qsTr("Voices")
+                    description: qsTr("Heroes, minions and the innkeeper speaking.")
+                    VolumeSlider {
+                        objectName: "dialogueVolume"
+                        name: qsTr("Voices")
+                        value: page.gameValue("dialogueVolume")
+                        onChanged: value => page.setGame("dialogueVolume", value)
+                        onCleared: page.setGame("dialogueVolume", -1)
+                    }
+                }
+                SettingRow {
+                    label: qsTr("Ambience")
+                    description: qsTr("The sounds around each board.")
+                    VolumeSlider {
+                        objectName: "ambienceVolume"
+                        name: qsTr("Ambience")
+                        value: page.gameValue("ambienceVolume")
+                        onChanged: value => page.setGame("ambienceVolume", value)
+                        onCleared: page.setGame("ambienceVolume", -1)
+                    }
+                }
+                SettingRow {
+                    label: qsTr("Mono sound")
+                    description: qsTr("The same sound from every speaker.")
+                    Segmented {
+                        objectName: "monoSoundChoice"
+                        current: page.gameValue("monoSound")
+                        options: page.switchChoices()
+                        onActivated: value => page.setGame("monoSound", value)
+                    }
+                }
+                SettingRow {
+                    label: qsTr("Sound in the background")
+                    description: qsTr("Keep playing sound while another window is in front of the game.")
+                    Segmented {
+                        objectName: "backgroundSoundChoice"
+                        current: page.gameValue("backgroundSound")
+                        options: page.switchChoices()
+                        onActivated: value => page.setGame("backgroundSound", value)
+                    }
+                }
+            }
+
+            // ---- Gameplay
+
+            SettingsSection {
+                Layout.fillWidth: true
+                title: qsTr("Gameplay")
+                description: page.appliedAtStart
+
+                SettingRow {
+                    divider: false
+                    label: qsTr("Screen shake")
+                    description: qsTr("Let big attacks shake the board.")
+                    Segmented {
+                        objectName: "screenShakeChoice"
+                        current: page.gameValue("screenShake")
+                        options: page.switchChoices()
+                        onActivated: value => page.setGame("screenShake", value)
+                    }
+                }
+                SettingRow {
+                    label: qsTr("Streamer mode")
+                    description: qsTr("Hide other players' names in the game, for streaming or recording.")
+                    Segmented {
+                        objectName: "streamerModeChoice"
+                        current: page.gameValue("streamerMode")
+                        options: page.switchChoices()
+                        onActivated: value => page.setGame("streamerMode", value)
+                    }
+                }
+                SettingRow {
+                    label: qsTr("Signature card text")
+                    description: qsTr("When Signature cards show their text over the art.")
+                    Combo {
+                        objectName: "signatureTextChoice"
+                        implicitWidth: 236
+                        model: [-1, 0, 1, 2, 3].map(value => ({ value: value, text: page.signatureName(value) }))
+                        textRole: "text"
+                        valueRole: "value"
+                        currentIndex: [-1, 0, 1, 2, 3].indexOf(page.gameValue("signatureText"))
+                        onActivated: page.setGame("signatureText", currentValue)
+                        Accessible.name: qsTr("Signature card text")
+                    }
+                }
+                SettingRow {
+                    label: qsTr("Play story scenes by themselves")
+                    description: qsTr("Story dialogue moves on without waiting for a click.")
+                    Segmented {
+                        objectName: "narrativeAutoplayChoice"
+                        current: page.gameValue("narrativeAutoplay")
+                        options: page.switchChoices()
+                        onActivated: value => page.setGame("narrativeAutoplay", value)
                     }
                 }
             }
@@ -378,6 +619,25 @@ Item {
                         checked: page.store.closeOnLaunch
                         onToggled: page.store.change(Settings.CloseOnLaunch, checked)
                         Accessible.name: qsTr("Close Tavern when the game starts")
+                    }
+                }
+            }
+
+            // ---- Battle.net login
+
+            SettingsSection {
+                Layout.fillWidth: true
+                title: qsTr("Battle.net login")
+
+                SettingRow {
+                    divider: false
+                    label: qsTr("Match the login page to Tavern")
+                    description: qsTr("Gives Blizzard's login page Tavern's dark ground and font, and hides the game logo and the footer around the form. The form itself is never changed. Turn it off if the page ever looks wrong.")
+                    Toggle {
+                        objectName: "loginPageStyleSwitch"
+                        checked: page.store.loginPageStyle
+                        onToggled: page.store.change(Settings.LoginPageStyle, checked)
+                        Accessible.name: qsTr("Match the login page to Tavern")
                     }
                 }
             }

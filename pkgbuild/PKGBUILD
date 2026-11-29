@@ -4,6 +4,10 @@
 #
 # Installed layout:
 #   /usr/lib/tavern/tavern          the program
+#   /usr/lib/tavern/libtavern-login.so
+#                                   the Battle.net login's page (Qt
+#                                   WebEngine), which the program loads only
+#                                   to open its window (src/login/loginbridge.h)
 #   /usr/lib/tavern/stubs/          the stand-in libraries, built at package
 #                                   time (manifest.json, dllmap.xml, lib/*.so)
 #   /usr/bin/tavern                 a relative symlink to the program; Qt
@@ -11,6 +15,10 @@
 #                                   "stubs/ next to the program" is
 #                                   /usr/lib/tavern/stubs with no option
 #   /usr/share/applications/tavern.desktop
+#   /usr/share/applications/tavern-login.desktop
+#                                   hidden; receives the login from the
+#                                   system browser (blizzard-hearthstone://)
+#                                   once the user makes it the handler
 #   /usr/share/icons/hicolor/...    the drawn icon (design/icon)
 #   /usr/share/licenses/tavern/LICENSE
 #
@@ -25,13 +33,16 @@ pkgrel=1
 pkgdesc='Installs, updates and starts Hearthstone on Linux (unofficial)'
 arch=('x86_64')
 license=('MIT')
-# What the binary links (readelf -d build/tavern | grep NEEDED), plus the
-# Wayland platform plugin, which Qt loads at run time.
+# What the binary and the login library link (readelf -d build/tavern and
+# build/libtavern-login.so | grep NEEDED), plus the Wayland platform plugin,
+# which Qt loads at run time. The program itself links no Qt WebEngine;
+# libtavern-login.so does, and the window cannot log in without it.
 depends=(
   'glibc' 'libgcc' 'libstdc++'
   'qt6-base'          # QtCore, QtGui, QtNetwork, QtOpenGL
   'qt6-declarative'   # QtQml, QtQuick, QtQuick.Controls, QtQuick.Shapes
   'qt6-wayland'       # the native window on Hyprland
+  'qt6-webengine'     # libtavern-login.so: QtWebEngineCore, QtWebEngineQuick
   'libglvnd'          # libGLX, libOpenGL
   'openssl'           # libcrypto
   'zlib'
@@ -73,8 +84,8 @@ build() {
   mkdir -p "$srcdir/build"
   cd "$srcdir/build"
   # Arch's compiler and linker flags (hardening, debug info for the -debug
-  # package) on top of the project's own; only the program and the
-  # libraries it links are built, not the tests.
+  # package) on top of the project's own; only the program, the libraries it
+  # links and the login library it loads are built, not the tests.
   qmake6 "$root/tavern.pro" \
     "QMAKE_CFLAGS+=$CFLAGS" "QMAKE_CXXFLAGS+=$CXXFLAGS" "QMAKE_LFLAGS+=$LDFLAGS"
   make -j"$(nproc)" sub-src-cli-make_first
@@ -87,6 +98,7 @@ package() {
   cd "$srcdir/build"
 
   install -Dm755 tavern "$pkgdir/usr/lib/tavern/tavern"
+  install -Dm755 libtavern-login.so "$pkgdir/usr/lib/tavern/libtavern-login.so"
   install -dm755 "$pkgdir/usr/bin"
   ln -s ../lib/tavern/tavern "$pkgdir/usr/bin/tavern"
 
@@ -97,6 +109,7 @@ package() {
   install -Dm755 -t "$pkgdir/usr/lib/tavern/stubs/lib" stubs/lib/*.so
 
   install -Dm644 "$startdir/tavern.desktop" "$pkgdir/usr/share/applications/tavern.desktop"
+  install -Dm644 "$root/src/login/tavern-login.desktop" "$pkgdir/usr/share/applications/tavern-login.desktop"
   local icons="$root/design/icon" size
   install -Dm644 "$icons/tavern.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/tavern.svg"
   install -Dm644 "$icons/tavern-symbolic.svg" "$pkgdir/usr/share/icons/hicolor/symbolic/apps/tavern-symbolic.svg"

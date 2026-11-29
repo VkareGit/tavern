@@ -12,8 +12,10 @@ Button {
     property color accent: "#FFD60A"
     property color accentForeground: "#111111"
     property color accentInk: "#FFD60A"
+    property string toolTipText
+    readonly property bool isLoginButton: true
 
-    implicitHeight: 44
+    implicitHeight: 40
     leftPadding: iconName === "" ? 18 : 14
     rightPadding: 18
     font.pixelSize: 14
@@ -26,6 +28,10 @@ Button {
 
     Keys.onReturnPressed: clicked()
     Keys.onEnterPressed: clicked()
+
+    ToolTip.visible: hovered && toolTipText !== ""
+    ToolTip.text: toolTipText
+    ToolTip.delay: 600
 
     contentItem: Item {
         implicitWidth: row.implicitWidth

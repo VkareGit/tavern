@@ -1,0 +1,7 @@
+{
+  global:
+    tavern_login_prepare;
+    tavern_login_bridge;
+  local:
+    *;
+};

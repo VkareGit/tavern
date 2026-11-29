@@ -12,19 +12,24 @@
 // for the first journey, driven by its buttons.
 
 #include "backend.h"
+#include "fakesite.h"
 #include "gameoptions.h"
 #include "installlock.h"
 #include "installstate.h"
+#include "loginlibrary.h"
 #include "realbackend.h"
 #include "settingsfile.h"
 #include "syntheticbuild.h"
 #include "testpackages.h"
 #include "testserver.h"
 #include "theme.h"
+#include "tokenfile.h"
 #include "translator.h"
+#include "weblogin.h"
 #include "window.h"
 
 #include <QCryptographicHash>
+#include <QDesktopServices>
 #include <QDirIterator>
 #include <QGuiApplication>
 #include <QJsonDocument>
@@ -51,6 +56,20 @@ using tavern::app::SettingsValues;
 namespace {
 
 constexpr char unityVersion[] = "6000.3.11f1";
+
+// The login library, loaded by main() before the application, as the
+// program does (src/login/loginbridge.h).
+app::LoginLibrary *loginLibrary = nullptr;
+
+// Stands in for the system browser: every address the login hands to the
+// desktop is recorded, none is opened.
+class BrowserRecorder : public QObject {
+    Q_OBJECT
+public:
+    QList<QUrl> urls;
+public slots:
+    void open(const QUrl &url) { urls.append(url); }
+};
 
 QByteArray randomBytes(qsizetype size, quint32 seed)
 {
@@ -531,6 +550,127 @@ private slots:
         stopGame(*backend);
     }
 
+    // Task 62, criteria 2 and 3: the game's own settings from the settings
+    // page reach the game's options file with the game's exact spelling, the
+    // screen mode and size as Unity's start arguments; nothing is written
+    // while the game runs; unknown lines and their order stay.
+    void gameSettingsReachTheGame()
+    {
+        World world;
+        auto backend = world.backend();
+        QTRY_COMPARE_WITH_TIMEOUT(backend->installState(), Backend::InstallState::NotInstalled, 10000);
+        QVERIFY(backend->run(Backend::Action::Install));
+        QTRY_COMPARE_WITH_TIMEOUT(backend->installState(), Backend::InstallState::Installed, 20000);
+        QVERIFY(world.logIn());
+        QTRY_COMPARE(backend->loginState(), Backend::LoginState::LoggedIn);
+        QVERIFY(backend->settings()->change(Settings::Field::UpdateBeforePlaying, false).ok());
+
+        Settings &settings = *backend->settings();
+        const auto game = [&settings](const char *name, const QVariant &value) {
+            return settings.change(Settings::Field::GameOption, QVariantMap{{"name", name}, {"value", value}}).ok();
+        };
+        QVERIFY(settings.change(Settings::Field::ScreenMode, int(SettingsValues::ScreenMode::Window)).ok());
+        QVERIFY(settings.change(Settings::Field::WindowSize, "1920x1080").ok());
+        QVERIFY(game("soundVolume", 40));
+        QVERIFY(game("musicVolume", 0));
+        QVERIFY(game("dialogueVolume", 55));
+        QVERIFY(game("monoSound", 1));
+        QVERIFY(game("screenShake", 0));
+        QVERIFY(game("streamerMode", 1));
+        QVERIFY(game("signatureText", 3));
+        // Refused: out of range, unknown name.
+        QVERIFY(!game("soundVolume", 101));
+        QVERIFY(!game("sound", 0));
+        QTRY_COMPARE(settings.saveCount(), 10);
+        // Kept in Tavern's settings file under "game".
+        const QJsonObject saved = QJsonDocument::fromJson(readFile(world.settingsPath())).object();
+        QCOMPARE(saved.value("screenMode").toString(), QString("window"));
+        QCOMPARE(saved.value("game").toObject().value("signatureText").toInt(), 3);
+
+        // A profile the game has never started with (no clientOptionsVersion):
+        // the master and music volumes are written as the game's migration
+        // will turn them into the chosen ones (src/game/gameoptions.h).
+        QVERIFY(backend->run(Backend::Action::Play));
+        QTRY_COMPARE_WITH_TIMEOUT(backend->gameState(), Backend::GameState::Running, 20000);
+        QTRY_VERIFY(QFileInfo::exists(world.record() + "/options"));
+        QByteArray options = readFile(world.record() + "/options");
+        for (const char *line : {"soundvolume=0.2012\n", "musicvolume=0.0\n", "dialogvolume=0.55\n", "soundmonoenabled=True\n",
+                                 "ScreenshakeEnabled=False\n", "streamerMode=True\n", "SignatureDisplayPreference=3\n"})
+            QVERIFY2(options.contains(line), qPrintable(QString::fromLatin1(line) + " not in:\n" + options));
+        // What the game decides stays out of the file.
+        for (const char *key : {"soundeffectvolume=", "ambiencevolume=", "backgroundsound=", "spjNarrativeAutoplay="})
+            QVERIFY2(!options.contains(key), key);
+        const QStringList arguments = QString::fromUtf8(readFile(world.record() + "/args")).split('\n');
+        const qsizetype mode = arguments.indexOf("-screen-fullscreen");
+        QVERIFY2(mode > 0, qPrintable(arguments.join(' ')));
+        QCOMPARE(arguments.mid(mode, 6), QStringList({"-screen-fullscreen", "0", "-screen-width", "1920", "-screen-height", "1080"}));
+
+        // While the game runs a change is saved for Tavern but the game's
+        // file is left alone.
+        const QString path = game::optionsFilePath(game::gameDirectoriesUnder(world.home()));
+        const QByteArray running = readFile(path);
+        QVERIFY(game("ambienceVolume", 20));
+        QTRY_COMPARE(settings.saveCount(), 11);
+        QTest::qWait(300);
+        QCOMPARE(readFile(path), running);
+        stopGame(*backend);
+
+        // The game rewrote its file meanwhile (here: by hand, as it does on
+        // exit, at format 4, with lines Tavern does not know): the next start
+        // changes only the setting changed in Tavern, in place, and keeps
+        // the rest and its order.
+        const QByteArray played = "# kept\nclientOptionsVersion=4\nSignatureDisplayPreference=3\nzzUnknown=keep=this\n"
+                                  "ambiencevolume=1\nsoundvolume=0.4\nstreamerMode=True\nmusicvolume=0\nTargetFrameRate=11\n"
+                                  "dialogvolume=0.55\ngraphicsquality=0\nScreenshakeEnabled=False\nsoundmonoenabled=True\n";
+        QVERIFY(writeFile(path, played));
+        QVERIFY(backend->run(Backend::Action::Play));
+        QTRY_COMPARE_WITH_TIMEOUT(backend->gameState(), Backend::GameState::Running, 20000);
+        QTest::qWait(300);
+        options = readFile(path);
+        QCOMPARE(options, QByteArray(played).replace("ambiencevolume=1\n", "ambiencevolume=0.2\n"));
+        stopGame(*backend);
+
+        // "Game decides" again: the key goes, nothing else.
+        QVERIFY(game("ambienceVolume", QVariant()));
+        QVERIFY(settings.change(Settings::Field::ScreenMode, int(SettingsValues::ScreenMode::Game)).ok());
+        QVERIFY(settings.change(Settings::Field::WindowSize, "").ok());
+        QVERIFY(backend->run(Backend::Action::Play));
+        QTRY_COMPARE_WITH_TIMEOUT(backend->gameState(), Backend::GameState::Running, 20000);
+        QTest::qWait(300);
+        QCOMPARE(readFile(path), QByteArray(played).replace("ambiencevolume=1\n", ""));
+        QVERIFY(!readFile(world.record() + "/args").contains("-screen-"));
+        stopGame(*backend);
+    }
+
+    // The spelling of each option (card doc-9): fractions with a dot, the
+    // game's True/False, the volume migration by file format.
+    void gameOptionsAreSpelledAsTheGameReadsThem()
+    {
+        using O = game::GameOption;
+        QCOMPARE(game::encodeOption(O::SoundVolume, 40, 4), QByteArray("0.4"));
+        QCOMPARE(game::encodeOption(O::SoundVolume, 40, 0), QByteArray("0.2012"));
+        QCOMPARE(game::encodeOption(O::SoundVolume, 100, 0), QByteArray("1.0"));
+        QCOMPARE(game::encodeOption(O::MusicVolume, 60, 0), QByteArray("0.3"));
+        QCOMPARE(game::encodeOption(O::MusicVolume, 60, 3), QByteArray("0.6"));
+        QCOMPARE(game::encodeOption(O::SoundVolume, 60, 3), QByteArray("0.409"));
+        QCOMPARE(game::encodeOption(O::EffectsVolume, 5, 0), QByteArray("0.05"));
+        QCOMPARE(game::encodeOption(O::BackgroundSound, 0, 4), QByteArray("False"));
+        QCOMPARE(game::encodeOption(O::NarrativeAutoplay, 1, 4), QByteArray("True"));
+        QCOMPARE(game::encodeOption(O::SignatureText, 0, 4), QByteArray("0"));
+        // The keys, exactly as tools/game_options_keys.json names them.
+        QFile table(QStringLiteral(TAVERN_SOURCE_ROOT "/tools/game_options_keys.json"));
+        QVERIFY(table.open(QIODevice::ReadOnly));
+        QStringList known;
+        for (const QJsonValue key : QJsonDocument::fromJson(table.readAll()).object().value("keys").toArray())
+            known.append(key.toObject().value("name").toString());
+        for (const game::GameOptionKey &row : game::gameOptionKeys())
+            QVERIFY2(known.contains(QString::fromLatin1(row.key)), row.key.data());
+        // The migration's arithmetic, against trial A of card doc-9: the
+        // game turned 0.375 into 0.5709385, so writing 0.5709^1.75 gives
+        // back 0.5709 after the game's x^0.5714286.
+        QVERIFY(std::abs(std::pow(game::encodeOption(O::SoundVolume, 57, 0).toDouble(), 0.5714286) - 0.57) < 0.001);
+    }
+
     // A start that fails at once is a Launch error with the end of the
     // game's output; the lock is let go.
     void aFailedStartShowsTheLogTail()
@@ -640,8 +780,136 @@ private slots:
         QVERIFY(readFile(path).contains("vsync=0\n"));
     }
 
-    // The login seam: until src/login is wired in, "Log in" says that
-    // logging in is not there yet, and a token saved elsewhere counts.
+    // Task 35 through the window: "Log in" shows Battle.net's page (the fake
+    // site of tests/login) in the window's login page, the page's callback
+    // saves the token and the window moves on by itself; "Log out" removes
+    // it. Then the system browser's way: the window waits, the real
+    // `tavern login --callback URI` (no display, no web engine) hands the
+    // address over, and `tavern logout` removes the token again.
+    void logInAndOutThroughTheWindow()
+    {
+        World world;
+        test::FakeSite site;
+        QVERIFY(site.start());
+        BrowserRecorder browser;
+        for (const char *scheme : {"http", "https", "blizzard-hearthstone", "wtcg"})
+            QDesktopServices::setUrlHandler(QString::fromLatin1(scheme), &browser, "open");
+        const QString runtime = world.root.filePath(QStringLiteral("run"));
+        QDir().mkpath(runtime);
+        QFile::setPermissions(runtime, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+        const QString mime = world.root.filePath(QStringLiteral("xdg-mime"));
+        QVERIFY(writeFile(mime, "#!/bin/sh\n[ \"$1\" = query ] && echo tavern-login.desktop\nexit 0\n"));
+        QFile::setPermissions(mime, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+
+        login::BridgeOptions bridge;
+        bridge.loginUrl = QUrl(site.url(QStringLiteral("battle"), QStringLiteral("/next")));
+        bridge.siteDomains = {QStringLiteral("battle.localhost")};
+        bridge.identityProviderDomains = {QStringLiteral("idp.localhost")};
+        bridge.accountHost = QStringLiteral("account.battle.localhost");
+        bridge.allowPlainHttp = true;
+        bridge.callbackSocketPath = runtime + QStringLiteral("/tavern-login-callback");
+        bridge.xdgMime = mime;
+        RealBackend::Options options = world.options();
+        options.login = std::make_unique<app::WebLogin>(loginLibrary->bridge(), bridge);
+        auto backend = std::make_unique<RealBackend>(std::move(options));
+        backend->begin();
+        Window window;
+        QVERIFY(window.load(*backend));
+        QTRY_COMPARE_WITH_TIMEOUT(backend->installState(), Backend::InstallState::NotInstalled, 10000);
+        QVERIFY(backend->loginAvailable());
+        QCOMPARE(backend->loginState(), Backend::LoginState::LoggedOut);
+
+        // The page shows the form, then (as a finished login does) sends
+        // the browser to the callback.
+        site.setNext("redirectjs");
+        window.click("logInButton");
+        QTRY_COMPARE(backend->loginState(), Backend::LoginState::LoggingIn);
+        QTRY_VERIFY(window.item("loginView") && window.item("loginView")->isVisible());
+        QVERIFY(!window.item("mainPage")->isEnabled());
+        QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(game::tokenFilePath(world.game())), 30000);
+        // "Logged in" stays a moment, then the window moves on by itself.
+        QTRY_COMPARE(window.text("panelTitle"), QString("Logged in"));
+        QTRY_COMPARE_WITH_TIMEOUT(backend->loginState(), Backend::LoginState::LoggedIn, 5000);
+        QTRY_VERIFY(!window.item("loginPage")->isVisible());
+        QCOMPARE(backend->errorKind(), Backend::ErrorKind::NoError);
+        // The token is saved encrypted for this user (doc-7), never as sent.
+        const QByteArray saved = readFile(game::tokenFilePath(world.game()));
+        QVERIFY(!saved.isEmpty());
+        QVERIFY(!saved.contains(site.tokenFor("redirectjs")));
+        QVERIFY(browser.urls.isEmpty());
+
+        // Logged in before the first install: the install keeps the login.
+        window.click("primaryButton");
+        QTRY_COMPARE_WITH_TIMEOUT(backend->installState(), Backend::InstallState::Installed, 30000);
+        QCOMPARE(backend->errorKind(), Backend::ErrorKind::NoError);
+        QCOMPARE(readFile(game::tokenFilePath(world.game())), saved);
+        QCOMPARE(backend->loginState(), Backend::LoginState::LoggedIn);
+
+        // Log out with the window's button.
+        window.click("logOutButton");
+        QTRY_COMPARE(backend->loginState(), Backend::LoginState::LoggedOut);
+        QVERIFY(!QFileInfo::exists(game::tokenFilePath(world.game())));
+        // Installed and logged out: logging in is the main action now.
+        QTRY_COMPARE(window.text("primaryButton"), QString("Log in"));
+
+        // A failed login says why in the login page and leaves no error on
+        // the main page after Back.
+        site.setNext("linking");
+        window.click("primaryButton");
+        QTRY_COMPARE_WITH_TIMEOUT(window.text("panelTitle"), QString("The login did not finish"), 30000);
+        QTRY_VERIFY(window.item("accountSiteButton")->isVisible());
+        window.click("loginBackButton");
+        QTRY_COMPARE(backend->loginState(), Backend::LoginState::LoggedOut);
+        QCOMPARE(backend->errorKind(), Backend::ErrorKind::NoError);
+        QTRY_VERIFY(!window.item("loginPage")->isVisible());
+        QTRY_COMPARE(window.text("primaryButton"), QString("Log in"));
+
+        // The system browser: the window waits for the callback, which
+        // comes from the real command, as tavern-login.desktop runs it.
+        site.setNext("styled");
+        window.click("primaryButton");
+        QTRY_VERIFY_WITH_TIMEOUT(window.item("systemBrowserButton") && window.item("systemBrowserButton")->isVisible(), 30000);
+        window.click("systemBrowserButton");
+        QTRY_COMPARE(browser.urls.size(), 1);
+        QCOMPARE(browser.urls.first().path(), QString("/next"));
+        QTRY_COMPARE(window.text("panelTitle"), QString("Waiting for the browser"));
+        QCOMPARE(backend->loginState(), Backend::LoginState::LoggingIn);
+        const QByteArray callback = site.callbackFor("browser");
+        QProcess command;
+        QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
+        for (const char *name : {"DISPLAY", "WAYLAND_DISPLAY", "QT_QPA_PLATFORM"})
+            environment.remove(QString::fromLatin1(name));
+        environment.insert(QStringLiteral("XDG_RUNTIME_DIR"), runtime);
+        command.setProcessEnvironment(environment);
+        command.start(QStringLiteral(TAVERN_BINARY), {QStringLiteral("login"), QStringLiteral("--callback"),
+                                                      QString::fromLatin1(callback), QStringLiteral("--json")});
+        QElapsedTimer clock;
+        clock.start();
+        while (command.state() != QProcess::NotRunning && clock.elapsed() < 20000)
+            QTest::qWait(20);
+        const QByteArray answer = command.readAllStandardOutput();
+        const QByteArray complaints = command.readAllStandardError();
+        QVERIFY2(command.exitCode() == 0, complaints.constData());
+        QCOMPARE(QJsonDocument::fromJson(answer).object().value("state").toString(), QString("logged-in"));
+        QVERIFY(!(answer + complaints).contains(site.tokenFor("browser")));
+        QTRY_COMPARE_WITH_TIMEOUT(backend->loginState(), Backend::LoginState::LoggedIn, 5000);
+        QVERIFY(QFileInfo::exists(game::tokenFilePath(world.game())));
+
+        // `tavern logout`, without a display.
+        command.start(QStringLiteral(TAVERN_BINARY), {QStringLiteral("logout"), QStringLiteral("--game-dir"), world.game(),
+                                                      QStringLiteral("--json")});
+        QVERIFY(command.waitForFinished(10000));
+        QCOMPARE(command.exitCode(), 0);
+        QCOMPARE(QJsonDocument::fromJson(command.readAllStandardOutput()).object().value("removed").toBool(), true);
+        QVERIFY(!QFileInfo::exists(game::tokenFilePath(world.game())));
+        QTRY_COMPARE(backend->loginState(), Backend::LoginState::LoggedOut);
+        for (const char *scheme : {"http", "https", "blizzard-hearthstone", "wtcg"})
+            QDesktopServices::unsetUrlHandler(QString::fromLatin1(scheme));
+    }
+
+    // The login seam without the login library (a program that could not
+    // load libtavern-login.so): "Log in" says that logging in is not
+    // available, and a token saved elsewhere counts.
     void theLoginPlaceholderSaysSo()
     {
         World world;
@@ -653,7 +921,7 @@ private slots:
         QVERIFY(backend->run(Backend::Action::LogIn));
         QTRY_COMPARE(backend->errorKind(), Backend::ErrorKind::Login);
         QCOMPARE(backend->loginState(), Backend::LoginState::LoggedOut);
-        QTRY_COMPARE(window.text("errorTitle"), QString("Logging in from Tavern is not available yet."));
+        QTRY_COMPARE(window.text("errorTitle"), QString("Logging in from Tavern is not available."));
         QVERIFY(window.item("loginSlot"));
         QVERIFY(!window.item("loginSlot")->isVisible());
         QVERIFY(world.logIn());
@@ -723,11 +991,24 @@ int main(int argc, char **argv)
     // Nothing reaches the desktop this runs from.
     qputenv("QT_QPA_PLATFORM", "offscreen");
     qputenv("QT_QUICK_BACKEND", "software");
+    // Qt WebEngine's GPU side (the login page) looks for a display of its
+    // own (EGL, GLX): without these it finds none.
+    qunsetenv("DISPLAY");
+    qunsetenv("WAYLAND_DISPLAY");
     qunsetenv("QT_QPA_PLATFORMTHEME");
     qunsetenv("QT_STYLE_OVERRIDE");
     qunsetenv("QT_IM_MODULE");
     qunsetenv("QT_SCALE_FACTOR");
+    // As `tavern open`: the login library, and Qt WebEngine with it, before
+    // the application exists.
+    QString error;
+    std::unique_ptr<app::LoginLibrary> library = app::LoginLibrary::load(QStringLiteral(TAVERN_BUILD_ROOT "/libtavern-login.so"), &error);
+    if (!library)
+        qFatal("%s", qPrintable(error));
+    library->prepareProcess();
+    loginLibrary = library.get();
     QGuiApplication app(argc, argv);
+    loginLibrary->bridge().registerQmlTypes();
     RealBackendTests tests;
     QTEST_SET_MAIN_SOURCE_PATH
     return QTest::qExec(&tests, argc, argv);

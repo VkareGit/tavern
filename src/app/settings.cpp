@@ -52,6 +52,61 @@ QStringList Settings::illustrations()
     return {"fireside", "hearth", "table"};
 }
 
+QStringList Settings::windowSizes()
+{
+    // Common 16:9 sizes the game's own menu offers (doc-9: the menu keeps
+    // modes at least 1024 wide and between 4:3 and 16:9).
+    return {"1280x720", "1600x900", "1920x1080", "2560x1440"};
+}
+
+const QList<GameSetting> &Settings::gameSettings()
+{
+    // The rows of tools/game_options_keys.json that can be set from outside
+    // (card doc-9). Not here: graphics quality, the frame rate limit and
+    // vsync (fields of their own), the window's size and mode (start
+    // arguments), "sound"/"music", which the game turns back on at every
+    // start (a volume of 0 mutes instead), and "msaa", which only permits
+    // the cameras' anti-aliasing: the sample count is the quality profile's,
+    // one (none) on Low, so the switch changes nothing at Tavern's default.
+    using K = GameSetting::Kind;
+    static const QList<GameSetting> all = {
+        {"soundVolume", K::Volume, 0, 100},
+        {"musicVolume", K::Volume, 0, 100},
+        {"effectsVolume", K::Volume, 0, 100},
+        {"dialogueVolume", K::Volume, 0, 100},
+        {"ambienceVolume", K::Volume, 0, 100},
+        {"monoSound", K::Switch, 0, 1},
+        {"backgroundSound", K::Switch, 0, 1},
+        {"screenShake", K::Switch, 0, 1},
+        {"streamerMode", K::Switch, 0, 1},
+        {"narrativeAutoplay", K::Switch, 0, 1},
+        {"signatureText", K::Choice, 0, 3},
+    };
+    return all;
+}
+
+const GameSetting *Settings::gameSetting(const QString &name)
+{
+    for (const GameSetting &setting : gameSettings())
+        if (setting.name == name)
+            return &setting;
+    return nullptr;
+}
+
+bool Settings::gameValueValid(const QString &name, int value)
+{
+    const GameSetting *setting = gameSetting(name);
+    return setting && value >= setting->minimum && value <= setting->maximum;
+}
+
+QVariantMap Settings::game() const
+{
+    QVariantMap map;
+    for (auto it = m_values.game.cbegin(); it != m_values.game.cend(); ++it)
+        map.insert(it.key(), it.value());
+    return map;
+}
+
 QStringList Settings::reservedVariables()
 {
     // What the launch gives the game in place of the session's own
@@ -214,10 +269,30 @@ SettingsIssue Settings::check(Field field, const QVariant &value) const
     }
     case Field::Illustration:
         return choice(illustrations().contains(value.toString()));
+    case Field::ScreenMode: {
+        bool ok = false;
+        const int mode = value.toInt(&ok);
+        return choice(ok && mode >= int(SettingsValues::ScreenMode::Game) && mode <= int(SettingsValues::ScreenMode::Fullscreen));
+    }
+    case Field::WindowSize:
+        return choice(value.toString().isEmpty() || windowSizes().contains(value.toString()));
+    case Field::GameOption: {
+        const QVariantMap entry = value.toMap();
+        const QString name = entry.value("name").toString();
+        const QVariant given = entry.value("value");
+        if (!gameSetting(name))
+            return issue(SettingsIssue::Problem::UnknownChoice, 0, name);
+        if (!given.isValid() || given.isNull())
+            return {};
+        bool ok = false;
+        const int number = given.toInt(&ok);
+        return choice(ok && double(number) == given.toDouble() && gameValueValid(name, number));
+    }
     case Field::UpdateBeforePlaying:
     case Field::VSync:
     case Field::CloseOnLaunch:
     case Field::Firelight:
+    case Field::LoginPageStyle:
         return choice(value.typeId() == QMetaType::Bool);
     case Field::CommandPrefix:
         return checkCommandPrefix(value.toString());
@@ -247,6 +322,18 @@ SettingsIssue Settings::change(Field field, const QVariant &value)
     case Field::CloseOnLaunch: next.closeOnLaunch = value.toBool(); break;
     case Field::Illustration: next.illustration = value.toString(); break;
     case Field::Firelight: next.firelight = value.toBool(); break;
+    case Field::ScreenMode: next.screenMode = SettingsValues::ScreenMode(value.toInt()); break;
+    case Field::WindowSize: next.windowSize = value.toString(); break;
+    case Field::GameOption: {
+        const QVariantMap entry = value.toMap();
+        const QVariant given = entry.value("value");
+        if (!given.isValid() || given.isNull())
+            next.game.remove(entry.value("name").toString());
+        else
+            next.game.insert(entry.value("name").toString(), given.toInt());
+        break;
+    }
+    case Field::LoginPageStyle: next.loginPageStyle = value.toBool(); break;
     }
     if (next == m_values)
         return problem;

@@ -7,8 +7,9 @@ namespace tavern::app {
 void UnavailableLogin::start()
 {
     m_pending = LoginOutcome{LoginOutcome::End::Failed,
-                             QStringLiteral("logging in from Tavern is not built yet (task 35); a token file already in the game "
-                                            "folder is used")};
+                             QStringLiteral("the login library (libtavern-login.so next to the program) could not be loaded; a "
+                                            "token file already in the game folder is used"),
+                             false};
     QTimer::singleShot(0, this, [this] {
         if (!m_pending)
             return;

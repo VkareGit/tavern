@@ -21,8 +21,16 @@
 //    file the user may still repair is never overwritten by defaults.
 //  - Regions, frame rate limits and illustrations are fixed lists; the game
 //    locales come from the backend (the game names its own 15).
+//  - The game's own options (task 62, card doc-9) are written into the
+//    game's options file only when Tavern starts the game, so never while it
+//    runs. Screen mode and window size are not in that file (the game
+//    overwrites a size written there before it starts); they become the
+//    Unity player's start arguments. The rest are named in gameSettings():
+//    a missing name means "the game decides", and the backend writes a key
+//    only when its setting changed in Tavern (src/game/gameoptions.h).
 
 #include <QList>
+#include <QMap>
 #include <QObject>
 #include <QString>
 #include <QStringList>
@@ -65,6 +73,10 @@ struct SettingsValues {
 public:
     enum class GraphicsQuality { Low, Medium, High };
     Q_ENUM(GraphicsQuality)
+    // How the game's window opens: as the game decides (as it was last
+    // time), in a window, or on the full screen.
+    enum class ScreenMode { Game, Window, Fullscreen };
+    Q_ENUM(ScreenMode)
 
     QString region = "eu";
     QString gameLocale = "enUS";
@@ -80,8 +92,28 @@ public:
     bool closeOnLaunch = false;
     QString illustration = "fireside";
     bool firelight = true;
+    ScreenMode screenMode = ScreenMode::Game;
+    // "1920x1080", or empty for the game's own size.
+    QString windowSize;
+    // The game's options by gameSettings() name; a missing name: the game
+    // decides.
+    QMap<QString, int> game;
+    // The cosmetic style on Battle.net's login page (src/login pagestyle.h).
+    bool loginPageStyle = true;
 
     bool operator==(const SettingsValues &) const = default;
+};
+
+// One of the game's options on the settings page (task 62), by the name
+// Tavern keeps it under. The values are Tavern's own: a volume in percent, a
+// switch 0 or 1, a choice its number; src/game/gameoptions.cpp turns them
+// into the game's spelling.
+struct GameSetting {
+    enum class Kind { Volume, Switch, Choice };
+    QString name;
+    Kind kind = Kind::Switch;
+    int minimum = 0;
+    int maximum = 1;
 };
 
 class Settings : public QObject {
@@ -97,11 +129,18 @@ class Settings : public QObject {
     Q_PROPERTY(bool closeOnLaunch READ closeOnLaunch NOTIFY changed)
     Q_PROPERTY(QString illustration READ illustration NOTIFY changed)
     Q_PROPERTY(bool firelight READ firelight NOTIFY changed)
+    Q_PROPERTY(int screenMode READ screenMode NOTIFY changed)
+    Q_PROPERTY(QString windowSize READ windowSize NOTIFY changed)
+    // name -> value of every game option Tavern sets; a missing name: the
+    // game decides.
+    Q_PROPERTY(QVariantMap game READ game NOTIFY changed)
+    Q_PROPERTY(bool loginPageStyle READ loginPageStyle NOTIFY changed)
 
     Q_PROPERTY(QStringList regions READ regions CONSTANT)
     Q_PROPERTY(QStringList gameLocales READ gameLocales NOTIFY choicesChanged)
     Q_PROPERTY(QList<int> frameRateLimits READ frameRateLimits CONSTANT)
     Q_PROPERTY(QStringList illustrations READ illustrations CONSTANT)
+    Q_PROPERTY(QStringList windowSizes READ windowSizes CONSTANT)
 
     Q_PROPERTY(SaveState saveState READ saveState NOTIFY saveStateChanged)
     // Why the last write failed, or why the file could not be read; in
@@ -128,6 +167,12 @@ public:
         CloseOnLaunch,
         Illustration,
         Firelight,
+        ScreenMode,
+        WindowSize,
+        // {"name": a gameSettings() name, "value": an int, or null for "the
+        // game decides"}
+        GameOption,
+        LoginPageStyle,
     };
     Q_ENUM(Field)
     enum class SaveState { Saved, Failed, Unreadable };
@@ -156,11 +201,20 @@ public:
     bool closeOnLaunch() const { return m_values.closeOnLaunch; }
     QString illustration() const { return m_values.illustration; }
     bool firelight() const { return m_values.firelight; }
+    int screenMode() const { return int(m_values.screenMode); }
+    QString windowSize() const { return m_values.windowSize; }
+    QVariantMap game() const;
+    bool loginPageStyle() const { return m_values.loginPageStyle; }
 
     static QStringList regions();
     QStringList gameLocales() const { return m_gameLocales; }
     static QList<int> frameRateLimits();
     static QStringList illustrations();
+    static QStringList windowSizes();
+    static const QList<GameSetting> &gameSettings();
+    static const GameSetting *gameSetting(const QString &name);
+    // Whether `value` may be stored under `name`.
+    static bool gameValueValid(const QString &name, int value);
 
     SaveState saveState() const { return m_saveState; }
     QString saveError() const { return m_saveError; }

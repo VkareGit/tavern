@@ -44,6 +44,12 @@ public:
     // Every token spelling this site can send, for the output checks.
     QList<QByteArray> allTokenSpellings() const;
 
+    // What /next answers: any variant below, or "slow" (no answer until the
+    // site is destroyed: a page that keeps loading) or "drop" (the
+    // connection is closed without an answer: a failed load). Lets one
+    // controller, whose start address is fixed, show every state.
+    void setNext(const QByteArray &variant) { m_next = variant; }
+
     const QList<SiteHit> &hits() const { return m_hits; }
     bool sawHost(const QByteArray &host) const;
     void clearHits() { m_hits.clear(); }
@@ -57,6 +63,7 @@ private:
     QHash<QByteArray, QByteArray> m_callbacks;
     QHash<QByteArray, QByteArray> m_tokens;
     int m_sequenceStep = 0;
+    QByteArray m_next = "form";
 };
 
 } // namespace tavern::test

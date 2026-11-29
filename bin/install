@@ -49,12 +49,16 @@ lint() {
     for size in 16 24 32 48 64 128 256 512; do
         [ -f "$ROOT/design/icon/tavern-$size.png" ] || fail "the package installs design/icon/tavern-$size.png, which is missing"
     done
+    [ -f "$ROOT/src/login/tavern-login.desktop" ] || fail "the package installs src/login/tavern-login.desktop, which is missing"
+    # The login library links Qt WebEngine, so the package depends on it.
+    printf '%s\n' "$srcinfo" | grep -qx '	depends = qt6-webengine' || fail "pkgbuild/PKGBUILD does not depend on qt6-webengine"
     if command -v desktop-file-validate >/dev/null 2>&1; then
         desktop-file-validate "$ROOT/pkgbuild/tavern.desktop" || fail "pkgbuild/tavern.desktop is not valid"
+        desktop-file-validate "$ROOT/src/login/tavern-login.desktop" || fail "src/login/tavern-login.desktop is not valid"
     else
-        echo "desktop-file-validate is missing (desktop-file-utils); the desktop entry is not validated"
+        echo "desktop-file-validate is missing (desktop-file-utils); the desktop entries are not validated"
     fi
-    echo "PKGBUILD parses, pkgver $pkgver matches the program, tavern.desktop valid, icons and licence present"
+    echo "PKGBUILD parses, pkgver $pkgver matches the program, tavern.desktop and tavern-login.desktop valid, icons and licence present"
 }
 
 if [ "$LINT" = 1 ]; then
@@ -91,8 +95,9 @@ done
 
 step "2. contents of $(basename "$MAIN")"
 bsdtar -tf "$MAIN" | grep -v '^\.' | sort
-for path in usr/bin/tavern usr/lib/tavern/tavern usr/lib/tavern/stubs/manifest.json usr/lib/tavern/stubs/dllmap.xml \
-    usr/share/applications/tavern.desktop usr/share/icons/hicolor/scalable/apps/tavern.svg \
+for path in usr/bin/tavern usr/lib/tavern/tavern usr/lib/tavern/libtavern-login.so usr/lib/tavern/stubs/manifest.json \
+    usr/lib/tavern/stubs/dllmap.xml usr/share/applications/tavern.desktop usr/share/applications/tavern-login.desktop \
+    usr/share/icons/hicolor/scalable/apps/tavern.svg \
     usr/share/icons/hicolor/48x48/apps/tavern.png usr/share/licenses/tavern/LICENSE; do
     bsdtar -tf "$MAIN" "$path" >/dev/null 2>&1 || fail "the package lacks $path"
 done
@@ -132,11 +137,30 @@ run version
 run help >"$OUT/check/help.txt"
 echo "$(wc -l <"$OUT/check/help.txt") lines of help; commands: $(sed -n 's/^  \([a-z][a-z]*\)  .*/\1/p' "$OUT/check/help.txt" | tr '\n' ' ')"
 run status --offline --game-dir "$OUT/check/game"
+# Qt WebEngine only in the login library, never in the program the
+# headless commands run.
+if readelf -d "$REAL" | grep -q 'libQt6WebEngine'; then
+    fail "the program links Qt WebEngine; only libtavern-login.so may"
+fi
+readelf -d "$(dirname "$REAL")/libtavern-login.so" | grep -q 'libQt6WebEngineCore' || fail "libtavern-login.so does not link Qt WebEngine"
+echo "Qt WebEngine: linked by libtavern-login.so only"
+# The window finds the login library next to the program (offscreen, for
+# three seconds, writing only into the check directory).
+status=0
+env -u DISPLAY -u WAYLAND_DISPLAY -u QT_QPA_PLATFORMTHEME QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
+    HOME="$OUT/check" XDG_CONFIG_HOME="$OUT/check/config" XDG_DATA_HOME="$OUT/check/data" XDG_CACHE_HOME="$OUT/check/cache" \
+    timeout 3 "$BIN" open --game-dir "$OUT/check/game" --patch-url http://127.0.0.1:9 >"$OUT/check/open.log" 2>&1 || status=$?
+[ "$status" = 124 ] || fail "tavern open did not stay up offscreen (status $status); see $OUT/check/open.log"
+if grep -q 'logging in is not available' "$OUT/check/open.log"; then
+    fail "the window did not load the login library: $(grep 'logging in' "$OUT/check/open.log")"
+fi
+echo "tavern open: up offscreen with the login library"
 
 step "5. the desktop entry"
 if command -v desktop-file-validate >/dev/null 2>&1; then
     desktop-file-validate "$OUT/root/usr/share/applications/tavern.desktop"
-    echo "tavern.desktop is valid"
+    desktop-file-validate "$OUT/root/usr/share/applications/tavern-login.desktop"
+    echo "tavern.desktop and tavern-login.desktop are valid"
 else
     echo "SKIP: desktop-file-validate is not installed (desktop-file-utils)"
 fi
