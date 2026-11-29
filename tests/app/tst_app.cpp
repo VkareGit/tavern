@@ -1,11 +1,13 @@
-// Tests of the window area: the Backend's decisions, the fake backend's
-// scripts, the Omarchy theme and language, the catalogs, and the real QML
-// driven with key and mouse events offscreen. With TAVERN_APP_SCREENSHOTS set
-// to a directory, the layout test also saves one image per main state, per
-// language and per accent there (tests/app/run does this).
+// Tests of the window area: the Backend's decisions, the settings model, the
+// fake backend's scripts, the Omarchy theme and language, the catalogs, and
+// the real QML driven with key and mouse events offscreen. With
+// TAVERN_APP_SCREENSHOTS set to a directory, the layout test also saves one
+// image per state, per language and per accent there (tests/app/run does
+// this); with TAVERN_APP_SCALE=2 the window renders at scale 2.
 
 #include "backend.h"
 #include "fakebackend.h"
+#include "settings.h"
 #include "theme.h"
 #include "translator.h"
 #include "window.h"
@@ -13,7 +15,9 @@
 #include <QDir>
 #include <QDirIterator>
 #include <QFile>
+#include <QFont>
 #include <QGuiApplication>
+#include <QImage>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -27,10 +31,16 @@
 #include <QTemporaryDir>
 #include <QtTest>
 
+#include <algorithm>
+#include <array>
+#include <cmath>
 #include <memory>
 
 using tavern::app::Backend;
 using tavern::app::FakeBackend;
+using tavern::app::Settings;
+using tavern::app::SettingsIssue;
+using tavern::app::SettingsValues;
 using tavern::app::Theme;
 using tavern::app::Translator;
 
@@ -157,12 +167,30 @@ public:
     }
     void click(const char *name)
     {
+        // Let the layouts place anything that just appeared.
+        QTest::qWait(30);
         QQuickItem *target = item(name);
         QVERIFY2(target, name);
         const QPointF centre = target->mapToScene(QPointF(target->width() / 2, target->height() / 2));
         QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, centre.toPoint());
     }
-    void settle() { QTest::qWait(60); }
+    // QTest::keyClicks exists only for widgets.
+    void type(const QString &text)
+    {
+        for (const QChar c : text)
+            QTest::keyClick(window, c.toLatin1());
+    }
+    // Over the page fade (180 ms) and the popups' transitions.
+    void settle() { QTest::qWait(260); }
+    bool focused(const char *name) const
+    {
+        QQuickItem *item = window->activeFocusItem();
+        for (; item; item = item->parentItem())
+            if (item->objectName() == QLatin1String(name))
+                return true;
+        return false;
+    }
+    Settings &settings() { return *backend.settings(); }
 
     QTemporaryDir dir;
     std::unique_ptr<Theme> theme;
@@ -173,31 +201,171 @@ public:
     QQuickWindow *window = nullptr;
 };
 
-// Every visible text in the window: none may be cut short or reach past the
-// window's edges, in any language.
-void checkTextFits(QQuickWindow *window, const QString &where)
+QRectF sceneBox(QQuickItem *item)
 {
+    return item->mapRectToScene(QRectF(0, 0, item->width(), item->height()));
+}
+
+// The part of a rectangle of `item` that is really on screen: clipped by
+// every clipping ancestor (the settings page scrolls).
+QRectF visibleBox(QQuickItem *item, const QRectF &rect)
+{
+    QRectF box = item->mapRectToScene(rect);
+    for (QQuickItem *ancestor = item->parentItem(); ancestor; ancestor = ancestor->parentItem())
+        if (ancestor->clip())
+            box &= sceneBox(ancestor);
+    return box;
+}
+
+bool insideOverlay(QQuickItem *item)
+{
+    for (; item; item = item->parentItem())
+        if (item->inherits("QQuickOverlay"))
+            return true;
+    return false;
+}
+
+bool isText(QQuickItem *item)
+{
+    return item->inherits("QQuickText") || item->inherits("QQuickTextEdit") || item->inherits("QQuickTextInput");
+}
+
+// Every item that is drawn: visible, not transparent, under the root.
+QList<QQuickItem *> drawnItems(QQuickWindow *window)
+{
+    QList<QQuickItem *> drawn;
     QList<QQuickItem *> pending{window->contentItem()};
     while (!pending.isEmpty()) {
         QQuickItem *item = pending.takeLast();
         if (!item->isVisible() || item->opacity() == 0)
             continue;
+        drawn.append(item);
         pending.append(item->childItems());
+    }
+    return drawn;
+}
+
+// Every visible text in the window: none may be cut short or reach past the
+// window's edges, in any language. Text scrolled out of view is not shown
+// and not checked.
+void checkTextFits(QQuickWindow *window, const QString &where)
+{
+    for (QQuickItem *item : drawnItems(window)) {
         const QVariant truncated = item->property("truncated");
         if (!truncated.isValid() || item->property("text").toString().isEmpty())
             continue;
         const QString text = item->property("text").toString();
         QVERIFY2(!truncated.toBool(), qPrintable(where + ": cut short: " + text));
-        const QRectF box = item->mapRectToScene(QRectF(0, 0, item->width(), item->height()));
-        QVERIFY2(box.left() >= 0 && box.right() <= window->width() + 0.5 && box.top() >= 0 &&
+        const QRectF box = visibleBox(item, QRectF(0, 0, item->width(), item->height()));
+        if (box.isEmpty())
+            continue;
+        QVERIFY2(box.left() >= -0.5 && box.right() <= window->width() + 0.5 && box.top() >= -0.5 &&
                      box.bottom() <= window->height() + 0.5,
                  qPrintable(where + ": outside the window: " + text));
     }
 }
 
-QRectF sceneBox(QQuickItem *item)
+// The software renderer repaints only what changed, and a glyph that
+// reaches a pixel past its own box (the stem of an "a") leaves that column
+// behind when the text is hidden. Qt has no switch to turn partial updates
+// off, but a new window size gives a new backing store, painted whole: so
+// the window grows by a pixel and goes back before the grab.
+QImage grabWholeFrame(QQuickWindow *window)
 {
-    return item->mapRectToScene(QRectF(0, 0, item->width(), item->height()));
+    const QSize size = window->size();
+    window->resize(size + QSize(0, 1));
+    window->grabWindow();
+    window->resize(size);
+    return window->grabWindow();
+}
+
+// WCAG relative luminance of 8-bit sRGB channels, through a table: the
+// contrast check runs it on every pixel under every text.
+double luminance(const QColor &color)
+{
+    static const std::array<double, 256> linear = [] {
+        std::array<double, 256> table{};
+        for (int i = 0; i < 256; ++i) {
+            const double v = i / 255.0;
+            table[size_t(i)] = v <= .04045 ? v / 12.92 : std::pow((v + .055) / 1.055, 2.4);
+        }
+        return table;
+    }();
+    return .2126 * linear[size_t(color.red())] + .7152 * linear[size_t(color.green())] +
+           .0722 * linear[size_t(color.blue())];
+}
+
+struct ContrastResult {
+    QString text;
+    double ratio = 0;
+    double required = 0;
+};
+
+// The contrast of every visible text against what is really drawn behind
+// it, read from the rendered window: the texts are hidden, the window is
+// grabbed, and each text's colour is compared with every pixel under its
+// glyph box. The lowest ratio counts, so a text that crosses a bright part
+// of the picture fails even if most of it reads. WCAG AA: 4.5:1, or 3:1
+// for large text (24 px, or 18.7 px bold). Disabled controls are exempt, as
+// in WCAG. With a popup open only the popup is measured (the rest is dimmed
+// on purpose).
+QList<ContrastResult> measureContrast(QQuickWindow *window)
+{
+    QList<QQuickItem *> texts;
+    bool popup = false;
+    for (QQuickItem *item : drawnItems(window)) {
+        if (item->inherits("QQuickPopupItem") && item->isVisible())
+            popup = true;
+        if (isText(item) && !item->property("text").toString().isEmpty() && item->isEnabled())
+            texts.append(item);
+    }
+    if (popup)
+        texts.erase(std::remove_if(texts.begin(), texts.end(), [](QQuickItem *item) { return !insideOverlay(item); }),
+                    texts.end());
+
+    QList<qreal> opacities;
+    for (QQuickItem *item : texts) {
+        opacities.append(item->opacity());
+        item->setOpacity(0);
+    }
+    const QImage image = grabWholeFrame(window);
+    for (qsizetype i = 0; i < texts.size(); ++i)
+        texts[i]->setOpacity(opacities[i]);
+
+    QList<ContrastResult> results;
+    // From the sizes: the software renderer's grab does not always carry its
+    // device pixel ratio.
+    const qreal ratio = qreal(image.width()) / window->width();
+    for (QQuickItem *item : texts) {
+        const QRectF box = visibleBox(item, item->boundingRect()) & QRectF(0, 0, window->width(), window->height());
+        if (box.width() < 1 || box.height() < 1)
+            continue;
+        const QRect pixels = QRectF(box.x() * ratio, box.y() * ratio, box.width() * ratio, box.height() * ratio)
+                                 .toAlignedRect() & image.rect();
+        const QColor color = item->property("color").value<QColor>();
+        const double ink = luminance(color);
+        double worst = 21;
+        for (int y = pixels.top(); y <= pixels.bottom(); ++y)
+            for (int x = pixels.left(); x <= pixels.right(); ++x) {
+                const double ground = luminance(image.pixelColor(x, y));
+                worst = std::min(worst, (std::max(ink, ground) + .05) / (std::min(ink, ground) + .05));
+            }
+        const QFont font = item->property("font").value<QFont>();
+        const double pixelSize = font.pixelSize() > 0 ? font.pixelSize() : font.pointSizeF() * 4 / 3;
+        const bool large = pixelSize >= 24 || (pixelSize >= 18.66 && font.weight() >= QFont::Bold);
+        results.append({QString("%1 (at %2,%3 %4x%5)")
+                            .arg(item->property("text").toString())
+                            .arg(box.x(), 0, 'f', 0).arg(box.y(), 0, 'f', 0)
+                            .arg(box.width(), 0, 'f', 0).arg(box.height(), 0, 'f', 0),
+                        worst, large ? 3.0 : 4.5});
+    }
+    return results;
+}
+
+// QML types report class names like "KeyCap_QMLTYPE_12".
+bool isQmlType(QQuickItem *item, const char *name)
+{
+    return QString::fromLatin1(item->metaObject()->className()).startsWith(QLatin1String(name) + "_QML");
 }
 
 } // namespace
@@ -329,6 +497,12 @@ private slots:
                                     << "play, step 1: \"error\" needs a known \"kind\" and a \"message\"";
         QTest::newRow("stop") << QByteArray(R"({"cancelInstall": [{"stop": ["download"]}]})")
                               << "cancelInstall, step 1: \"stop\" names an unknown track \"download\"";
+        QTest::newRow("setting") << QByteArray(R"({"start": [{"settings": {"values": {"regon": "eu"}}}]})")
+                                 << "start, step 1: unknown setting \"regon\"";
+        QTest::newRow("setting value") << QByteArray(R"({"start": [{"settings": {"values": {"vsync": "yes"}}}]})")
+                                       << "start, step 1: bad value for setting \"vsync\"";
+        QTest::newRow("settings field") << QByteArray(R"({"start": [{"settings": {"broken": true}}]})")
+                                        << "start, step 1: unknown field \"broken\" in settings";
     }
 
     void fakeRejectsBadScripts()
@@ -406,6 +580,30 @@ private slots:
         QVERIFY(writeFile(dir.path() + "/theme/colors.toml", "accent = '#7aa2f7'\n"));
         QTRY_COMPARE(theme.accent(), QString("#7aa2f7"));
         QCOMPARE(theme.accentForeground(), QString("black"));
+    }
+
+    void accentInkReadsOnTheDarkGround_data()
+    {
+        QTest::addColumn<QString>("accent");
+        QTest::addColumn<bool>("unchanged");
+        QTest::newRow("Omarchy yellow") << "#FFD60A" << true;
+        QTest::newRow("light lavender") << "#c6d0f5" << true;
+        QTest::newRow("dark red") << "#7a1020" << false;
+        QTest::newRow("dark blue") << "#1e3a8a" << false;
+        QTest::newRow("black") << "#000000" << false;
+    }
+
+    void accentInkReadsOnTheDarkGround()
+    {
+        QFETCH(QString, accent);
+        QFETCH(bool, unchanged);
+        QTemporaryDir dir;
+        QVERIFY(writeFile(dir.path() + "/theme/colors.toml", "accent = \"" + accent.toUtf8() + "\"\n"));
+        Theme theme(dir.path());
+        QVERIFY(Theme::contrast(theme.accentInk(), Theme::windowColor) >= 4.5);
+        QCOMPARE(theme.accentInk() == accent, unchanged);
+        // Text on the accent: black or white, whichever reads, never below 4.5.
+        QVERIFY(Theme::contrast(theme.accentForeground(), accent) >= 4.5);
     }
 
     void themeFollowsHyprlandRounding()
@@ -550,6 +748,202 @@ private slots:
         QCOMPARE(paths, 4);
     }
 
+    // ---- Settings: the model behind the settings page
+
+    void commandPrefixIsCheckedLikeAShell_data()
+    {
+        QTest::addColumn<QString>("prefix");
+        QTest::addColumn<int>("problem");
+        QTest::addColumn<QString>("detail");
+        const int none = int(SettingsIssue::Problem::None), open = int(SettingsIssue::Problem::UnbalancedQuote);
+        QTest::newRow("empty") << "" << none << "";
+        QTest::newRow("gamescope") << "gamescope -f --" << none << "";
+        QTest::newRow("quoted") << "env \"A B=1\" 'x y' mangohud" << none << "";
+        QTest::newRow("escaped quote") << "echo \\\" done" << none << "";
+        QTest::newRow("open double") << "gamescope \"-f" << open << "\"";
+        QTest::newRow("open single") << "it's" << open << "'";
+        QTest::newRow("trailing backslash") << "gamescope \\" << open << "\\";
+    }
+
+    void commandPrefixIsCheckedLikeAShell()
+    {
+        QFETCH(QString, prefix);
+        QFETCH(int, problem);
+        QFETCH(QString, detail);
+        const SettingsIssue issue = Settings::checkCommandPrefix(prefix);
+        QCOMPARE(int(issue.problem), problem);
+        QCOMPARE(issue.detail, detail);
+    }
+
+    void commandPrefixSplitsIntoWords()
+    {
+        QCOMPARE(Settings::splitCommandPrefix("env \"A B=1\" 'x y' z\\ w --"),
+                 (QStringList{"env", "A B=1", "x y", "z w", "--"}));
+        QCOMPARE(Settings::splitCommandPrefix("a \"\" b"), (QStringList{"a", "", "b"}));
+        QVERIFY(Settings::splitCommandPrefix("   ").isEmpty());
+    }
+
+    void environmentIsCheckedLineByLine_data()
+    {
+        QTest::addColumn<QString>("text");
+        QTest::addColumn<int>("problem");
+        QTest::addColumn<int>("line");
+        QTest::addColumn<QString>("detail");
+        using P = SettingsIssue::Problem;
+        QTest::newRow("empty") << "" << int(P::None) << 0 << "";
+        QTest::newRow("two") << "DXVK_HUD=fps\nMESA_VK_WSI_PRESENT_MODE=mailbox" << int(P::None) << 0 << "";
+        QTest::newRow("comments and blanks") << "# off for now\n\n  A=1  \n#B=2" << int(P::None) << 0 << "";
+        QTest::newRow("empty value") << "A=" << int(P::None) << 0 << "";
+        QTest::newRow("no equals") << "A=1\nFOO" << int(P::BadVariableLine) << 2 << "FOO";
+        QTest::newRow("no name") << "=x" << int(P::BadVariableLine) << 1 << "=x";
+        QTest::newRow("bad name") << "1X=2" << int(P::BadVariableName) << 1 << "1X";
+        QTest::newRow("space in name") << "MY VAR=2" << int(P::BadVariableName) << 1 << "MY VAR";
+        QTest::newRow("reserved") << "A=1\n\nHOME=/tmp" << int(P::ReservedVariable) << 3 << "HOME";
+        QTest::newRow("xdg") << "XDG_CONFIG_HOME=/x" << int(P::ReservedVariable) << 1 << "XDG_CONFIG_HOME";
+        QTest::newRow("twice") << "A=1\nA=2" << int(P::DuplicateVariable) << 2 << "A";
+    }
+
+    void environmentIsCheckedLineByLine()
+    {
+        QFETCH(QString, text);
+        QFETCH(int, problem);
+        QFETCH(int, line);
+        QFETCH(QString, detail);
+        const SettingsIssue issue = Settings::checkEnvironment(text);
+        QCOMPARE(int(issue.problem), problem);
+        QCOMPARE(issue.line, line);
+        QCOMPARE(issue.detail, detail);
+    }
+
+    void aValidChangeAppliesAndIsWrittenOnce()
+    {
+        FakeBackend backend;
+        Settings &settings = *backend.settings();
+        QSignalSpy changed(&settings, &Settings::changed);
+        QVERIFY(settings.change(Settings::Field::Region, "us").ok());
+        QCOMPARE(settings.region(), QString("us"));
+        QCOMPARE(backend.writtenSettings().size(), 1);
+        QCOMPARE(backend.writtenSettings().last().region, QString("us"));
+        QCOMPARE(settings.saveState(), Settings::SaveState::Saved);
+        QCOMPARE(settings.saveCount(), 1);
+        // The same value again changes and writes nothing.
+        QVERIFY(settings.change(Settings::Field::Region, "us").ok());
+        QCOMPARE(backend.writtenSettings().size(), 1);
+        QCOMPARE(changed.count(), 1);
+        // Every field, by its type.
+        QVERIFY(settings.change(Settings::Field::GameLocale, "plPL").ok());
+        QVERIFY(settings.change(Settings::Field::UpdateBeforePlaying, false).ok());
+        QVERIFY(settings.change(Settings::Field::GraphicsQuality, int(SettingsValues::GraphicsQuality::High)).ok());
+        QVERIFY(settings.change(Settings::Field::FrameRateLimit, 144).ok());
+        QVERIFY(settings.change(Settings::Field::VSync, false).ok());
+        QVERIFY(settings.change(Settings::Field::CommandPrefix, "  gamescope -f --  ").ok());
+        QVERIFY(settings.change(Settings::Field::Environment, "DXVK_HUD=fps").ok());
+        QVERIFY(settings.change(Settings::Field::CloseOnLaunch, true).ok());
+        QVERIFY(settings.change(Settings::Field::Illustration, "table").ok());
+        QVERIFY(settings.change(Settings::Field::Firelight, false).ok());
+        QCOMPARE(backend.writtenSettings().size(), 11);
+        SettingsValues expected;
+        expected.region = "us";
+        expected.gameLocale = "plPL";
+        expected.updateBeforePlaying = false;
+        expected.graphicsQuality = SettingsValues::GraphicsQuality::High;
+        expected.frameRateLimit = 144;
+        expected.vsync = false;
+        expected.commandPrefix = "gamescope -f --";
+        expected.environment = "DXVK_HUD=fps";
+        expected.closeOnLaunch = true;
+        expected.illustration = "table";
+        expected.firelight = false;
+        QVERIFY(backend.writtenSettings().last() == expected);
+    }
+
+    void anInvalidChangeIsRefusedAsAValue()
+    {
+        FakeBackend backend;
+        Settings &settings = *backend.settings();
+        using P = SettingsIssue::Problem;
+        QCOMPARE(settings.change(Settings::Field::Region, "cn").problem, P::UnknownChoice);
+        QCOMPARE(settings.change(Settings::Field::GameLocale, "xxXX").problem, P::UnknownChoice);
+        QCOMPARE(settings.change(Settings::Field::GraphicsQuality, 3).problem, P::UnknownChoice);
+        QCOMPARE(settings.change(Settings::Field::FrameRateLimit, 75).problem, P::UnknownChoice);
+        QCOMPARE(settings.change(Settings::Field::VSync, "yes").problem, P::UnknownChoice);
+        QCOMPARE(settings.change(Settings::Field::Illustration, "castle").problem, P::UnknownChoice);
+        QSignalSpy issues(&settings, &Settings::issuesChanged);
+        const SettingsIssue issue = settings.change(Settings::Field::Environment, "USER=me");
+        QCOMPARE(issue.problem, P::ReservedVariable);
+        QCOMPARE(settings.environmentIssue(), issue);
+        QCOMPARE(issues.count(), 1);
+        QVERIFY(settings.values() == SettingsValues{});
+        QVERIFY(backend.writtenSettings().isEmpty());
+        // A good value clears the field's issue.
+        QVERIFY(settings.change(Settings::Field::Environment, "LANG=C").ok());
+        QVERIFY(settings.environmentIssue().ok());
+        // check() says the same without changing anything.
+        QCOMPARE(settings.check(Settings::Field::CommandPrefix, "a 'b").problem, P::UnbalancedQuote);
+        QVERIFY(settings.commandPrefixIssue().ok());
+    }
+
+    void aFailedWriteKeepsTheValueAndCanBeRetried()
+    {
+        FakeBackend backend;
+        Settings &settings = *backend.settings();
+        QCOMPARE(backend.apply({{"settings", QJsonObject{{"failWrites", "disk full"}}}}), QString());
+        QVERIFY(settings.change(Settings::Field::Region, "kr").ok());
+        QCOMPARE(settings.region(), QString("kr"));
+        QCOMPARE(settings.saveState(), Settings::SaveState::Failed);
+        QCOMPARE(settings.saveError(), QString("disk full"));
+        QVERIFY(!settings.retrySave());
+        QCOMPARE(backend.apply({{"settings", QJsonObject{{"failWrites", ""}}}}), QString());
+        QVERIFY(settings.retrySave());
+        QCOMPARE(settings.saveState(), Settings::SaveState::Saved);
+        QCOMPARE(backend.writtenSettings().size(), 1);
+        QCOMPARE(backend.writtenSettings().last().region, QString("kr"));
+        QVERIFY(!settings.retrySave());
+    }
+
+    void anUnreadableFileIsNotOverwritten()
+    {
+        // Task 39, criterion 3: the defaults are used, and nothing is written
+        // until the user asks, so a file the user may still repair survives.
+        FakeBackend backend;
+        Settings &settings = *backend.settings();
+        QCOMPARE(backend.apply({{"settings", QJsonObject{{"unreadable", "settings.json: line 4: bad value"}}}}), QString());
+        QCOMPARE(settings.saveState(), Settings::SaveState::Unreadable);
+        QVERIFY(settings.values() == SettingsValues{});
+        QVERIFY(settings.change(Settings::Field::Region, "us").ok());
+        QVERIFY(settings.change(Settings::Field::VSync, false).ok());
+        QCOMPARE(settings.region(), QString("us"));
+        QVERIFY(backend.writtenSettings().isEmpty());
+        QCOMPARE(settings.saveState(), Settings::SaveState::Unreadable);
+        QVERIFY(!settings.retrySave());
+        QVERIFY(settings.replaceUnreadable());
+        QCOMPARE(backend.writtenSettings().size(), 1);
+        QCOMPARE(backend.writtenSettings().last().region, QString("us"));
+        QCOMPARE(settings.saveState(), Settings::SaveState::Saved);
+    }
+
+    void gameLanguagesHaveTheirOwnNames()
+    {
+        FakeBackend backend;
+        const Settings &settings = *backend.settings();
+        QCOMPARE(settings.gameLocales().size(), 15);
+        QSet<QString> names;
+        for (const QString &code : settings.gameLocales()) {
+            const QString name = settings.localeName(code);
+            QVERIFY2(name != code && !name.isEmpty(), qPrintable(code));
+            QVERIFY2(name.at(0) == name.at(0).toUpper(), qPrintable(name));
+            names.insert(name);
+        }
+        QCOMPARE(names.size(), 15);
+        QCOMPARE(settings.localeName("deDE"), QString("Deutsch"));
+        // Qt's own names already tell the variants apart ("British
+        // English", "American English"), so no country is added.
+        QVERIFY(settings.localeName("enGB") != settings.localeName("enUS"));
+        QVERIFY(settings.localeName("esES") != settings.localeName("esMX"));
+        for (const QString &code : settings.gameLocales())
+            QVERIFY2(!settings.localeName(code).contains("("), qPrintable(settings.localeName(code)));
+    }
+
     // ---- The window, driven like a user would
 
     void keyboardTakesItFromNothingToPlaying()
@@ -562,7 +956,7 @@ private slots:
 
         QTRY_COMPARE(fixture.text("primaryButton"), QString("Install"));
         QTRY_VERIFY(fixture.item("primaryButton")->hasActiveFocus());
-        QCOMPARE(fixture.text("headline"), QString("Hearthstone is not installed"));
+        QCOMPARE(fixture.text("headline"), QString("Welcome to Tavern"));
         fixture.key(Qt::Key_Space);
         // One press, one install: the focused button and the shortcut do not
         // both fire.
@@ -570,8 +964,8 @@ private slots:
         QTRY_COMPARE(fixture.text("primaryButton"), QString("Cancel"));
         QTRY_VERIFY(fixture.shown("progress"));
         QTRY_VERIFY(fixture.text("progressPercent") != "0%");
-        // The secondary row offers the login while the install runs.
-        QVERIFY(fixture.shown("secondaryL"));
+        // The login is offered as a button while the install runs.
+        QVERIFY(fixture.shown("logInButton"));
 
         QTRY_COMPARE(fixture.text("primaryButton"), QString("Log in"));
         QVERIFY(!fixture.shown("progress"));
@@ -585,7 +979,7 @@ private slots:
         QTRY_COMPARE(fixture.text("headline"), QString("Hearthstone is running"));
         QCOMPARE(fixture.text("primaryButton"), QString("Stop"));
         // Quitting under a running game asks first; Esc stays.
-        fixture.key(Qt::Key_Q);
+        fixture.key(Qt::Key_Q, Qt::ControlModifier);
         QTRY_VERIFY(fixture.popupOpen("quitDialog"));
         QCOMPARE(quit.count(), 0);
         QVERIFY(fixture.text("quitBody").contains("running"));
@@ -628,6 +1022,66 @@ private slots:
         QCOMPARE(fixture.backend.calls(), (QStringList{"install", "logIn", "cancelInstall", "install", "verify", "logOut"}));
     }
 
+    void theMouseAloneReachesEveryAction()
+    {
+        // Decision 11: every action is a visible button. From nothing to
+        // playing and back, by clicks only.
+        Fixture fixture;
+        QCOMPARE(fixture.backend.loadFile(sourceRoot + "/tests/app/scripts/flow.json"), QString());
+        fixture.backend.begin();
+        QVERIFY(fixture.load());
+        QTRY_COMPARE(fixture.text("primaryButton"), QString("Install"));
+        fixture.click("primaryButton");
+        QTRY_VERIFY(fixture.shown("logInButton"));
+        fixture.click("logInButton");
+        QTRY_COMPARE(fixture.backend.loginState(), Backend::LoginState::LoggedIn);
+        QTRY_COMPARE(fixture.text("primaryButton"), QString("Play"));
+        QVERIFY(fixture.shown("verifyButton"));
+        QVERIFY(fixture.shown("logOutButton"));
+        QVERIFY(!fixture.shown("logInButton"));
+        fixture.click("verifyButton");
+        QCOMPARE(fixture.backend.calls().last(), QString("verify"));
+        QTRY_COMPARE(fixture.backend.installState(), Backend::InstallState::Installed);
+        QTRY_COMPARE(fixture.text("primaryButton"), QString("Play"));
+        fixture.click("primaryButton");
+        QTRY_COMPARE(fixture.text("primaryButton"), QString("Stop"));
+        // Nothing may touch the install or the login under a running game.
+        QVERIFY(!fixture.shown("verifyButton"));
+        QVERIFY(!fixture.shown("logOutButton"));
+        fixture.click("primaryButton");
+        QTRY_COMPARE(fixture.text("primaryButton"), QString("Play"));
+        fixture.click("logOutButton");
+        QTRY_COMPARE(fixture.text("primaryButton"), QString("Log in"));
+        QCOMPARE(fixture.backend.calls(), (QStringList{"install", "logIn", "verify", "play", "stop", "logOut"}));
+    }
+
+    void shortcutsLiveInTooltipsAndTheListOnly()
+    {
+        Fixture fixture;
+        QCOMPARE(fixture.backend.apply({{"set", QJsonObject{{"install", "Installed"}, {"login", "LoggedIn"}}}}), QString());
+        QVERIFY(fixture.load());
+        QCOMPARE(fixture.item("primaryButton")->property("toolTipText").toString(), QString("Shortcut: P"));
+        QCOMPARE(fixture.item("verifyButton")->property("toolTipText").toString(), QString("Shortcut: V"));
+        QCOMPARE(fixture.item("logOutButton")->property("toolTipText").toString(), QString("Shortcut: Shift+L"));
+        QCOMPARE(fixture.item("settingsButton")->property("toolTipText").toString(), QString("Shortcut: Ctrl+,"));
+        // No key cap is drawn anywhere in the window itself.
+        for (QQuickItem *item : drawnItems(fixture.window))
+            QVERIFY2(!isQmlType(item, "KeyCap"), "a key cap outside the shortcut list");
+        // Hovering shows the tooltip.
+        QQuickItem *primary = fixture.item("primaryButton");
+        QTest::mouseMove(fixture.window, sceneBox(primary).center().toPoint());
+        QTRY_VERIFY(primary->property("hovered").toBool());
+        auto tooltipShown = [&fixture] {
+            for (QQuickItem *item : drawnItems(fixture.window))
+                if (isText(item) && insideOverlay(item) && item->property("text").toString() == "Shortcut: P")
+                    return true;
+            return false;
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(tooltipShown(), 3000);
+        // And no Quit button: closing is the window's job.
+        QVERIFY(!fixture.item("quitButton"));
+    }
+
     void mouseAndFocusReachTheSecondaryActions()
     {
         Fixture fixture;
@@ -637,21 +1091,16 @@ private slots:
                  QString());
         QVERIFY(fixture.load());
         QTRY_VERIFY(fixture.item("primaryButton")->hasActiveFocus());
-        QVERIFY(fixture.shown("secondaryV"));
-        QVERIFY(fixture.shown("secondaryShiftL"));
-        QVERIFY(!fixture.shown("secondaryL"));
-
         // Tab moves the focus off the main action; Space then presses the
         // focused button, not the main one.
         fixture.key(Qt::Key_Tab);
         QTRY_VERIFY(!fixture.item("primaryButton")->hasActiveFocus());
         QQuickItem *focused = fixture.window->activeFocusItem();
         QVERIFY(focused && focused->property("isActionButton").toBool());
-        fixture.item("secondaryV")->forceActiveFocus(Qt::TabFocusReason);
+        fixture.item("verifyButton")->forceActiveFocus(Qt::TabFocusReason);
         fixture.key(Qt::Key_Space);
         QCOMPARE(fixture.backend.calls(), QStringList{"verify"});
         QTRY_COMPARE(fixture.text("primaryButton"), QString("Play"));
-
         fixture.click("primaryButton");
         QCOMPARE(fixture.backend.calls(), (QStringList{"verify", "play"}));
     }
@@ -673,32 +1122,44 @@ private slots:
         fixture.key(Qt::Key_Escape);
         QTRY_VERIFY(fixture.popupGone("shortcutOverlay"));
         QVERIFY(fixture.backend.calls().isEmpty());
+        // The small ? button opens it, its close button closes it.
         fixture.click("shortcutsButton");
         QTRY_VERIFY(fixture.popupOpen("shortcutOverlay"));
+        fixture.settle();
+        fixture.click("closeShortcutsButton");
+        QTRY_VERIFY(fixture.popupGone("shortcutOverlay"));
     }
 
     void quitDuringAnInstallAsksAndCanConfirm()
     {
-        Fixture fixture;
-        QCOMPARE(fixture.backend.apply({{"set", QJsonObject{{"install", "Installing"}}}}), QString());
-        QVERIFY(fixture.load());
-        QSignalSpy quit(fixture.engine.get(), &QQmlEngine::quit);
-        fixture.click("quitButton");
-        QTRY_VERIFY(fixture.popupOpen("quitDialog"));
-        QCOMPARE(fixture.text("quitBody"), QString("Tavern is installing the game. Quitting stops the install."));
-        fixture.key(Qt::Key_Return);
-        QCOMPARE(quit.count(), 1);
-        // The compositor's close button asks the same question; after a
-        // confirmed quit it no longer does.
+        {
+            Fixture fixture;
+            QCOMPARE(fixture.backend.apply({{"set", QJsonObject{{"install", "Installing"}}}}), QString());
+            QVERIFY(fixture.load());
+            QSignalSpy quit(fixture.engine.get(), &QQmlEngine::quit);
+            // The window's close button asks.
+            QVERIFY(!fixture.window->close());
+            QTRY_VERIFY(fixture.popupOpen("quitDialog"));
+            QCOMPARE(fixture.text("quitBody"), QString("Tavern is installing the game. Quitting stops the install."));
+            fixture.key(Qt::Key_Return);
+            QCOMPARE(quit.count(), 1);
+        }
+        // Stay, by mouse, keeps Tavern open. (One window at a time: two
+        // windows' application shortcuts would be ambiguous.)
         Fixture second;
         QCOMPARE(second.backend.apply({{"set", QJsonObject{{"install", "Verifying"}}}}), QString());
         QVERIFY(second.load());
-        QVERIFY(!second.window->close());
+        QSignalSpy quitSecond(second.engine.get(), &QQmlEngine::quit);
+        second.key(Qt::Key_Q, Qt::ControlModifier);
         QTRY_VERIFY(second.popupOpen("quitDialog"));
+        second.settle();
+        second.click("stayButton");
+        QTRY_VERIFY(second.popupGone("quitDialog"));
+        QCOMPARE(quitSecond.count(), 0);
         QVERIFY(second.window->isVisible());
     }
 
-    void errorIsShownAndDismissed()
+    void errorIsShownWithItsRemedy()
     {
         Fixture fixture;
         QCOMPARE(fixture.backend.loadFile(sourceRoot + "/tests/app/scripts/failing-install.json"), QString());
@@ -709,13 +1170,303 @@ private slots:
         fixture.key(Qt::Key_Space);
         QTRY_VERIFY(fixture.shown("errorPanel"));
         QCOMPARE(fixture.text("errorTitle"), QString("Tavern could not reach Blizzard's servers."));
+        QCOMPARE(fixture.text("errorAdvice"), QString("Check your internet connection, then try again."));
+        // The main button is the retry; the engine's message waits behind
+        // "Show details".
+        QCOMPARE(fixture.text("primaryButton"), QString("Try again"));
+        QVERIFY(!fixture.shown("errorFixButton"));
+        QVERIFY(!fixture.shown("errorMessage"));
+        fixture.click("errorDetailsButton");
+        QTRY_VERIFY(fixture.shown("errorMessage"));
         QVERIFY(fixture.text("errorMessage").contains("level3.blizzard.com"));
-        QCOMPARE(fixture.text("errorAdvice"), QString("Check the internet connection, then try again."));
-        // The install is offered again as the way to retry.
-        QCOMPARE(fixture.text("primaryButton"), QString("Install"));
+        QCOMPARE(fixture.text("errorDetailsButton"), QString("Hide details"));
         fixture.key(Qt::Key_Escape);
         QTRY_VERIFY(!fixture.shown("errorPanel"));
-        QCOMPARE(fixture.backend.calls(), QStringList{"install"});
+        QCOMPARE(fixture.text("primaryButton"), QString("Install"));
+        // Try again runs the same action.
+        fixture.click("primaryButton");
+        QTRY_VERIFY(fixture.shown("errorPanel"));
+        QVERIFY(!fixture.shown("errorMessage"));
+        fixture.click("dismissErrorButton");
+        QTRY_VERIFY(!fixture.shown("errorPanel"));
+        QCOMPARE(fixture.backend.calls(), (QStringList{"install", "install"}));
+    }
+
+    void damagedFilesOfferACheck()
+    {
+        Fixture fixture;
+        QCOMPARE(fixture.backend.loadFile(sourceRoot + "/tests/app/scripts/flow.json"), QString());
+        QCOMPARE(fixture.backend.apply({{"set", QJsonObject{{"install", "Installed"}, {"login", "LoggedIn"}}},
+                                        {"error", QJsonObject{{"kind", "Damaged"}, {"message", "base-global-0.unity3d: MD5 mismatch"}}}}),
+                 QString());
+        QVERIFY(fixture.load());
+        QCOMPARE(fixture.text("primaryButton"), QString("Play"));
+        QCOMPARE(fixture.text("errorFixButton"), QString("Check files"));
+        fixture.click("errorFixButton");
+        QCOMPARE(fixture.backend.calls(), QStringList{"verify"});
+        QTRY_VERIFY(!fixture.shown("errorPanel"));
+    }
+
+    void aFailedStartOffersTheSettings()
+    {
+        Fixture fixture;
+        QCOMPARE(fixture.backend.apply({{"set", QJsonObject{{"install", "Installed"}, {"login", "LoggedIn"}}},
+                                        {"error", QJsonObject{{"kind", "Launch"}, {"message", "gamescope: not found"}}}}),
+                 QString());
+        QVERIFY(fixture.load());
+        QCOMPARE(fixture.text("primaryButton"), QString("Try again"));
+        QCOMPARE(fixture.text("errorFixButton"), QString("Open settings"));
+        fixture.click("errorFixButton");
+        QTRY_VERIFY(fixture.shown("settingsPage"));
+        QTRY_VERIFY(!fixture.shown("mainPage"));
+    }
+
+    void settingsByMouseAlone()
+    {
+        Fixture fixture;
+        QCOMPARE(fixture.backend.apply({{"set", QJsonObject{{"install", "Installed"}, {"login", "LoggedIn"}}}}), QString());
+        QVERIFY(fixture.load());
+        QCOMPARE(fixture.item("illustrationImage")->property("source").toUrl().fileName(), QString("fireside.png"));
+        fixture.click("settingsButton");
+        QTRY_VERIFY(fixture.shown("settingsPage"));
+        fixture.settle();
+        QCOMPARE(fixture.text("saveStatusText"), QString("Changes are saved as you make them"));
+
+        fixture.click("regionChoice-us");
+        QCOMPARE(fixture.settings().region(), QString("us"));
+        QCOMPARE(fixture.text("saveStatusText"), QString("Saved"));
+        QVERIFY(!fixture.shown("qualityWarning"));
+        fixture.click(qPrintable(QString("qualityChoice-%1").arg(int(SettingsValues::GraphicsQuality::High))));
+        QCOMPARE(fixture.settings().graphicsQuality(), int(SettingsValues::GraphicsQuality::High));
+        QTRY_VERIFY(fixture.shown("qualityWarning"));
+        for (const char *name : {"updateBeforePlayingSwitch", "vsyncSwitch"}) {
+            reveal(fixture, name);
+            fixture.click(name);
+        }
+        QVERIFY(!fixture.settings().updateBeforePlaying());
+        QVERIFY(!fixture.settings().vsync());
+        reveal(fixture, "closeOnLaunchSwitch");
+        fixture.click("closeOnLaunchSwitch");
+        QVERIFY(fixture.settings().closeOnLaunch());
+        reveal(fixture, "illustration-table");
+        fixture.click("illustration-table");
+        QCOMPARE(fixture.settings().illustration(), QString("table"));
+        reveal(fixture, "firelightSwitch");
+        fixture.click("firelightSwitch");
+        QVERIFY(!fixture.settings().firelight());
+        // The language list opens by mouse and an entry is clicked.
+        reveal(fixture, "localeChoice");
+        fixture.click("localeChoice");
+        QQuickItem *entry = nullptr;
+        auto findEntry = [&] {
+            for (QQuickItem *item : drawnItems(fixture.window))
+                if (isText(item) && insideOverlay(item) && item->property("text").toString() == "Fran\u00e7ais")
+                    entry = item;
+            return entry != nullptr;
+        };
+        QTRY_VERIFY(findEntry());
+        fixture.settle();
+        QTest::mouseClick(fixture.window, Qt::LeftButton, Qt::NoModifier, sceneBox(entry).center().toPoint());
+        QTRY_COMPARE(fixture.settings().gameLocale(), QString("frFR"));
+        QCOMPARE(fixture.backend.writtenSettings().size(), 8);
+
+        fixture.click("backButton");
+        QTRY_VERIFY(fixture.shown("mainPage"));
+        QTRY_COMPARE(fixture.item("illustrationImage")->property("source").toUrl().fileName(), QString("table.png"));
+        QCOMPARE(fixture.text("versionLine").contains("Americas"), true);
+    }
+
+    void settingsByKeyboardAlone()
+    {
+        Fixture fixture;
+        QCOMPARE(fixture.backend.apply({{"set", QJsonObject{{"install", "Installed"}, {"login", "LoggedIn"}}}}), QString());
+        QVERIFY(fixture.load());
+        fixture.key(Qt::Key_Comma, Qt::ControlModifier);
+        QTRY_VERIFY(fixture.shown("settingsPage"));
+        QTRY_VERIFY(fixture.focused("backButton"));
+
+        // Tab walks every control of the page, each scrolled into view when
+        // it gets the focus.
+        const QStringList expected{
+            "regionChoice-eu", "regionChoice-us", "regionChoice-kr", "localeChoice", "updateBeforePlayingSwitch",
+            "qualityChoice-0", "qualityChoice-1", "qualityChoice-2", "frameRateChoice", "vsyncSwitch",
+            "commandPrefixField", "environmentField", "closeOnLaunchSwitch", "illustration-fireside",
+            "illustration-hearth", "illustration-table", "firelightSwitch"};
+        QStringList seen;
+        QQuickItem *flick = fixture.item("settingsFlick");
+        for (int step = 0; step < 40; ++step) {
+            fixture.key(Qt::Key_Tab);
+            QTest::qWait(10);
+            for (const QString &name : expected)
+                if (fixture.focused(qPrintable(name)) && !seen.contains(name)) {
+                    seen.append(name);
+                    QQuickItem *item = fixture.item(qPrintable(name));
+                    const QRectF box = sceneBox(item);
+                    const QRectF view = sceneBox(flick);
+                    QVERIFY2(box.top() >= view.top() - 1 && box.bottom() <= view.bottom() + 1,
+                             qPrintable(name + " has the focus but is out of view"));
+                }
+        }
+        for (const QString &name : expected)
+            QVERIFY2(seen.contains(name), qPrintable("Tab never reaches " + name));
+
+        // And Space, arrows and typing operate them.
+        auto focusOn = [&](const char *name) {
+            for (int step = 0; step < 40 && !fixture.focused(name); ++step)
+                fixture.key(Qt::Key_Tab);
+            QVERIFY2(fixture.focused(name), name);
+        };
+        focusOn("regionChoice-kr");
+        fixture.key(Qt::Key_Space);
+        QCOMPARE(fixture.settings().region(), QString("kr"));
+        focusOn("localeChoice");
+        fixture.key(Qt::Key_Down);
+        QCOMPARE(fixture.settings().gameLocale(), QString("esES"));
+        focusOn("updateBeforePlayingSwitch");
+        fixture.key(Qt::Key_Space);
+        QVERIFY(!fixture.settings().updateBeforePlaying());
+        focusOn("frameRateChoice");
+        fixture.key(Qt::Key_Down);
+        QCOMPARE(fixture.settings().frameRateLimit(), 30);
+        focusOn("commandPrefixField");
+        fixture.type("mangohud");
+        fixture.key(Qt::Key_Tab);
+        QCOMPARE(fixture.settings().commandPrefix(), QString("mangohud"));
+        QVERIFY(fixture.focused("environmentField"));
+        fixture.type("DXVK_HUD=fps");
+        fixture.key(Qt::Key_Tab);
+        QCOMPARE(fixture.settings().environment(), QString("DXVK_HUD=fps"));
+        // A ? typed into a field is text, not the shortcut list.
+        focusOn("commandPrefixField");
+        fixture.type("?");
+        fixture.settle();
+        QVERIFY(!fixture.popupOpen("shortcutOverlay"));
+        QCOMPARE(fixture.item("commandPrefixField")->property("text").toString(), QString("mangohud?"));
+        fixture.key(Qt::Key_Backspace);
+        fixture.key(Qt::Key_Tab);
+        focusOn("illustration-hearth");
+        fixture.key(Qt::Key_Space);
+        QCOMPARE(fixture.settings().illustration(), QString("hearth"));
+        // Typing a letter in a field is text, never a shortcut.
+        QVERIFY(fixture.backend.calls().isEmpty());
+        QCOMPARE(fixture.backend.writtenSettings().size(), 7);
+
+        fixture.key(Qt::Key_Escape);
+        QTRY_VERIFY(fixture.shown("mainPage"));
+        QTRY_VERIFY(fixture.item("primaryButton")->hasActiveFocus());
+    }
+
+    void settingsSayWhatTheyRefuse()
+    {
+        Fixture fixture;
+        QVERIFY(fixture.load());
+        fixture.click("settingsButton");
+        QTRY_VERIFY(fixture.shown("settingsPage"));
+        reveal(fixture, "commandPrefixField");
+        fixture.click("commandPrefixField");
+        fixture.type("gamescope \"-f");
+        // Said while typing, and not written when the field is left.
+        QTRY_VERIFY(fixture.shown("commandPrefixProblem"));
+        QCOMPARE(fixture.text("commandPrefixProblem"),
+                 QString("A quote (\") is opened but never closed. Not saved until it is fixed."));
+        fixture.key(Qt::Key_Tab);
+        QVERIFY(fixture.settings().commandPrefix().isEmpty());
+        QVERIFY(fixture.backend.writtenSettings().isEmpty());
+        QVERIFY(fixture.shown("commandPrefixProblem"));
+
+        fixture.type("HOME=/tmp");
+        fixture.key(Qt::Key_Tab);
+        QTRY_VERIFY(fixture.shown("environmentProblem"));
+        QCOMPARE(fixture.text("environmentProblem"),
+                 QString("Line 1: Tavern sets HOME for the game itself. Not saved until it is fixed."));
+        QVERIFY(fixture.backend.writtenSettings().isEmpty());
+
+        fixture.item("commandPrefixField")->setProperty("text", "gamescope -f --");
+        QMetaObject::invokeMethod(fixture.item("commandPrefixField"), "editingFinished");
+        QTRY_VERIFY(!fixture.shown("commandPrefixProblem"));
+        QCOMPARE(fixture.settings().commandPrefix(), QString("gamescope -f --"));
+        QCOMPARE(fixture.backend.writtenSettings().size(), 1);
+    }
+
+    void settingsSayWhenTheyAreNotSaved()
+    {
+        Fixture fixture;
+        QCOMPARE(fixture.backend.apply({{"settings", QJsonObject{{"failWrites", "cannot replace settings.json: No space left on device"}}}}),
+                 QString());
+        QVERIFY(fixture.load());
+        fixture.click("settingsButton");
+        QTRY_VERIFY(fixture.shown("settingsPage"));
+        fixture.settle();
+        QVERIFY(!fixture.shown("saveFailedNotice"));
+        fixture.click("regionChoice-us");
+        QCOMPARE(fixture.settings().region(), QString("us"));
+        QTRY_VERIFY(fixture.shown("saveFailedNotice"));
+        QCOMPARE(fixture.text("saveStatusText"), QString("Not saved"));
+        fixture.click("saveFailedNoticeDetails");
+        QCOMPARE(fixture.backend.apply({{"settings", QJsonObject{{"failWrites", ""}}}}), QString());
+        fixture.click("saveFailedNoticeAction");
+        QTRY_VERIFY(!fixture.shown("saveFailedNotice"));
+        QCOMPARE(fixture.text("saveStatusText"), QString("Saved"));
+        QCOMPARE(fixture.backend.writtenSettings().size(), 1);
+    }
+
+    void anUnreadableSettingsFileWaitsForTheUser()
+    {
+        Fixture fixture;
+        QCOMPARE(fixture.backend.apply({{"settings", QJsonObject{{"unreadable", "settings.json: line 4: bad value"}}}}),
+                 QString());
+        QVERIFY(fixture.load());
+        fixture.click("settingsButton");
+        QTRY_VERIFY(fixture.shown("settingsPage"));
+        fixture.settle();
+        QVERIFY(fixture.shown("unreadableNotice"));
+        QCOMPARE(fixture.text("saveStatusText"), QString("Not saving"));
+        fixture.click("regionChoice-kr");
+        QCOMPARE(fixture.settings().region(), QString("kr"));
+        QVERIFY(fixture.backend.writtenSettings().isEmpty());
+        fixture.click("unreadableNoticeAction");
+        QTRY_VERIFY(!fixture.shown("unreadableNotice"));
+        QCOMPARE(fixture.backend.writtenSettings().size(), 1);
+        QCOMPARE(fixture.backend.writtenSettings().last().region, QString("kr"));
+    }
+
+    void closeOnLaunchQuitsWhenTheGameIsUp()
+    {
+        Fixture fixture;
+        QCOMPARE(fixture.backend.loadFile(sourceRoot + "/tests/app/scripts/flow.json"), QString());
+        QCOMPARE(fixture.backend.apply({{"set", QJsonObject{{"install", "Installed"}, {"login", "LoggedIn"}}},
+                                        {"settings", QJsonObject{{"values", QJsonObject{{"closeOnLaunch", true}}}}}}),
+                 QString());
+        QVERIFY(fixture.load());
+        QSignalSpy quit(fixture.engine.get(), &QQmlEngine::quit);
+        fixture.key(Qt::Key_P);
+        QTRY_COMPARE(fixture.backend.gameState(), Backend::GameState::Running);
+        QTRY_COMPARE(quit.count(), 1);
+        // No question: the game is meant to outlive the window here.
+        QVERIFY(!fixture.popupOpen("quitDialog"));
+    }
+
+    void thePictureFollowsTheStateAndIsSharp()
+    {
+        Fixture fixture;
+        QCOMPARE(fixture.backend.apply({{"set", QJsonObject{{"install", "Installed"}, {"login", "LoggedIn"}}}}), QString());
+        QVERIFY(fixture.load());
+        QQuickItem *image = fixture.item("illustrationImage");
+        // The full-size file, drawn at half its pixels at the default size:
+        // one image pixel per device pixel at scale 2.
+        QCOMPARE(image->property("sourceSize").toSize(), QSize(1600, 900));
+        QCOMPARE(image->size(), QSizeF(800, 450));
+        QCOMPARE(image->opacity(), 1.0);
+        QVERIFY(fixture.item("firelight")->isVisible());
+        QCOMPARE(fixture.backend.apply({{"set", QJsonObject{{"game", "Running"}}}}), QString());
+        // Dimmed while the game runs, and the fire rests.
+        QTRY_VERIFY(image->opacity() < 0.5);
+        QVERIFY(!fixture.item("firelight")->isVisible());
+        QCOMPARE(fixture.backend.apply({{"set", QJsonObject{{"game", "Stopped"}}},
+                                        {"settings", QJsonObject{{"values", QJsonObject{{"firelight", false}}}}}}),
+                 QString());
+        QTRY_COMPARE(image->opacity(), 1.0);
+        QVERIFY(!fixture.item("firelight")->isVisible());
     }
 
     void languageAndAccentFollowLive()
@@ -727,9 +1478,11 @@ private slots:
                  QString());
         QVERIFY(fixture.load());
         QCOMPARE(fixture.text("primaryButton"), QString("Cancel"));
-        QCOMPARE(fixture.text("progressFirstLine"), QString("2.1 GB of 5.3 GB at 18.4 MB/s"));
+        QCOMPARE(fixture.text("progressPercent"), QString("40%"));
+        QCOMPARE(fixture.text("progressFirstLine"), QString("2.1 GB of 5.3 GB · 18.4 MB/s"));
+        QCOMPARE(fixture.text("progressSecondLine"), QString("4,812 of 12,034 files"));
         // 3.18 GB left at 18.4 MB/s is 173 s, shown as whole minutes.
-        QCOMPARE(fixture.text("progressSecondLine"), QString("4,812 of 12,034 files  \u00b7  3 min left"));
+        QCOMPARE(fixture.text("progressTimeLeft"), QString("About 3 min left"));
 
         QVERIFY(QFile::remove(fixture.dir.path() + "/language"));
         QVERIFY(writeFile(fixture.dir.path() + "/language", "pl\n"));
@@ -738,14 +1491,15 @@ private slots:
         QVERIFY(fixture.text("primaryButton") != "Cancel");
         // Sizes and counts take the Polish separators.
         QCOMPARE(fixture.text("progressFirstLine"),
-                 fixture.tr("%1 at %2/s").arg(fixture.tr("%1 of %2").arg("2,1 GB", "5,3 GB"), "18,4 MB"));
-        QVERIFY(fixture.text("progressSecondLine").contains(QString("12 034")));
+                 fixture.tr("%1 · %2/s").arg(fixture.tr("%1 of %2").arg("2,1 GB", "5,3 GB"), "18,4 MB"));
+        QVERIFY(fixture.text("progressSecondLine").contains(QString("12\u00a0034")));
 
+        QCOMPARE(fixture.backend.apply({{"set", QJsonObject{{"install", "Installed"}, {"login", "LoggedIn"}}}}), QString());
         QQuickItem *fill = fixture.item("primaryFill");
         QVERIFY(fill);
-        QCOMPARE(fill->property("color").value<QColor>(), QColor("#FFD60A"));
-        QVERIFY(writeFile(fixture.dir.path() + "/current/theme/colors.toml", "accent = \"#7aa2f7\"\n"));
-        QTRY_COMPARE(fill->property("color").value<QColor>(), QColor("#7aa2f7"));
+        QTRY_COMPARE(fill->property("color").value<QColor>(), QColor("#FFD60A"));
+        QVERIFY(writeFile(fixture.dir.path() + "/current/theme/colors.toml", "accent = \"#c6d0f5\"\n"));
+        QTRY_COMPARE(fill->property("color").value<QColor>(), QColor("#c6d0f5"));
     }
 
     void rightToLeftMirrorsTheWindow()
@@ -756,60 +1510,70 @@ private slots:
                  QString());
         QVERIFY(fixture.load());
         QCOMPARE(QGuiApplication::layoutDirection(), Qt::RightToLeft);
-        // The shortcuts button sits at the right in English, so at the left
-        // here, and the main button at the right.
-        QTRY_VERIFY(sceneBox(fixture.item("shortcutsButton")).right() < fixture.window->width() / 2);
-        QVERIFY(sceneBox(fixture.item("primaryButton")).left() > fixture.window->width() / 2);
+        const qreal middle = fixture.window->width() / 2;
+        // The buttons of the top bar at the left, the words and the main
+        // button at the right, the picture on the left.
+        QTRY_VERIFY(sceneBox(fixture.item("settingsButton")).right() < middle);
+        QVERIFY(sceneBox(fixture.item("primaryButton")).left() > middle);
+        QQuickItem *headline = fixture.item("headline");
+        QVERIFY(visibleBox(headline, headline->boundingRect()).left() > middle);
+        QVERIFY(sceneBox(fixture.item("illustration")).center().x() < middle);
         fixture.settle();
         saveShot(fixture, "ar-default-ready");
     }
 
-    // ---- Every main state in two languages and two accents: nothing is cut
-    // short, nothing runs into the footer, and the images are saved for the
-    // report when TAVERN_APP_SCREENSHOTS names a directory.
+    // ---- Every state in two languages and two accents: nothing is cut
+    // short, every text reads on what is behind it, every allowed action has
+    // its button, and the images are saved for the report when
+    // TAVERN_APP_SCREENSHOTS names a directory.
 
     void layoutOfEveryState_data()
     {
         QTest::addColumn<QString>("language");
         QTest::addColumn<QString>("accent");
-        QTest::addColumn<int>("radius");
         QTest::addColumn<QString>("tag");
         QTest::addColumn<bool>("smallest");
-        QTest::newRow("en default") << "en" << QString() << -1 << "en-default" << false;
-        QTest::newRow("en alternate") << "en" << "#7aa2f7" << 8 << "en-alternate" << false;
-        QTest::newRow("pl default") << "pl" << QString() << -1 << "pl-default" << false;
-        QTest::newRow("pl alternate") << "pl" << "#7aa2f7" << 8 << "pl-alternate" << false;
-        // The longest language at the smallest size the window allows; checked,
-        // not saved.
-        QTest::newRow("pl smallest") << "pl" << QString() << -1 << "pl-smallest" << true;
+        QTest::addColumn<bool>("save");
+        QTest::newRow("en default") << "en" << QString() << "en-default" << false << true;
+        QTest::newRow("en light") << "en" << "#c6d0f5" << "en-light" << false << true;
+        QTest::newRow("pl default") << "pl" << QString() << "pl-default" << false << true;
+        QTest::newRow("pl light") << "pl" << "#c6d0f5" << "pl-light" << false << true;
+        // Checked, not saved: a dark accent, and the longest language at the
+        // smallest size the window allows.
+        QTest::newRow("en dark") << "en" << "#7a1020" << "en-dark" << false << false;
+        QTest::newRow("pl smallest") << "pl" << QString() << "pl-smallest" << true
+                                     << qEnvironmentVariableIsSet("TAVERN_APP_SMALLEST_SHOTS");
     }
 
     void layoutOfEveryState()
     {
         QFETCH(QString, language);
         QFETCH(QString, accent);
-        QFETCH(int, radius);
         QFETCH(QString, tag);
         QFETCH(bool, smallest);
+        QFETCH(bool, save);
         const QJsonArray states = readJson(sourceRoot + "/tests/app/states.json").value("states").toArray();
-        QCOMPARE(states.size(), 9);
+        QCOMPARE(states.size(), 17);
 
-        Fixture fixture(language, accent, radius);
+        Fixture fixture(language, accent);
         QVERIFY(fixture.load());
-        if (radius >= 0)
-            QTRY_COMPARE_WITH_TIMEOUT(fixture.theme->radius(), radius, 3000);
         QCOMPARE(fixture.theme->accent(), accent.isEmpty() ? QString("#FFD60A") : accent);
         if (smallest) {
             fixture.window->resize(fixture.window->minimumSize());
-            QTRY_COMPARE(fixture.window->size(), QSize(600, 540));
+            QTRY_COMPARE(fixture.window->size(), QSize(760, 600));
         } else {
-            QCOMPARE(fixture.window->size(), QSize(800, 540));
+            QCOMPARE(fixture.window->size(), QSize(960, 600));
         }
 
         for (const QJsonValue value : states) {
             const QJsonObject state = value.toObject();
             const QString name = state.value("name").toString();
+            const QString where = tag + "-" + name;
+
+            // Each state starts from the defaults, on the main page.
             fixture.backend.dismissError();
+            fixture.settings().load({}, FakeBackend::gameLocales());
+            QCOMPARE(fixture.backend.apply({{"settings", QJsonObject{{"failWrites", ""}}}}), QString());
             QJsonObject set = state.value("set").toObject();
             for (const char *key : {"bytesDone", "bytesTotal", "filesDone", "filesTotal", "bytesPerSecond"})
                 if (!set.contains(key))
@@ -817,43 +1581,145 @@ private slots:
             QJsonObject step{{"set", set}};
             if (state.contains("error"))
                 step.insert("error", state.value("error"));
+            if (state.contains("settings"))
+                step.insert("settings", state.value("settings"));
             QCOMPARE(fixture.backend.apply(step), QString());
+
+            const bool settingsPage = state.value("page").toString() == "settings";
+            if (settingsPage) {
+                fixture.key(Qt::Key_Comma, Qt::ControlModifier);
+                QTRY_VERIFY(fixture.shown("settingsPage"));
+            }
+            fixture.settle();
+            if (state.contains("edit")) {
+                const QJsonObject edit = state.value("edit").toObject();
+                QQuickItem *field = fixture.item(qPrintable(edit.value("field").toString()));
+                QVERIFY(field);
+                field->setProperty("text", edit.value("text").toString());
+                QMetaObject::invokeMethod(field, "editingFinished");
+            }
+            if (state.contains("click"))
+                fixture.click(qPrintable(state.value("click").toString()));
+            if (state.contains("reveal"))
+                reveal(fixture, qPrintable(state.value("reveal").toString()));
 
             const QString popup = state.value("popup").toString();
             if (popup == "quit")
-                fixture.key(Qt::Key_Q);
+                fixture.key(Qt::Key_Q, Qt::ControlModifier);
             else if (popup == "shortcuts")
                 fixture.key(Qt::Key_Question);
             if (!popup.isEmpty())
                 QTRY_VERIFY(fixture.popupOpen(popup == "quit" ? "quitDialog" : "shortcutOverlay"));
             fixture.settle();
-
-            const QString where = tag + "-" + name;
-            checkTextFits(fixture.window, where);
-            if (QQuickItem *button = fixture.item("primaryButton"); button->isVisible() && popup.isEmpty())
-                QVERIFY2(button->hasActiveFocus(), qPrintable(where + ": the main action has no focus"));
-            const QRectF status = sceneBox(fixture.item("loginStatus"));
-            const QRectF footer = sceneBox(fixture.item("quitButton"));
-            QVERIFY2(status.bottom() + 8 <= footer.top(), qPrintable(where + ": the content runs into the footer"));
-            if (!smallest)
+            // Saved first, so a failing check below can be looked at.
+            if (save)
                 saveShot(fixture, where);
 
+            checkTextFits(fixture.window, where);
+            const QList<ContrastResult> contrast = measureContrast(fixture.window);
+            QVERIFY(!contrast.isEmpty());
+            for (const ContrastResult &result : contrast)
+                QVERIFY2(result.ratio >= result.required,
+                         qPrintable(QString("%1: \"%2\" has contrast %3, needs %4")
+                                        .arg(where, result.text)
+                                        .arg(result.ratio, 0, 'f', 2)
+                                        .arg(result.required)));
+            // The lowest margin over the requirement, for the report.
+            const auto lowest = std::min_element(contrast.begin(), contrast.end(), [](const auto &a, const auto &b) {
+                return a.ratio / a.required < b.ratio / b.required;
+            });
+            qInfo().noquote() << QString("contrast %1: %2 texts, lowest %3 (needs %4) for %5")
+                                     .arg(where).arg(contrast.size())
+                                     .arg(lowest->ratio, 0, 'f', 2).arg(lowest->required).arg(lowest->text);
+            if (!settingsPage) {
+                // Every action the state allows has a visible button.
+                for (const int action : fixture.backend.allowedActions()) {
+                    if (action == int(fixture.backend.primaryAction()))
+                        QVERIFY2(fixture.shown("primaryButton"), qPrintable(where));
+                    else if (action == int(Backend::Action::Verify) && fixture.shown("errorFixButton"))
+                        QCOMPARE(fixture.text("errorFixButton"), fixture.tr("Check files"));
+                    else
+                        QVERIFY2(fixture.shown(qPrintable(buttonOf(Backend::Action(action)))),
+                                 qPrintable(where + ": no button for " + buttonOf(Backend::Action(action))));
+                }
+                QQuickItem *button = fixture.item("primaryButton");
+                if (button->isEnabled() && popup.isEmpty() && !state.contains("click"))
+                    QVERIFY2(button->hasActiveFocus(), qPrintable(where + ": the main action has no focus"));
+                // The content stays clear of the version line at the foot.
+                const QRectF footer = sceneBox(fixture.item("versionLine"));
+                for (const char *part : {"actions", "errorPanel", "progress"})
+                    if (fixture.shown(part))
+                        QVERIFY2(sceneBox(fixture.item(part)).bottom() + 8 <= footer.top(),
+                                 qPrintable(where + ": " + part + " runs into the foot of the window"));
+            }
             if (!popup.isEmpty()) {
                 fixture.key(popup == "quit" ? Qt::Key_Escape : Qt::Key_Question);
                 QTRY_VERIFY(fixture.popupGone(popup == "quit" ? "quitDialog" : "shortcutOverlay"));
+            }
+            if (settingsPage) {
+                fixture.key(Qt::Key_Escape);
+                QTRY_VERIFY(fixture.shown("mainPage"));
+                fixture.settle();
             }
         }
         QVERIFY(fixture.backend.calls().isEmpty());
     }
 
+    void sharpAtScaleTwo()
+    {
+        // Run by tests/app/run with TAVERN_APP_SCALE=2: the whole window,
+        // picture included, rendered at twice the pixels.
+        if (qEnvironmentVariable("TAVERN_APP_SCALE") != "2")
+            QSKIP("only with TAVERN_APP_SCALE=2");
+        Fixture fixture;
+        QCOMPARE(fixture.backend.apply({{"set", QJsonObject{{"install", "Installed"}, {"login", "LoggedIn"},
+                                                             {"installedVersion", "37.0.2.256589"},
+                                                             {"availableVersion", "37.0.2.256589"}}}}),
+                 QString());
+        QVERIFY(fixture.load());
+        QCOMPARE(fixture.window->devicePixelRatio(), 2.0);
+        fixture.settle();
+        const QImage image = grabWholeFrame(fixture.window);
+        QCOMPARE(image.size(), QSize(1920, 1200));
+        // The picture's device pixels match the file's: no upscaling.
+        QQuickItem *picture = fixture.item("illustrationImage");
+        QCOMPARE(picture->width() * 2, picture->property("sourceSize").toSize().width());
+        saveShot(fixture, "en-default-ready@2x");
+        for (const ContrastResult &result : measureContrast(fixture.window))
+            QVERIFY2(result.ratio >= result.required,
+                     qPrintable(QString("\"%1\" has contrast %2, needs %3")
+                                    .arg(result.text).arg(result.ratio, 0, 'f', 2).arg(result.required)));
+    }
+
 private:
+    static QString buttonOf(Backend::Action action)
+    {
+        switch (action) {
+        case Backend::Action::LogIn: return "logInButton";
+        case Backend::Action::LogOut: return "logOutButton";
+        case Backend::Action::Verify: return "verifyButton";
+        default: return "primaryButton";
+        }
+    }
+
+    // Scrolls the settings page until the item is in view, as the page does
+    // for the keyboard focus.
+    static void reveal(Fixture &fixture, const char *name)
+    {
+        QQuickItem *item = fixture.item(name);
+        QVERIFY2(item, name);
+        QQuickItem *page = fixture.item("settingsPage");
+        QVERIFY(QMetaObject::invokeMethod(page, "reveal", Q_ARG(QVariant, QVariant::fromValue(item))));
+        fixture.settle();
+    }
+
     static void saveShot(Fixture &fixture, const QString &name)
     {
         const QString directory = qEnvironmentVariable("TAVERN_APP_SCREENSHOTS");
         if (directory.isEmpty())
             return;
         QDir().mkpath(directory);
-        const QImage image = fixture.window->grabWindow();
+        const QImage image = grabWholeFrame(fixture.window);
         QVERIFY2(!image.isNull(), qPrintable(name));
         QVERIFY2(image.save(directory + "/" + name + ".png"), qPrintable(name));
     }
@@ -872,6 +1738,9 @@ int main(int argc, char **argv)
     qunsetenv("QT_QPA_PLATFORMTHEME");
     qunsetenv("QT_STYLE_OVERRIDE");
     qunsetenv("QT_IM_MODULE");
+    qunsetenv("QT_SCALE_FACTOR");
+    if (qEnvironmentVariable("TAVERN_APP_SCALE") == "2")
+        qputenv("QT_SCALE_FACTOR", "2");
     QGuiApplication app(argc, argv);
     AppTests tests;
     QTEST_SET_MAIN_SOURCE_PATH

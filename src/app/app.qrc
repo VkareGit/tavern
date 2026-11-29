@@ -3,15 +3,30 @@
         <file>qml/Main.qml</file>
         <file>qml/qmldir</file>
         <file>qml/Ink.qml</file>
+        <file>qml/Illustrations.qml</file>
+        <file>qml/Illustration.qml</file>
         <file>qml/AppMark.qml</file>
+        <file>qml/Icon.qml</file>
         <file>qml/KeyCap.qml</file>
         <file>qml/PrimaryButton.qml</file>
-        <file>qml/QuietButton.qml</file>
+        <file>qml/ActionButton.qml</file>
+        <file>qml/IconButton.qml</file>
+        <file>qml/StatusChip.qml</file>
         <file>qml/ProgressBlock.qml</file>
         <file>qml/ErrorPanel.qml</file>
-        <file>qml/StatusRow.qml</file>
         <file>qml/ShortcutOverlay.qml</file>
         <file>qml/QuitDialog.qml</file>
+        <file>qml/SettingsPage.qml</file>
+        <file>qml/SettingsSection.qml</file>
+        <file>qml/SettingRow.qml</file>
+        <file>qml/Segmented.qml</file>
+        <file>qml/TextBox.qml</file>
+        <file>qml/TextBlock.qml</file>
+        <file>qml/Combo.qml</file>
+        <file>qml/Toggle.qml</file>
+        <file>qml/SaveStatus.qml</file>
+        <file>qml/Notice.qml</file>
+        <file>qml/IllustrationCard.qml</file>
         <file>i18n/en.json</file>
         <file>i18n/pl.json</file>
         <file>icons/tavern.svg</file>

@@ -22,6 +22,15 @@
 //            ticks over ms milliseconds; the next step follows the last tick
 //   "error": {"kind": "Network", "message": "..."}
 //   "stop":  ["install", ...]   ends those tracks, as a cancel would
+//   "settings": {"values": {"region": "us", "graphicsQuality": "Medium", ...},
+//                "unreadable": "why the file could not be read",
+//                "failWrites": "why every write fails from now on" ("" stops)}
+//            "values" and "unreadable" load settings as the backend's start
+//            would (over the current values); "failWrites" simulates a full
+//            or read-only disk.
+//
+// Settings live in memory: a write succeeds unless failWrites is set, and
+// writtenSettings() lists every write, in order.
 //
 // Every script is checked when it is loaded, so a typo fails the test that
 // loads it instead of silently doing nothing.
@@ -56,6 +65,13 @@ public:
     void begin();
     // The handlers the window triggered, in order; what the tests assert on.
     QStringList calls() const { return m_calls; }
+    QList<SettingsValues> writtenSettings() const { return m_written; }
+    QString tavernVersion() const override { return "0.1.0"; }
+
+    // The locales the game names (src/game knownLocales(), from its
+    // Assembly-CSharp.dll); kept as data here because the window area does
+    // not link the game area. The real backend passes the game's own list.
+    static QStringList gameLocales();
     // True when no track has a step left.
     bool idle() const;
 
@@ -70,6 +86,7 @@ protected:
     void logOut() override;
     void play() override;
     void stop() override;
+    QString writeSettings(const SettingsValues &values) override;
 
 private:
     struct Track {
@@ -80,6 +97,8 @@ private:
 
     static QString checkStep(const QJsonValue &value);
     static QString checkSet(const QJsonObject &set);
+    static QString checkSettings(const QJsonObject &settings);
+    void applySettings(const QJsonObject &settings);
     void call(const QString &handler);
     void startTrack(const QString &name);
     void stopTrack(const QString &name);
@@ -91,6 +110,8 @@ private:
     QJsonObject m_script;
     std::map<QString, std::unique_ptr<Track>> m_tracks;
     QStringList m_calls;
+    QList<SettingsValues> m_written;
+    QString m_writeFailure;
 };
 
 } // namespace tavern::app

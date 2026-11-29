@@ -5,7 +5,13 @@
 
 namespace tavern::app {
 
-Backend::Backend(QObject *parent) : QObject(parent) {}
+Backend::Backend(QObject *parent)
+    : QObject(parent),
+      // The writer is only called after construction, when a change comes in,
+      // so the virtual call reaches the subclass.
+      m_settings(new Settings([this](const SettingsValues &values) { return writeSettings(values); }, this))
+{
+}
 
 Backend::~Backend() = default;
 

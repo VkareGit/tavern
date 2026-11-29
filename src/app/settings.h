@@ -1,0 +1,208 @@
+#pragma once
+
+// What the user can change outside the game (task 39), as the window sees
+// it: typed values, a problem for an input that cannot be used, and whether
+// the last change reached the disk.
+//
+// Settings decides what is valid and when to write; how values are written
+// (one JSON file, replaced atomically) is the backend's business, reached
+// through the Writer it hands in. The window never writes anything itself.
+//
+// Rules the window relies on:
+//  - A valid change applies at once and is written at once; there is no
+//    "Apply" button. An invalid one changes nothing and comes back as a
+//    SettingsIssue, so the field can say what is wrong.
+//  - A failed write keeps the new value for this session and says so
+//    (saveState Failed); retrySave() tries again.
+//  - When the settings file exists but cannot be read, the backend loads
+//    the defaults with a reason, and nothing is written (saveState
+//    Unreadable) until the user asks for it with replaceUnreadable(), so a
+//    file the user may still repair is never overwritten by defaults.
+//  - Regions, frame rate limits and illustrations are fixed lists; the game
+//    locales come from the backend (the game names its own 15).
+
+#include <QList>
+#include <QObject>
+#include <QString>
+#include <QStringList>
+#include <QVariant>
+
+#include <functional>
+
+namespace tavern::app {
+
+// Why an input was refused. A value type, so a field can hold on to it.
+class SettingsIssue {
+    Q_GADGET
+    Q_PROPERTY(Problem problem MEMBER problem)
+    Q_PROPERTY(int line MEMBER line)
+    Q_PROPERTY(QString detail MEMBER detail)
+    Q_PROPERTY(bool ok READ ok)
+
+public:
+    enum class Problem {
+        None,
+        UnknownChoice,    // not one of the offered values
+        UnbalancedQuote,  // the command prefix opens a quote it does not close
+        BadVariableLine,  // an environment line without NAME=
+        BadVariableName,  // NAME is not letters, digits and _ (not starting with a digit)
+        ReservedVariable, // Tavern sets this one itself (HOME, USER, XDG_*_HOME)
+        DuplicateVariable,
+    };
+    Q_ENUM(Problem)
+
+    Problem problem = Problem::None;
+    int line = 0;   // 1-based line of the environment text, 0 when not about a line
+    QString detail; // the variable name or the offending value, for the message
+    bool ok() const { return problem == Problem::None; }
+    bool operator==(const SettingsIssue &) const = default;
+};
+
+struct SettingsValues {
+    Q_GADGET
+
+public:
+    enum class GraphicsQuality { Low, Medium, High };
+    Q_ENUM(GraphicsQuality)
+
+    QString region = "eu";
+    QString gameLocale = "enUS";
+    bool updateBeforePlaying = true;
+    // Low is what the game is known to draw right on Linux (doc-8 F7).
+    GraphicsQuality graphicsQuality = GraphicsQuality::Low;
+    // Frames per second; 0 leaves the limit to the game.
+    int frameRateLimit = 0;
+    bool vsync = true;
+    QString commandPrefix;
+    // NAME=value lines, kept as typed so comments and order survive.
+    QString environment;
+    bool closeOnLaunch = false;
+    QString illustration = "fireside";
+    bool firelight = true;
+
+    bool operator==(const SettingsValues &) const = default;
+};
+
+class Settings : public QObject {
+    Q_OBJECT
+    Q_PROPERTY(QString region READ region NOTIFY changed)
+    Q_PROPERTY(QString gameLocale READ gameLocale NOTIFY changed)
+    Q_PROPERTY(bool updateBeforePlaying READ updateBeforePlaying NOTIFY changed)
+    Q_PROPERTY(int graphicsQuality READ graphicsQuality NOTIFY changed)
+    Q_PROPERTY(int frameRateLimit READ frameRateLimit NOTIFY changed)
+    Q_PROPERTY(bool vsync READ vsync NOTIFY changed)
+    Q_PROPERTY(QString commandPrefix READ commandPrefix NOTIFY changed)
+    Q_PROPERTY(QString environment READ environment NOTIFY changed)
+    Q_PROPERTY(bool closeOnLaunch READ closeOnLaunch NOTIFY changed)
+    Q_PROPERTY(QString illustration READ illustration NOTIFY changed)
+    Q_PROPERTY(bool firelight READ firelight NOTIFY changed)
+
+    Q_PROPERTY(QStringList regions READ regions CONSTANT)
+    Q_PROPERTY(QStringList gameLocales READ gameLocales NOTIFY choicesChanged)
+    Q_PROPERTY(QList<int> frameRateLimits READ frameRateLimits CONSTANT)
+    Q_PROPERTY(QStringList illustrations READ illustrations CONSTANT)
+
+    Q_PROPERTY(SaveState saveState READ saveState NOTIFY saveStateChanged)
+    // Why the last write failed, or why the file could not be read; in
+    // English from the backend, shown under "Show details".
+    Q_PROPERTY(QString saveError READ saveError NOTIFY saveStateChanged)
+    // Grows with every successful write, so the window can say "Saved" each
+    // time and not only on the first.
+    Q_PROPERTY(int saveCount READ saveCount NOTIFY saveStateChanged)
+
+    // The text fields keep their last refusal until a good value replaces it.
+    Q_PROPERTY(tavern::app::SettingsIssue commandPrefixIssue READ commandPrefixIssue NOTIFY issuesChanged)
+    Q_PROPERTY(tavern::app::SettingsIssue environmentIssue READ environmentIssue NOTIFY issuesChanged)
+
+public:
+    enum class Field {
+        Region,
+        GameLocale,
+        UpdateBeforePlaying,
+        GraphicsQuality,
+        FrameRateLimit,
+        VSync,
+        CommandPrefix,
+        Environment,
+        CloseOnLaunch,
+        Illustration,
+        Firelight,
+    };
+    Q_ENUM(Field)
+    enum class SaveState { Saved, Failed, Unreadable };
+    Q_ENUM(SaveState)
+
+    // Writes the values; returns an empty string, or why it failed.
+    using Writer = std::function<QString(const SettingsValues &)>;
+
+    explicit Settings(Writer writer, QObject *parent = nullptr);
+
+    // From the backend: what was read, the locales the game offers and, when
+    // the file was there but unreadable, the reason. Writes nothing.
+    void load(const SettingsValues &values, const QStringList &gameLocales, const QString &unreadableReason = {});
+
+    const SettingsValues &values() const { return m_values; }
+    QString region() const { return m_values.region; }
+    QString gameLocale() const { return m_values.gameLocale; }
+    bool updateBeforePlaying() const { return m_values.updateBeforePlaying; }
+    int graphicsQuality() const { return int(m_values.graphicsQuality); }
+    int frameRateLimit() const { return m_values.frameRateLimit; }
+    bool vsync() const { return m_values.vsync; }
+    QString commandPrefix() const { return m_values.commandPrefix; }
+    QString environment() const { return m_values.environment; }
+    bool closeOnLaunch() const { return m_values.closeOnLaunch; }
+    QString illustration() const { return m_values.illustration; }
+    bool firelight() const { return m_values.firelight; }
+
+    static QStringList regions();
+    QStringList gameLocales() const { return m_gameLocales; }
+    static QList<int> frameRateLimits();
+    static QStringList illustrations();
+
+    SaveState saveState() const { return m_saveState; }
+    QString saveError() const { return m_saveError; }
+    int saveCount() const { return m_saveCount; }
+    SettingsIssue commandPrefixIssue() const { return m_commandPrefixIssue; }
+    SettingsIssue environmentIssue() const { return m_environmentIssue; }
+
+    // Validates and, when valid, applies and writes. Returns the problem
+    // (ok() when there is none).
+    Q_INVOKABLE tavern::app::SettingsIssue change(tavern::app::Settings::Field field, const QVariant &value);
+    // The same check without changing anything, for a field being typed in.
+    Q_INVOKABLE tavern::app::SettingsIssue check(tavern::app::Settings::Field field, const QVariant &value) const;
+    Q_INVOKABLE bool retrySave();
+    Q_INVOKABLE bool replaceUnreadable();
+
+    // The language's own name ("Deutsch", "English (United Kingdom)"), from
+    // Qt's locale data, so no language name is written into the app.
+    Q_INVOKABLE QString localeName(const QString &code) const;
+
+    static SettingsIssue checkCommandPrefix(const QString &prefix);
+    static SettingsIssue checkEnvironment(const QString &text);
+    // The words of a command prefix as a shell would split them (quotes and
+    // backslashes); only meaningful when checkCommandPrefix() is ok.
+    static QStringList splitCommandPrefix(const QString &prefix);
+    static QStringList reservedVariables();
+
+signals:
+    void changed();
+    void choicesChanged();
+    void saveStateChanged();
+    void issuesChanged();
+
+private:
+    void write();
+    void setIssue(Field field, const SettingsIssue &issue);
+    void setSaveState(SaveState state, const QString &error);
+
+    Writer m_writer;
+    SettingsValues m_values;
+    QStringList m_gameLocales;
+    SaveState m_saveState = SaveState::Saved;
+    QString m_saveError;
+    int m_saveCount = 0;
+    SettingsIssue m_commandPrefixIssue;
+    SettingsIssue m_environmentIssue;
+};
+
+} // namespace tavern::app

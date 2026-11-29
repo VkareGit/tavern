@@ -18,6 +18,10 @@ class Theme : public QObject {
     Q_OBJECT
     Q_PROPERTY(QString accent READ accent NOTIFY changed)
     Q_PROPERTY(QString accentForeground READ accentForeground NOTIFY changed)
+    // The accent where it is drawn on the window's dark ground (focus rings,
+    // status dots, accent text): the accent itself when it reads there, else
+    // mixed toward white until it does, so a dark accent stays visible.
+    Q_PROPERTY(QString accentInk READ accentInk NOTIFY changed)
     Q_PROPERTY(int radius READ radius NOTIFY changed)
 
 public:
@@ -28,6 +32,14 @@ public:
 
     QString accent() const { return m_accent; }
     QString accentForeground() const;
+    QString accentInk() const;
+
+    // WCAG 2 relative luminance and contrast ratio, shared with the tests
+    // that measure the rendered window.
+    static double luminance(const QString &color);
+    static double contrast(const QString &a, const QString &b);
+    // The ground accentInk must read on (Ink.window in the QML).
+    static constexpr const char *windowColor = "#0e0e10";
     int radius() const { return m_radius; }
 
     static QString readAccent(const QString &path);

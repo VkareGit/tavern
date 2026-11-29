@@ -1,0 +1,96 @@
+#!/bin/sh
+# Builds the overview sheets of the window from the screenshots that
+# tests/app/run saves, for review: every main state, the settings
+# page, the window at scale 2, and a before/after pair against the first
+# window (kept in SHEETS/old by whoever replaced it).
+#
+#   tests/app/make-sheets [--dir DIR]   (default build/app; reads DIR/screenshots,
+#                                        writes DIR/sheets)
+#
+# Needs ImageMagick 7 (`magick`). Exit status 0 only if every sheet was made.
+set -eu
+
+ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
+DIR="$ROOT/build/app"
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --dir) DIR="$2"; shift 2 ;;
+        *) echo "tests/app/make-sheets: unknown argument $1" >&2; exit 2 ;;
+    esac
+done
+SHOTS="$DIR/screenshots"
+SHEETS="$DIR/sheets"
+OLD="$SHEETS/old/screenshots"
+mkdir -p "$SHEETS"
+FONT=Adwaita-Sans
+BG='#050506'
+
+# sheet OUT TITLE COLUMNS TILE_WIDTHxHEIGHT LABEL=FILE...
+# Each picture is scaled into the tile and labelled underneath, then the
+# tiles are laid out and the sheet gets its title. (This ImageMagick's
+# montage refuses -fill, so the labels are drawn by magick itself.)
+sheet() {
+    out="$1" title="$2" columns="$3" tile="$4"
+    shift 4
+    work="$(mktemp -d)"
+    n=0
+    for pair in "$@"; do
+        label="${pair%%=*}" file="${pair#*=}"
+        [ -f "$file" ] || { echo "missing $file" >&2; rm -rf "$work"; exit 1; }
+        n=$((n + 1))
+        magick "$file" -resize "$tile" -background "$BG" -gravity south -splice 0x34 \
+            -font "$FONT" -pointsize 17 -fill '#d8d8de' -annotate +0+7 "$label" \
+            "$work/$(printf '%03d' "$n").png"
+    done
+    magick montage "$work"/*.png -tile "${columns}x" -geometry +14+10 -background "$BG" "$work/grid.png"
+    magick "$work/grid.png" -background "$BG" -gravity north -splice 0x56 \
+        -font "$FONT-Bold" -pointsize 24 -fill '#efeff2' -annotate +0+16 "$title" "$out"
+    rm -rf "$work"
+    echo "$out"
+}
+
+states="not-installed installing-40 logged-out update-available ready running verifying error error-details quit-while-installing shortcuts"
+settings="settings settings-graphics settings-launch settings-appearance settings-save-failed settings-unreadable"
+
+# One sheet per language and accent pair: English on the Omarchy yellow,
+# Polish on a light accent.
+for set in en-default pl-light; do
+    pairs=""
+    for state in $states; do
+        pairs="$pairs $state=$SHOTS/$set-$state.png"
+    done
+    [ "$set" = en-default ] && pairs="$pairs right-to-left=$SHOTS/ar-default-ready.png"
+    # shellcheck disable=SC2086
+    sheet "$SHEETS/main-$set.png" "Tavern: main window ($set)" 3 640x400 $pairs
+done
+
+pairs=""
+for set in en-default pl-light; do
+    for state in $settings; do
+        pairs="$pairs $set-$state=$SHOTS/$set-$state.png"
+    done
+done
+# shellcheck disable=SC2086
+sheet "$SHEETS/settings.png" "Tavern: settings page" 3 640x400 $pairs
+
+# Scale 2: a 1:1 crop of the 1920x1200 image, where the picture and the text
+# must be as sharp as the screen.
+magick "$SHOTS/en-default-ready@2x.png" -crop 1500x820+100+200 +repage \
+    -bordercolor "$BG" -border 14 "$SHEETS/scale-2-detail.png"
+echo "$SHEETS/scale-2-detail.png"
+
+# Before and after: the same state in the first window and in this one, at
+# the same height.
+if [ -d "$OLD" ]; then
+    pairs=""
+    for item in pl-default-ready en-default-installing-40 en-default-error pl-default-not-installed; do
+        before="$OLD/$item.png"
+        after="$SHOTS/$item.png"
+        pairs="$pairs before:$item=$before after:$item=$after"
+    done
+    # shellcheck disable=SC2086
+    sheet "$SHEETS/before-after.png" "Tavern: first window (left) and this one (right)" 2 720x450 $pairs
+else
+    echo "no $OLD, so no before/after sheet" >&2
+    exit 1
+fi

@@ -11,6 +11,7 @@
 #include <QRegularExpression>
 #include <QStandardPaths>
 
+#include <algorithm>
 #include <cmath>
 
 namespace tavern::app {
@@ -84,13 +85,41 @@ QString Theme::readAccent(const QString &path)
     return fallbackAccent;
 }
 
-// Black or white, whichever reads on the accent (WCAG relative luminance).
+double Theme::luminance(const QString &color)
+{
+    const QColor c(color);
+    auto linear = [](double v) { return v <= .04045 ? v / 12.92 : std::pow((v + .055) / 1.055, 2.4); };
+    return .2126 * linear(c.redF()) + .7152 * linear(c.greenF()) + .0722 * linear(c.blueF());
+}
+
+double Theme::contrast(const QString &a, const QString &b)
+{
+    const double la = luminance(a), lb = luminance(b);
+    return (std::max(la, lb) + .05) / (std::min(la, lb) + .05);
+}
+
+// Black or white, whichever reads on the accent: above this luminance black
+// has the higher contrast, and either one reaches at least 4.58:1.
 QString Theme::accentForeground() const
 {
-    const QColor c(m_accent);
-    auto linear = [](double v) { return v <= .04045 ? v / 12.92 : std::pow((v + .055) / 1.055, 2.4); };
-    const double luminance = .2126 * linear(c.redF()) + .7152 * linear(c.greenF()) + .0722 * linear(c.blueF());
-    return luminance > .179 ? "black" : "white";
+    return luminance(m_accent) > .179 ? "black" : "white";
+}
+
+QString Theme::accentInk() const
+{
+    // 4.5:1 is WCAG's minimum for body text; rings and dots need only 3:1,
+    // but one colour for all keeps the accent consistent.
+    const QColor accent(m_accent);
+    for (int step = 0; step <= 20; ++step) {
+        const double share = step / 20.0;
+        const QColor mixed = QColor::fromRgbF(float(accent.redF() + (1 - accent.redF()) * share),
+                                              float(accent.greenF() + (1 - accent.greenF()) * share),
+                                              float(accent.blueF() + (1 - accent.blueF()) * share));
+        const QString name = mixed.name();
+        if (contrast(name, windowColor) >= 4.5)
+            return step == 0 ? m_accent : name;
+    }
+    return "#ffffff";
 }
 
 void Theme::reload()

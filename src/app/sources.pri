@@ -3,6 +3,7 @@
 HEADERS += \
     $$PWD/backend.h \
     $$PWD/fakebackend.h \
+    $$PWD/settings.h \
     $$PWD/theme.h \
     $$PWD/translator.h \
     $$PWD/window.h
@@ -10,8 +11,9 @@ HEADERS += \
 SOURCES += \
     $$PWD/backend.cpp \
     $$PWD/fakebackend.cpp \
+    $$PWD/settings.cpp \
     $$PWD/theme.cpp \
     $$PWD/translator.cpp \
     $$PWD/window.cpp
 
-RESOURCES += $$PWD/app.qrc
+RESOURCES += $$PWD/app.qrc $$PWD/illustrations.qrc

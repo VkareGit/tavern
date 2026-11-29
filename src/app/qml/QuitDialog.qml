@@ -4,7 +4,7 @@ import QtQuick.Controls.Material
 import QtQuick.Layouts
 
 // Asked before quitting while an install, a verify or the game is running.
-// Enter or Q quits, Esc stays.
+// The focus starts on Quit (Enter quits); Esc or Stay keeps Tavern open.
 Popup {
     id: dialog
     objectName: "quitDialog"
@@ -14,31 +14,30 @@ Popup {
     modal: true
     focus: true
     anchors.centerIn: Overlay.overlay
-    width: Math.min(440, parent ? parent.width - 48 : 440)
+    width: Math.min(460, parent ? parent.width - 48 : 460)
     padding: 28
     closePolicy: Popup.CloseOnEscape
-    Material.roundedScale: theme.radius
     onOpened: quitButton.forceActiveFocus()
 
     background: Rectangle {
         color: Ink.raised
-        radius: theme.radius
+        radius: 22
         border.width: 1
         border.color: Ink.line
     }
-    Overlay.modal: Rectangle { color: Qt.rgba(0, 0, 0, 0.55) }
+    Overlay.modal: Rectangle { color: Qt.rgba(0, 0, 0, 0.6) }
 
     contentItem: ColumnLayout {
         // Popups live in the window's overlay, outside the mirrored root.
         LayoutMirroring.enabled: Qt.application.layoutDirection === Qt.RightToLeft
         LayoutMirroring.childrenInherit: true
-        spacing: 12
+        spacing: 10
         Label {
             Layout.fillWidth: true
             horizontalAlignment: Text.AlignLeft
             text: qsTr("Quit Tavern?")
             color: Ink.text
-            font.pixelSize: 17
+            font.pixelSize: 18
             font.weight: Font.DemiBold
             wrapMode: Text.Wrap
         }
@@ -49,26 +48,27 @@ Popup {
             text: dialog.body
             color: Ink.muted
             font.pixelSize: 14
+            lineHeight: 1.1
             wrapMode: Text.Wrap
         }
-        RowLayout {
-            Layout.topMargin: 14
+        Flow {
+            Layout.topMargin: 16
             Layout.fillWidth: true
-            spacing: 12
+            spacing: 10
             PrimaryButton {
                 id: quitButton
                 objectName: "confirmQuitButton"
+                implicitHeight: 46
                 text: qsTr("Quit")
-                keys: "Enter"
                 onClicked: dialog.confirmed()
             }
-            QuietButton {
+            ActionButton {
                 objectName: "stayButton"
+                implicitHeight: 46
                 text: qsTr("Stay")
-                keys: "Esc"
+                toolTipText: qsTr("Shortcut: %1").arg("Esc")
                 onClicked: dialog.close()
             }
-            Item { Layout.fillWidth: true }
         }
     }
 }

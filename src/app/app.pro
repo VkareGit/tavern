@@ -5,7 +5,9 @@
 include($$TAVERN_ROOT/common.pri)
 
 TEMPLATE = lib
-CONFIG += staticlib
+# resources_big: the illustrations are megabytes, which rcc then writes as an
+# object file instead of a C++ array the compiler would have to chew through.
+CONFIG += staticlib resources_big
 TARGET = tavernapp
 QT = core gui qml quick quickcontrols2
 

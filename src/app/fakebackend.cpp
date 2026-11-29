@@ -38,7 +38,96 @@ bool isCount(const QJsonValue &value)
 
 } // namespace
 
-FakeBackend::FakeBackend(QObject *parent) : Backend(parent) {}
+FakeBackend::FakeBackend(QObject *parent) : Backend(parent)
+{
+    settings()->load({}, gameLocales());
+}
+
+QStringList FakeBackend::gameLocales()
+{
+    return {"deDE", "enGB", "enUS", "esES", "esMX", "frFR", "itIT", "jaJP",
+            "koKR", "plPL", "ptBR", "ruRU", "thTH", "zhCN", "zhTW"};
+}
+
+QString FakeBackend::writeSettings(const SettingsValues &values)
+{
+    if (!m_writeFailure.isEmpty())
+        return m_writeFailure;
+    m_written.append(values);
+    return {};
+}
+
+namespace {
+
+const QStringList settingsTextKeys{"region", "gameLocale", "commandPrefix", "environment", "illustration"};
+const QStringList settingsBoolKeys{"updateBeforePlaying", "vsync", "closeOnLaunch", "firelight"};
+
+} // namespace
+
+QString FakeBackend::checkSettings(const QJsonObject &settings)
+{
+    for (auto it = settings.begin(); it != settings.end(); ++it) {
+        const QString &key = it.key();
+        if (key == "unreadable" || key == "failWrites") {
+            if (!it.value().isString())
+                return QString("\"%1\" in settings is not a string").arg(key);
+        } else if (key == "values") {
+            if (!it.value().isObject())
+                return "\"values\" in settings is not an object";
+            const QJsonObject values = it.value().toObject();
+            for (auto v = values.begin(); v != values.end(); ++v) {
+                const QString &name = v.key();
+                bool ok = false;
+                if (settingsTextKeys.contains(name))
+                    ok = v.value().isString();
+                else if (settingsBoolKeys.contains(name))
+                    ok = v.value().isBool();
+                else if (name == "graphicsQuality")
+                    ok = parseEnum<SettingsValues::GraphicsQuality>(v.value(), nullptr);
+                else if (name == "frameRateLimit")
+                    ok = isCount(v.value());
+                else
+                    return QString("unknown setting \"%1\"").arg(name);
+                if (!ok)
+                    return QString("bad value for setting \"%1\"").arg(name);
+            }
+        } else {
+            return QString("unknown field \"%1\" in settings").arg(key);
+        }
+    }
+    return {};
+}
+
+void FakeBackend::applySettings(const QJsonObject &step)
+{
+    if (step.contains("failWrites"))
+        m_writeFailure = step.value("failWrites").toString();
+    if (!step.contains("values") && !step.contains("unreadable"))
+        return;
+    SettingsValues next = settings()->values();
+    const QJsonObject values = step.value("values").toObject();
+    auto text = [&values](const char *key, QString &into) {
+        if (values.contains(key))
+            into = values.value(key).toString();
+    };
+    auto flag = [&values](const char *key, bool &into) {
+        if (values.contains(key))
+            into = values.value(key).toBool();
+    };
+    text("region", next.region);
+    text("gameLocale", next.gameLocale);
+    text("commandPrefix", next.commandPrefix);
+    text("environment", next.environment);
+    text("illustration", next.illustration);
+    flag("updateBeforePlaying", next.updateBeforePlaying);
+    flag("vsync", next.vsync);
+    flag("closeOnLaunch", next.closeOnLaunch);
+    flag("firelight", next.firelight);
+    parseEnum<SettingsValues::GraphicsQuality>(values.value("graphicsQuality"), &next.graphicsQuality);
+    if (values.contains("frameRateLimit"))
+        next.frameRateLimit = values.value("frameRateLimit").toInt();
+    settings()->load(next, gameLocales(), step.value("unreadable").toString());
+}
 
 FakeBackend::~FakeBackend() = default;
 
@@ -97,6 +186,11 @@ QString FakeBackend::checkStep(const QJsonValue &value)
             if (!field.isObject() || !parseEnum<ErrorKind>(error.value("kind"), nullptr) ||
                 !error.value("message").isString() || error.size() != 2)
                 return "\"error\" needs a known \"kind\" and a \"message\"";
+        } else if (key == "settings") {
+            if (!field.isObject())
+                return "\"settings\" is not an object";
+            if (const QString problem = checkSettings(field.toObject()); !problem.isEmpty())
+                return problem;
         } else if (key == "stop") {
             if (!field.isArray())
                 return "\"stop\" is not a list";
@@ -226,6 +320,8 @@ void FakeBackend::runNext(const QString &name)
 
 void FakeBackend::execute(const QJsonObject &step, Track *track)
 {
+    if (step.contains("settings"))
+        applySettings(step.value("settings").toObject());
     if (step.contains("set"))
         applySet(step.value("set").toObject());
     if (step.contains("error")) {

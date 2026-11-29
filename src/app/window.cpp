@@ -17,6 +17,7 @@
 static void initAppResources()
 {
     Q_INIT_RESOURCE(app);
+    Q_INIT_RESOURCE(illustrations);
 }
 
 namespace tavern::app {
@@ -36,6 +37,11 @@ void prepareEngine(QQmlEngine &engine, Backend &backend, Theme &theme, Translato
     static const bool registered = [] {
         qmlRegisterUncreatableType<Backend>("Tavern", 1, 0, "Backend",
                                             "the backend is handed to QML by the program");
+        qmlRegisterUncreatableType<Settings>("Tavern", 1, 0, "Settings", "settings belong to the backend");
+        qmlRegisterUncreatableMetaObject(SettingsIssue::staticMetaObject, "Tavern", 1, 0, "SettingsIssue",
+                                         "issues come from the settings");
+        qmlRegisterUncreatableMetaObject(SettingsValues::staticMetaObject, "Tavern", 1, 0, "SettingsValues",
+                                         "values come from the settings");
         return true;
     }();
     Q_UNUSED(registered);

@@ -30,9 +30,15 @@
 //  - A failure arrives as one of the ErrorKinds with a message in English
 //    naming what failed (a host, a path, a version). The kind decides what
 //    the window advises; the message is shown as it is.
+//  - Settings (task 39) are read when the backend starts: the backend calls
+//    settings()->load() with what it read, the 15 game locales and, when the
+//    file exists but cannot be read, why. Every accepted change is written
+//    through writeSettings(), which must replace the file atomically.
 //  - Destroying the backend stops any running install or verify the safe way
 //    (as cancel does); whether the game outlives Tavern is the real
 //    backend's decision, the window only asks before quitting.
+
+#include "settings.h"
 
 #include <QList>
 #include <QObject>
@@ -66,6 +72,10 @@ class Backend : public QObject {
 
     Q_PROPERTY(ErrorKind errorKind READ errorKind NOTIFY errorChanged)
     Q_PROPERTY(QString errorMessage READ errorMessage NOTIFY errorChanged)
+
+    Q_PROPERTY(tavern::app::Settings *settings READ settings CONSTANT)
+    // Tavern's own version, for the About block.
+    Q_PROPERTY(QString tavernVersion READ tavernVersion CONSTANT)
 
 public:
     enum class InstallState { Unknown, NotInstalled, Installing, Installed, UpdateAvailable, Verifying };
@@ -122,6 +132,8 @@ public:
     double secondsLeft() const;
     ErrorKind errorKind() const { return m_errorKind; }
     QString errorMessage() const { return m_errorMessage; }
+    Settings *settings() const { return m_settings; }
+    virtual QString tavernVersion() const = 0;
 
     // The one next step towards playing in the current state.
     Action primaryAction() const;
@@ -151,6 +163,9 @@ protected:
     virtual void logOut() = 0;
     virtual void play() = 0;
     virtual void stop() = 0;
+    // Writes the settings; an empty string, or why it failed (in English,
+    // naming the file).
+    virtual QString writeSettings(const SettingsValues &values) = 0;
 
     // What the subclass reports. Each emits only on a real change.
     void setInstallState(InstallState state);
@@ -171,6 +186,7 @@ private:
     Progress m_progress;
     ErrorKind m_errorKind = ErrorKind::NoError;
     QString m_errorMessage;
+    Settings *m_settings = nullptr;
 };
 
 } // namespace tavern::app

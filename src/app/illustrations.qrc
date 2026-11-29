@@ -1,0 +1,14 @@
+<!--
+  The window's illustrations, painted for Tavern (design/illustrations). The
+  QML only knows the names on the left, so swapping a picture is changing one
+  line here; qml/Illustrations.qml says where each picture's fire is.
+  Full size (1600x900): drawn at 800x450 logical pixels it is sharp at
+  scale 2, and smooth downscaling keeps it clean at scale 1.
+-->
+<RCC>
+    <qresource prefix="/tavern/app">
+        <file alias="illustrations/fireside.png">../../design/illustrations/hero-wide-b.png</file>
+        <file alias="illustrations/hearth.png">../../design/illustrations/hero-wide-a.png</file>
+        <file alias="illustrations/table.png">../../design/illustrations/hero-table-b.png</file>
+    </qresource>
+</RCC>

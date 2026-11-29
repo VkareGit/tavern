@@ -1,18 +1,18 @@
 import QtQuick
 import QtQuick.Controls
 
-// A keyboard key as a small outlined cap, so every action shows its shortcut
-// where it is offered.
+// A keyboard key as a small rounded cap; only the shortcut list shows these
+// (decision 11: shortcuts are the second way, not the first).
 Rectangle {
     id: cap
     property string text
-    property color tone: Ink.faint
-    implicitWidth: Math.max(implicitHeight, label.implicitWidth + 10)
-    implicitHeight: 20
-    radius: Math.min(4, theme.radius)
-    color: "transparent"
+    property color tone: Ink.muted
+    implicitWidth: Math.max(implicitHeight, label.implicitWidth + 14)
+    implicitHeight: 24
+    radius: 7
+    color: Qt.rgba(1, 1, 1, 0.05)
     border.width: 1
-    border.color: Qt.rgba(tone.r, tone.g, tone.b, 0.55)
+    border.color: Ink.lineStrong
 
     Label {
         id: label
@@ -23,7 +23,7 @@ Rectangle {
         verticalAlignment: Text.AlignVCenter
         text: cap.text
         color: cap.tone
-        font.pixelSize: 11
+        font.pixelSize: 12
         font.weight: Font.Medium
     }
 }

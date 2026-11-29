@@ -8,7 +8,8 @@
 #   tests/app/run [--dir DIR] [--no-sanitize]   (default build/app; must be under build/)
 #
 #   1. normal build (warnings are errors) and tst_app, saving one screenshot
-#      per main state, language and accent into DIR/screenshots
+#      per state, language and accent into DIR/screenshots; then the window
+#      once more at scale 2 (sharpness on HiDPI screens)
 #   2. the same tests with AddressSanitizer and UndefinedBehaviorSanitizer
 set -u
 
@@ -63,9 +64,15 @@ echo "== 1. build, test and screenshots"
 rm -rf -- "$DIR/screenshots"
 if build "$DIR/normal"; then
     TAVERN_APP_SCREENSHOTS="$DIR/screenshots" run_tests "$DIR/normal" || failed="$failed test"
+    TAVERN_APP_SCALE=2 TAVERN_APP_SCREENSHOTS="$DIR/screenshots" \
+        "$DIR/normal/tests/app/tst_app" sharpAtScaleTwo >"$DIR/normal/test-scale2.log" 2>&1 ||
+        { grep -E '^(FAIL|QWARN|QFATAL)' "$DIR/normal/test-scale2.log"; failed="$failed scale2"; }
+    grep -E '^Totals' "$DIR/normal/test-scale2.log" | sed 's/^/scale 2: /'
+    # 17 states x 2 languages x 2 accents, the right-to-left one and the
+    # one at scale 2.
     shots="$(find "$DIR/screenshots" -name '*.png' 2>/dev/null | wc -l)"
     echo "screenshots: $shots in $DIR/screenshots"
-    [ "$shots" -ge 37 ] || failed="$failed screenshots"
+    [ "$shots" -ge 70 ] || failed="$failed screenshots"
 else
     failed="$failed build"
 fi
