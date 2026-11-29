@@ -10,7 +10,7 @@
 // its size, so AddressSanitizer catches even a one-byte over-read.
 //
 // Run by bin/check; by hand:
-//   build/check/fuzz/tests/fuzz/fuzz_bytereader -max_total_time=60 build/fuzz-corpus/bytereader
+//   build/check/fuzz/tests/fuzz/bytereader/fuzz_bytereader -max_total_time=60 build/fuzz-corpus/bytereader
 
 #include <fuzzer/FuzzedDataProvider.h>
 

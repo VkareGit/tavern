@@ -8,3 +8,8 @@ DEPENDPATH += $$TAVERN_ROOT/src/engine
 TAVERN_ENGINE_DIR = $$clean_path($$OUT_PWD/../../src/engine)
 LIBS += -L$$TAVERN_ENGINE_DIR -ltavern-engine
 PRE_TARGETDEPS += $$TAVERN_ENGINE_DIR/libtavern-engine.a
+
+# The engine is a static library, so its own dependencies are linked into
+# every program that uses it.
+CONFIG += link_pkgconfig
+PKGCONFIG += zlib

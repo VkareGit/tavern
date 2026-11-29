@@ -12,11 +12,4 @@ QT = core
 # the bug a parser must not have, so the engine also refuses those.
 QMAKE_CXXFLAGS += -Wconversion -Wsign-conversion
 
-HEADERS += \
-    bytereader.h \
-    commandline.h \
-    version.h
-
-SOURCES += \
-    bytereader.cpp \
-    commandline.cpp
+include(sources.pri)

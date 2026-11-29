@@ -7,8 +7,9 @@
 #   2. test      the Qt Test binaries and the display-less smoke run
 #   3. sanitize  clean build and the same tests under AddressSanitizer and
 #                UndefinedBehaviorSanitizer (separate build directory)
-#   4. fuzz      the byte reader's libFuzzer harness for FUZZ_SECONDS seconds
-#                (default 20), when clang and libFuzzer are available
+#   4. fuzz      every libFuzzer harness (byte reader, BLTE decoder, text
+#                parsers), FUZZ_SECONDS seconds in all (default 20) split
+#                between them, when clang and libFuzzer are available
 #
 #   bin/check
 #   FUZZ_SECONDS=300 bin/check
@@ -114,26 +115,69 @@ fuzz_probe() {
     fi
 }
 
+# The harnesses and their share of FUZZ_SECONDS, in percent; the byte reader
+# gets what is left. The BLTE decoder gets the most because its seeds (the
+# two recorded objects, 3 MB each) make each run slower. Each one gets at
+# least one second.
+FUZZ_HARNESSES="blte textparsers bytereader"
+fuzz_share() {
+    case "$1" in
+        blte) share=$((FUZZ_SECONDS * 40 / 100)) ;;
+        textparsers) share=$((FUZZ_SECONDS * 30 / 100)) ;;
+        *) share=$((FUZZ_SECONDS - FUZZ_SECONDS * 40 / 100 - FUZZ_SECONDS * 30 / 100)) ;;
+    esac
+    [ "$share" -ge 1 ] || share=1
+    echo "$share"
+}
+
+# Copies the recorded files a harness starts from into a seed directory of
+# its own. The seeds are a second, read-only corpus directory: libFuzzer
+# writes new inputs only to the first one (build/fuzz-corpus/<harness>), so
+# the fixtures are never touched.
+fuzz_seeds() {
+    seeds="$CHECK/fuzz-seeds/$1"
+    rm -rf -- "$seeds"
+    mkdir -p "$seeds"
+    recorded="$ROOT/fixtures/ngdp/37.0.2.256589.255790-eu"
+    case "$1" in
+        blte) cp "$recorded"/*.encoding "$recorded"/*.install "$seeds"/ ;;
+        textparsers) cp "$recorded"/versions "$recorded"/cdns "$recorded"/*.buildconfig "$recorded"/*.cdnconfig "$seeds"/ ;;
+    esac
+    echo "$seeds"
+}
+
 fuzz_build_and_run() {
     # The build directory mirrors the source path (tests/fuzz), so qmake takes
     # $CHECK/fuzz as this build's root and keeps its own clang settings
     # there, instead of reusing the g++ settings it cached in build/.
     out="$CHECK/fuzz/tests/fuzz"
     rm -rf -- "$CHECK/fuzz"
-    mkdir -p "$out" "$ROOT/build/fuzz-corpus/bytereader" "$ROOT/build/fuzz-crashes"
+    mkdir -p "$out" "$ROOT/build/fuzz-crashes"
     (cd "$out" && qmake6 -spec linux-clang "$ROOT/tests/fuzz/fuzz.pro" && make -j"$(nproc)") || return 1
     # The corpus lives in build/ and grows across runs, so each run starts
     # from everything earlier runs found. Inputs that crash go to
     # build/fuzz-crashes (libFuzzer would otherwise write them to the current
     # directory, which may be the source tree).
-    "$out/fuzz_bytereader" -max_total_time="$FUZZ_SECONDS" -timeout=10 -rss_limit_mb=2048 \
-        -print_final_stats=1 -artifact_prefix="$ROOT/build/fuzz-crashes/" "$ROOT/build/fuzz-corpus/bytereader"
+    for harness in $FUZZ_HARNESSES; do
+        corpus="$ROOT/build/fuzz-corpus/$harness"
+        mkdir -p "$corpus"
+        seconds="$(fuzz_share "$harness")"
+        echo "== fuzz_$harness for ${seconds}s"
+        "$out/$harness/fuzz_$harness" -max_total_time="$seconds" -timeout=10 -rss_limit_mb=2048 \
+            -print_final_stats=1 -artifact_prefix="$ROOT/build/fuzz-crashes/$harness-" \
+            "$corpus" $(fuzz_seeds "$harness") || return 1
+    done
+}
+
+# One "name: N inputs" entry per harness, from the stats each run printed.
+fuzz_runs() {
+    awk '/^== fuzz_/ { name = substr($2, 6) }
+         /^stat::number_of_executed_units:/ { printf "%s%s %d", sep, name, $2; sep = ", " }' "$1"
 }
 
 if reason="$(fuzz_probe)"; then
     if stage fuzz fuzz_build_and_run; then
-        runs="$(sed -n 's/^stat::number_of_executed_units: *//p' "$LOGS/fuzz.log" | tail -n 1)"
-        report fuzz PASS "${FUZZ_SECONDS}s, ${runs:-?} inputs, no crash or model mismatch (${elapsed}s)"
+        report fuzz PASS "${FUZZ_SECONDS}s split, inputs run: $(fuzz_runs "$LOGS/fuzz.log"); no crash or model mismatch (${elapsed}s)"
     else
         report fuzz FAIL "the fuzz build or run failed; inputs that crashed are in build/fuzz-crashes"
     fi
