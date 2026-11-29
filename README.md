@@ -1,13 +1,15 @@
 # Tavern
 
-A launcher that installs, updates and starts Hearthstone on Linux without
-Battle.net and without Wine. Unofficial, not affiliated with Blizzard, local
-use only.
+Tavern is a small desktop program for playing Hearthstone on a Linux machine.
+It fetches the game, keeps it current, signs you in and presses Play for you;
+there is no Battle.net client and no Windows compatibility layer involved.
 
-Status: Tavern installs, checks, updates and starts the game, from the
-command line and from its window. `tavern` (or `tavern open`) opens the
-window; every other command works without a display. Logging in to Battle.net happens in the window, on Blizzard's own
-page, with the system browser as a fallback. See the board (`backlog board`) for where the project stands.
+It is a personal project. Blizzard has nothing to do with it and does not
+support it.
+
+Where it stands today: everything below works from the window and from the
+command line (`tavern` opens the window; every other command runs without a
+display). The board (`backlog board`) tracks what is still open.
 
 ## Commands
 
@@ -73,12 +75,26 @@ upgrade (`bin/install` again) keeps them too.
 | Download store | `$XDG_CACHE_HOME/tavern/store` | `--store` |
 | Stand-in libraries | `stubs/` next to the program: `build/stubs` in the checkout, `/usr/lib/tavern/stubs` when installed | `--stand-ins` |
 
-## How it will work
+## What happens when you press Install and Play
 
-Blizzard does not ship Hearthstone for Linux. Tavern downloads the macOS game
-files from Blizzard's servers, pairs them with the Linux Unity player of the
-same version, supplies stand-ins for the macOS system libraries the game
-calls, handles the Battle.net login and starts the game.
+1. Tavern asks Blizzard which build is current for your region and reads
+   that build's file list. Out of the 47 000 entries it picks the ones a
+   desktop install in your language needs.
+2. Each file is downloaded, decoded and compared with the checksum Blizzard
+   publishes for it. Nothing is placed in the game folder until it matches.
+   The new version is put together beside the old one and swapped in with a
+   single rename, so an interrupted update leaves the previous version
+   playable.
+3. The game is built with the Unity engine, and its files say which engine
+   version they need. Tavern gets the matching Linux player from Unity's own
+   download service (an 81 MB module) and checks it the same way.
+4. The game expects a handful of system libraries that only exist on a Mac.
+   Tavern generates small replacements from the list of functions the game
+   actually asks for, and regenerates them when that list changes.
+5. Signing in happens on Blizzard's page inside the window. Tavern keeps only
+   the sign-in token Blizzard hands back, stored the way the game reads it.
+6. Play checks once more that the install is sound and current, then starts
+   the game in its own home folder so it does not write into yours.
 
 ## Layout
 

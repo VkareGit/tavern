@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# Run one benchmark in a private mount namespace, with no desktop or credentials.
+set -eu
+root=$(cd -- "$(dirname -- "$0")/../.." && pwd -P)
+inputs="$root/build/measure-inputs"
+case "${1-}" in
+    verify|repair|start|startup|partial|history|traffic|evidence|offline) ;;
+    *) echo 'Usage: tools/measure/run {history|partial|verify|repair|start|startup|traffic|evidence|offline}' >&2; exit 2 ;;
+esac
+test -d "$inputs" && test -x "$root/build/measure/tavern" || {
+    echo 'Build Tavern and prepare token-free inputs as described in README.md.' >&2
+    exit 1
+}
+work=$(mktemp -d "$root/build/measure-trial.XXXXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+network=()
+case "$1" in
+    partial|verify|repair|start|traffic) network+=(--share-net);;
+esac
+dns=()
+if [[ -d /run/systemd/resolve ]]; then
+    dns+=(--ro-bind /run/systemd/resolve /run/systemd/resolve)
+fi
+bwrap --die-with-parent --unshare-all "${network[@]}" --clearenv \
+    --ro-bind /usr /usr --ro-bind /etc /etc "${dns[@]}" \
+    --symlink usr/lib /lib --symlink usr/lib /lib64 --symlink usr/bin /bin \
+    --proc /proc --dev /dev --tmpfs /tmp --dir /home/bench \
+    --bind "$work" /trial --ro-bind "$inputs" /inputs \
+    --ro-bind "$root/build/measure" /app --ro-bind "$root/tools/measure" /measure \
+    --setenv HOME /home/bench --setenv USER benchmark --setenv PATH /usr/bin:/bin \
+    --setenv LANG en_US.UTF-8 --setenv QT_QPA_PLATFORM offscreen --setenv SDL_VIDEODRIVER dummy \
+    --setenv XDG_DATA_HOME /trial/data --setenv XDG_CACHE_HOME /trial/cache \
+    --setenv XDG_CONFIG_HOME /trial/config --setenv XDG_STATE_HOME /trial/state \
+    --chdir /trial /usr/bin/python3 /measure/bench.py "$1"
