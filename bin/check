@@ -17,7 +17,9 @@
 set -u
 
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
-CHECK="$ROOT/build/check"
+# TAVERN_CHECK_DIR gives a run its own directory (it must stay under build/),
+# so several runs at the same time do not disturb each other.
+CHECK="${TAVERN_CHECK_DIR:-$ROOT/build/check}"
 LOGS="$CHECK/logs"
 FUZZ_SECONDS="${FUZZ_SECONDS:-20}"
 mkdir -p "$LOGS"
