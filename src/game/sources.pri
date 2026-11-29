@@ -11,7 +11,8 @@ HEADERS += \
     $$PWD/logincallback.h \
     $$PWD/secret.h \
     $$PWD/tokencipher.h \
-    $$PWD/tokenfile.h
+    $$PWD/tokenfile.h \
+    $$PWD/tokenplace.h
 
 SOURCES += \
     $$PWD/atomicfile.cpp \
@@ -23,7 +24,8 @@ SOURCES += \
     $$PWD/logincallback.cpp \
     $$PWD/secret.cpp \
     $$PWD/tokencipher.cpp \
-    $$PWD/tokenfile.cpp
+    $$PWD/tokenfile.cpp \
+    $$PWD/tokenplace.cpp
 
 # AES-128-CBC and PBKDF2-HMAC-SHA1 for the token, and OPENSSL_cleanse for
 # wiping it, from the system's OpenSSL.

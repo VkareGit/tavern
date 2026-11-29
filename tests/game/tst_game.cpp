@@ -25,17 +25,21 @@
 #include <QJsonObject>
 #include <QMutex>
 #include <QRegularExpression>
+#include <QScopeGuard>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QUrl>
 
 #include <openssl/evp.h>
 
+#include <chrono>
 #include <concepts>
 #include <memory>
+#include <thread>
 #include <ostream>
 #include <type_traits>
 
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -226,6 +230,13 @@ private slots:
     void tokenFileFailureKeepsOldFile();
     void accountChangeReplacesFile();
     void logoutAndPresence();
+    // Task 74 (second review R5, R6, R19, R23).
+    void adoptionTakesOnlyThisUsersToken();
+    void adoptionNeverReplacesANewerLogin();
+    void loginAndAdoptionKeepOneOrder();
+    void logoutAndLoginKeepOneOrder();
+    void logoutRefusesAForeignLink();
+    void logoutRemovesTokensOfTheEarlierLimit();
     void longestTokenFitsTheStandIn();
     void noTokenInAnyEmittedString();
 
@@ -811,6 +822,241 @@ void TestGame::noTokenInAnyEmittedString()
         QVERIFY(!message.contains(QString::fromLatin1(cipherHex), Qt::CaseInsensitive));
         QVERIFY(!message.contains(QStringLiteral("SECRET-MARKER")));
     }
+}
+
+// --- Task 74: the token's three writers ----------------------------------
+
+namespace {
+
+// The file encryptToken makes for `text` and `userName`.
+QByteArray tokenFile(const QString &text, QStringView userName)
+{
+    auto token = tokenFromCallback(callbackFor(text));
+    if (!token)
+        qFatal("test token refused");
+    const auto bytes = encryptToken(token.value(), userName);
+    if (!bytes)
+        qFatal("test token not encrypted");
+    return QByteArray(reinterpret_cast<const char *>(bytes->bytes().data()), qsizetype(bytes->size()));
+}
+
+std::span<const unsigned char> spanOf(const QByteArray &bytes)
+{
+    return {reinterpret_cast<const unsigned char *>(bytes.constData()), std::size_t(bytes.size())};
+}
+
+// AES-128-CBC of any plain text with the user's key, as the earlier limit
+// let a login write (up to 4096 bytes of token).
+QByteArray encryptPlain(const QByteArray &plain, QStringView userName)
+{
+    const auto key = tokenKey(userName);
+    std::unique_ptr<EVP_CIPHER_CTX, decltype(&EVP_CIPHER_CTX_free)> context(EVP_CIPHER_CTX_new(), &EVP_CIPHER_CTX_free);
+    const unsigned char iv[16] = {};
+    QByteArray out(plain.size() + 16, '\0');
+    int written = 0;
+    int last = 0;
+    if (!key || EVP_EncryptInit_ex(context.get(), EVP_aes_128_cbc(), nullptr, key->bytes().data(), iv) != 1
+        || EVP_EncryptUpdate(context.get(), reinterpret_cast<unsigned char *>(out.data()), &written,
+                             reinterpret_cast<const unsigned char *>(plain.constData()), int(plain.size())) != 1
+        || EVP_EncryptFinal_ex(context.get(), reinterpret_cast<unsigned char *>(out.data()) + written, &last) != 1)
+        qFatal("test encryption failed");
+    out.resize(written + last);
+    return out;
+}
+
+void setMtime(const QString &path, qint64 secondsAgo)
+{
+    struct timespec times[2] = {{::time(nullptr) - secondsAgo, 0}, {::time(nullptr) - secondsAgo, 0}};
+    ::utimensat(AT_FDCWD, QFile::encodeName(path).constData(), times, AT_SYMLINK_NOFOLLOW);
+}
+
+// Clears the checkpoint on every exit path of a test.
+struct CheckpointScope {
+    explicit CheckpointScope(std::function<void(QStringView)> hook) { testing::tokenCheckpoint = std::move(hook); }
+    ~CheckpointScope() { testing::tokenCheckpoint = nullptr; }
+};
+
+} // namespace
+
+void TestGame::adoptionTakesOnlyThisUsersToken()
+{
+    // Second review R5: the installer adopts a regular <game>/token only
+    // when it is a login Tavern saved for this user. Anything else is left
+    // where it is and the adoption says so; nothing beside the game
+    // directory is written.
+    const QString user = QStringLiteral("fixture-11");
+    GameDir game;
+    const QString legacy = tokenFilePath(game.path);
+    for (const QByteArray &foreign : {QByteArray(32, 'x'), tokenFile(QStringLiteral("EU-FICTIONAL-OTHER"), u"someone-else"),
+                                      QByteArray("my own notes\n")}) {
+        QVERIFY(writeRaw(legacy, foreign));
+        const auto refused = adoptLegacyToken(game.path, user);
+        QVERIFY2(!refused.ok(), "a file that is not this user's token was adopted");
+        QCOMPARE(refused.failure().kind, GameError::NotTavern);
+        QCOMPARE(readAll(legacy), foreign);
+        QVERIFY(!isSymlink(legacy));
+        QVERIFY(!QFileInfo::exists(game.store()));
+        // Nor does a login replace it.
+        const auto login = storeToken(game.path, spanOf(tokenFile(QStringLiteral("EU-FICTIONAL-NEW"), user)), user);
+        QVERIFY2(!login.ok(), "a login removed a file that is not a token");
+        QCOMPARE(login.failure().kind, GameError::NotTavern);
+        QCOMPARE(readAll(legacy), foreign);
+        QVERIFY(!QFileInfo::exists(game.store()));
+    }
+    // This user's token, readable by others (the earlier rule's umask):
+    // adopted, private from its first byte beside the game directory.
+    const QByteArray mine = tokenFile(QStringLiteral("EU-FICTIONAL-MINE"), user);
+    QVERIFY(writeRaw(legacy, mine));
+    QVERIFY(QFile::setPermissions(legacy, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ReadGroup | QFileDevice::ReadOther));
+    QVERIFY(adoptLegacyToken(game.path, user).ok());
+    QCOMPARE(modeOf(game.store()), mode_t(0600));
+    QCOMPARE(readAll(game.store()), mine);
+    QVERIFY(isSymlink(legacy));
+    QCOMPARE(readAll(legacy), mine);
+}
+
+void TestGame::adoptionNeverReplacesANewerLogin()
+{
+    // Second review R6: a token file beside the game directory newer than
+    // the regular <game>/token (a login that was interrupted before it put
+    // its link) is the current login; the adoption keeps it and only puts
+    // the link in place of the older file.
+    const QString user = QStringLiteral("fixture-11");
+    GameDir game;
+    const QByteArray accountA = tokenFile(QStringLiteral("EU-FICTIONAL-ACCOUNT-A"), user);
+    const QByteArray accountB = tokenFile(QStringLiteral("EU-FICTIONAL-ACCOUNT-B"), user);
+    QVERIFY(writeRaw(tokenFilePath(game.path), accountA));
+    setMtime(tokenFilePath(game.path), 3600);
+    QVERIFY(writeFileAtomically(game.store(), spanOf(accountB), 0600).ok());
+    QVERIFY(adoptLegacyToken(game.path, user).ok());
+    QCOMPARE(decrypt(readAll(tokenFilePath(game.path)), user), QStringLiteral("EU-FICTIONAL-ACCOUNT-B"));
+    QVERIFY(isSymlink(tokenFilePath(game.path)));
+    // And the other way round: the regular file is the newer one.
+    QVERIFY(QFile::remove(tokenFilePath(game.path)));
+    QVERIFY(writeRaw(tokenFilePath(game.path), accountA));
+    setMtime(game.store(), 3600);
+    QVERIFY(adoptLegacyToken(game.path, user).ok());
+    QCOMPARE(decrypt(readAll(tokenFilePath(game.path)), user), QStringLiteral("EU-FICTIONAL-ACCOUNT-A"));
+    QCOMPARE(modeOf(game.store()), mode_t(0600));
+}
+
+void TestGame::loginAndAdoptionKeepOneOrder()
+{
+    // Second review R6: the user is logged in as A by the earlier rule (a
+    // regular <game>/token) and logs in as B while an install adopts the old
+    // file. The install's adoption runs exactly while the login is between
+    // writing B and putting the link; whatever the order, B must be what
+    // the game reads afterwards.
+    const QString user = QStringLiteral("fixture-11");
+    GameDir game;
+    QVERIFY(writeRaw(tokenFilePath(game.path), tokenFile(QStringLiteral("EU-FICTIONAL-ACCOUNT-A"), user)));
+    std::thread installer;
+    GameStatus adopted;
+    const auto joinInstaller = qScopeGuard([&installer] {
+        if (installer.joinable())
+            installer.join();
+    });
+    {
+        const CheckpointScope scope([&](QStringView point) {
+            if (point != u"stored" || installer.joinable())
+                return;
+            installer = std::thread([&] { adopted = adoptLegacyToken(game.path, user); });
+            // Time for the adoption to run if nothing holds it back.
+            std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        });
+        const auto login = storeToken(game.path, spanOf(tokenFile(QStringLiteral("EU-FICTIONAL-ACCOUNT-B"), user)), user);
+        QVERIFY2(login.ok(), login.ok() ? "" : qPrintable(login.failure().message));
+        QVERIFY(installer.joinable());
+        installer.join();
+    }
+    QVERIFY2(adopted.ok(), adopted.ok() ? "" : qPrintable(adopted.failure().message));
+    QCOMPARE(decrypt(readAll(tokenFilePath(game.path)), user), QStringLiteral("EU-FICTIONAL-ACCOUNT-B"));
+    QVERIFY(isSymlink(tokenFilePath(game.path)));
+}
+
+void TestGame::logoutAndLoginKeepOneOrder()
+{
+    // Second review R19: a login runs while logout is between checking the
+    // file and removing it. The two happen one after the other: logout
+    // removes the file it checked and says so, the login's token stays.
+    const QString user = QStringLiteral("fixture-11");
+    GameDir game;
+    const GameProfile profile = profileFor(game.path, game.path, user);
+    QVERIFY(storeToken(game.path, spanOf(tokenFile(QStringLiteral("EU-FICTIONAL-ACCOUNT-A"), user)), user).ok());
+    std::thread login;
+    GameStatus stored;
+    const auto joinLogin = qScopeGuard([&login] {
+        if (login.joinable())
+            login.join();
+    });
+    GameResult<bool> removed = false;
+    {
+        const CheckpointScope scope([&](QStringView point) {
+            if (point != u"checked" || login.joinable())
+                return;
+            login = std::thread([&] { stored = storeToken(game.path, spanOf(tokenFile(QStringLiteral("EU-FICTIONAL-ACCOUNT-B"), user)), user); });
+            std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        });
+        removed = removeTokenFile(game.path, user);
+        QVERIFY(login.joinable());
+        login.join();
+    }
+    QVERIFY2(removed.ok(), removed.ok() ? "" : qPrintable(removed.failure().message));
+    QVERIFY(removed.value());
+    QVERIFY(stored.ok());
+    QCOMPARE(decrypt(readAll(tokenFilePath(game.path)), user), QStringLiteral("EU-FICTIONAL-ACCOUNT-B"));
+}
+
+void TestGame::logoutRefusesAForeignLink()
+{
+    // Second review R19: <game>/token is a link, but not the one Tavern
+    // makes: it leads to another saved login. With no token file of its
+    // own beside the game directory, logout must not report a clean logout
+    // while the game still reads a token; it refuses and removes nothing.
+    const QString user = QStringLiteral("fixture-11");
+    GameDir game;
+    const QString other = game.root.filePath(QStringLiteral(".other.tavern-token"));
+    QVERIFY(writeRaw(other, tokenFile(QStringLiteral("EU-FICTIONAL-ELSEWHERE"), user)));
+    QVERIFY(QFile::link(QStringLiteral("../.other.tavern-token"), tokenFilePath(game.path)));
+    QVERIFY(!readAll(tokenFilePath(game.path)).isEmpty());
+    QCOMPARE(tokenFileKind(game.path, user), TokenFileKind::Other);
+    const auto refused = removeTokenFile(game.path, user);
+    QVERIFY2(!refused.ok(), "logout reported success while the game still reads a token");
+    QCOMPARE(refused.failure().kind, GameError::NotTavern);
+    QVERIFY(isSymlink(tokenFilePath(game.path)));
+    QVERIFY(QFileInfo::exists(other));
+    // Tavern's own link, leading nowhere, is no token and no refusal.
+    QVERIFY(QFile::remove(tokenFilePath(game.path)));
+    QVERIFY(QFile::link(QStringLiteral("../.hs.tavern-token"), tokenFilePath(game.path)));
+    const auto clean = removeTokenFile(game.path, user);
+    QVERIFY(clean.ok());
+    QVERIFY(!clean.value());
+}
+
+void TestGame::logoutRemovesTokensOfTheEarlierLimit()
+{
+    // Second review R23: the earlier limit let a login save up to 4096
+    // bytes of token (4112 encrypted); logout must still recognise and
+    // remove such a file, in both places.
+    const QString user = QStringLiteral("fixture-11");
+    for (const qsizetype length : {qsizetype(maxTokenLength) + 1, qsizetype(4095), qsizetype(4096)}) {
+        const QByteArray file = encryptPlain(QByteArray(length, 'A'), user);
+        QVERIFY(file.size() > qsizetype(maxTokenFileBytes) || length > qsizetype(maxTokenLength));
+        for (const bool beside : {false, true}) {
+            GameDir game;
+            QVERIFY(writeRaw(beside ? game.store() : tokenFilePath(game.path), file));
+            QVERIFY(tokenFilePresent(game.path));
+            QCOMPARE(tokenFileKind(game.path, user), TokenFileKind::Tavern);
+            const auto removed = removeTokenFile(game.path, user);
+            QVERIFY2(removed.ok(), removed.ok() ? "" : qPrintable(removed.failure().message));
+            QVERIFY(removed.value());
+            QVERIFY(!tokenFilePresent(game.path));
+        }
+    }
+    // Past the earlier limit it is no token Tavern ever saved.
+    GameDir game;
+    QVERIFY(writeRaw(game.store(), encryptPlain(QByteArray(4097, 'A'), user)));
+    QCOMPARE(tokenFileKind(game.path, user), TokenFileKind::Other);
 }
 
 // --- Task 31 ------------------------------------------------------------

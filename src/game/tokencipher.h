@@ -29,6 +29,14 @@ namespace tavern::game {
 inline constexpr std::size_t tokenKeySize = 16;
 inline constexpr int tokenKeyIterations = 1000;
 
+// What a saved login may be, for telling one from any other file: the
+// limits an earlier version wrote with (up to 4096 bytes of token, so a
+// file of up to 4112 bytes), above the ones a new login keeps to
+// (logincallback.h maxTokenLength, for the stand-in), so logout can still
+// recognise and remove such a file (second review R23).
+inline constexpr std::size_t maxSavedTokenLength = 4096;
+inline constexpr std::size_t maxSavedTokenFileBytes = (maxSavedTokenLength / 16 + 1) * 16;
+
 // The PBKDF2 password for `userName`. Not a secret by itself (it follows
 // from the user name and a public constant), but kept in a SecretBytes like
 // the key so no copy of either outlives its use.
@@ -43,7 +51,8 @@ GameResult<SecretBytes> encryptToken(const LoginToken &token, QStringView userNa
 // Whether `file` is what encryptToken() makes for `userName` and some token:
 // it decrypts with that user's key to valid PKCS#7 padding, and the text is
 // one tokenFromCallback (logincallback.h) could have given, 1 to
-// maxTokenLength bytes of UTF-8 without control bytes. What logout uses to
+// maxSavedTokenLength bytes of UTF-8 without control bytes (the earlier
+// limit: a login saved under it is still a login). What logout uses to
 // tell a saved login from any other file of that name (DRAFT-41). The plain
 // text is wiped and never returned.
 bool isTokenFileFor(std::span<const unsigned char> file, QStringView userName);

@@ -176,6 +176,14 @@ LaunchResult<InstallLock> InstallLock::acquire(const QString &gameDir, LockPurpo
                 continue; // the side directory went away under us; make it again
             return makeLaunchFailure(LaunchError::FileError, QStringLiteral("cannot open %1: %2").arg(path, errnoText()));
         }
+        // Only a regular file of this user can be a lock this Tavern wrote
+        // (second review R4); anything else is left as it is.
+        struct stat opened{};
+        if (::fstat(fd, &opened) != 0 || !S_ISREG(opened.st_mode) || opened.st_uid != ::geteuid()) {
+            ::close(fd);
+            return makeLaunchFailure(LaunchError::FileError, QStringLiteral("%1 is not a lock file Tavern made; it is left as it is").arg(path),
+                                     QStringLiteral("Move it out of %1 and try again.").arg(side));
+        }
         if (::flock(fd, LOCK_EX | LOCK_NB) != 0) {
             const int error = errno;
             const auto holder = parseRecord(readAllFrom(fd));
@@ -192,7 +200,18 @@ LaunchResult<InstallLock> InstallLock::acquire(const QString &gameDir, LockPurpo
             ::close(fd);
             continue;
         }
-        const auto previous = parseRecord(readAllFrom(fd));
+        // Ownership before any change (second review R4): the file is new
+        // or empty (a Tavern killed between creating and writing it), or it
+        // holds a record a Tavern wrote. Other bytes are someone's own file
+        // under this name; it is neither truncated nor removed.
+        const QByteArray bytes = readAllFrom(fd);
+        const auto previous = parseRecord(bytes);
+        if (!previous && !bytes.trimmed().isEmpty()) {
+            ::close(fd);
+            return makeLaunchFailure(LaunchError::FileError,
+                                     QStringLiteral("%1 is not a lock record Tavern wrote; it is left as it is").arg(path),
+                                     QStringLiteral("Move it out of %1 and try again.").arg(side));
+        }
         if (previous && gameStillRunning(*previous)) {
             // The Tavern that started it is gone; the game is not. The record
             // stays as it is.
@@ -262,7 +281,12 @@ void InstallLock::release()
 {
     if (m_fd < 0)
         return;
-    ::unlink(QFile::encodeName(m_path).constData());
+    // Only the file this lock holds: an entry that took the name since
+    // (second review R4) stays.
+    const QByteArray path = QFile::encodeName(m_path);
+    struct stat held{}, named{};
+    if (::fstat(m_fd, &held) == 0 && ::lstat(path.constData(), &named) == 0 && held.st_dev == named.st_dev && held.st_ino == named.st_ino)
+        ::unlink(path.constData());
     ::close(m_fd);
     m_fd = -1;
     // Only when empty: the installer's staged tree and cache live there too.

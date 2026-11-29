@@ -42,6 +42,9 @@
 #include "preflight.h"
 #include "standins.h"
 #include "tokenplace.h"
+#include "gameprofile.h"
+#include "logincallback.h"
+#include "tokencipher.h"
 #include "syntheticbuild.h"
 #include "testpackages.h"
 #include "testserver.h"
@@ -1923,7 +1926,13 @@ void TestInstall::tokenChangesDuringAnUpdateAreKept()
 
 void TestInstall::aLoginDuringTheFirstInstallIsKept()
 {
-    const QByteArray token(48, 'C');
+    const auto user = game::currentGameUser();
+    QVERIFY(user.ok());
+    const auto parsed = game::tokenFromCallback("blizzard-hearthstone://localhost:0/?ST=EU-FICTIONAL-FIRST-INSTALL");
+    QVERIFY(parsed.ok());
+    const auto encrypted = game::encryptToken(parsed.value(), user->name());
+    QVERIFY(encrypted.ok());
+    const QByteArray token(reinterpret_cast<const char *>(encrypted->bytes().data()), qsizetype(encrypted->size()));
     {
         // Through the token's place: the game directory is not made.
         World world;

@@ -28,6 +28,15 @@ LoginPolicy battleNetPolicy()
         QStringLiteral("steamcommunity.com"), QStringLiteral("steampowered.com"),
         QStringLiteral("discord.com"),
     };
+    // The hosts named above, which a log may show by name.
+    policy.logHosts = {
+        QStringLiteral("eu.battle.net"),        QStringLiteral("us.battle.net"),
+        QStringLiteral("kr.battle.net"),        QStringLiteral("identity.battle.net"),
+        QStringLiteral("accounts.google.com"),  QStringLiteral("appleid.apple.com"),
+        QStringLiteral("idmsa.apple.com"),      QStringLiteral("www.facebook.com"),
+        QStringLiteral("login.live.com"),       QStringLiteral("login.microsoftonline.com"),
+        QStringLiteral("accounts.nintendo.com"),
+    };
     // doc-7 fact 7.
     policy.accountHost = QStringLiteral("account.battle.net");
     policy.linkingPathPrefix = QStringLiteral("/creation/flow/linking");
@@ -47,6 +56,15 @@ bool hostMatches(const QString &host, const QStringList &domains)
             return true;
     }
     return false;
+}
+
+// The domain of `domains` that `host` is or is under; empty if none.
+QString matchedDomain(const QString &host, const QStringList &domains)
+{
+    for (const QString &domain : domains)
+        if (hostMatches(host, {domain}))
+            return domain.toLower();
+    return {};
 }
 
 bool webScheme(const LoginPolicy &policy, const QString &scheme)
@@ -111,10 +129,31 @@ QString describeForLog(const LoginPolicy &policy, const QUrl &url)
     text += QStringLiteral("://");
     const QString host = url.host();
     const bool callback = isCallbackScheme(url);
-    const bool known = (callback && host.compare(QLatin1String("localhost"), Qt::CaseInsensitive) == 0)
-                    || (!callback && (hostMatches(host, policy.siteDomains) || hostMatches(host, policy.identityProviderDomains)
-                                      || (!policy.accountHost.isEmpty() && host.compare(policy.accountHost, Qt::CaseInsensitive) == 0)));
-    text += host.isEmpty() ? QString() : known ? host.toLower() : QStringLiteral("<other host>");
+    // A host by name only when the policy names it exactly; under an
+    // allowed domain otherwise only that domain (second review R21: the
+    // first labels of a host are free text).
+    QString shown = QStringLiteral("<other host>");
+    if (callback) {
+        if (host.compare(QLatin1String("localhost"), Qt::CaseInsensitive) == 0)
+            shown = QStringLiteral("localhost");
+    } else {
+        const QStringList exact = policy.siteDomains + policy.identityProviderDomains + policy.logHosts
+                                  + (policy.accountHost.isEmpty() ? QStringList() : QStringList{policy.accountHost});
+        bool named = false;
+        for (const QString &one : exact)
+            if (host.compare(one, Qt::CaseInsensitive) == 0)
+                named = true;
+        if (named) {
+            shown = host.toLower();
+        } else {
+            QString domain = matchedDomain(host, policy.siteDomains);
+            if (domain.isEmpty())
+                domain = matchedDomain(host, policy.identityProviderDomains);
+            if (!domain.isEmpty())
+                shown = QStringLiteral("*.") + domain;
+        }
+    }
+    text += host.isEmpty() ? QString() : shown;
     if (url.port() >= 0)
         text += QLatin1Char(':') + QString::number(url.port());
     if (callback)

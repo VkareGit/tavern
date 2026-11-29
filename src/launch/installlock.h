@@ -15,6 +15,12 @@
 // tree in the middle of the install, and before a first install there is no
 // game directory to hold it.
 //
+// Written from flock(2) (https://man7.org/linux/man-pages/man2/flock.2.html:
+// the lock belongs to the open file description and goes away when the
+// holder ends) and rename(2)'s RENAME_EXCHANGE
+// (https://man7.org/linux/man-pages/man2/rename.2.html); which commands
+// share the lock is the project's own design from draft 23.
+//
 // How: flock(2) on that file, taken without waiting. The kernel drops a
 // flock when the process that holds it ends in any way (SIGKILL, a crash,
 // power loss), so a lock is never held by a dead process: a stale lock file

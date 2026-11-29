@@ -16,6 +16,13 @@
 //   the bytes between them.
 // - ProvingMemorySink: a small whole body kept in memory and handed to a
 //   proof (a config's MD5, an index's footer) before it counts.
+//
+// Written from behaviour card doc-3 ("Karta: BLTE, tabela kodowania,
+// manifest instalacji, indeks archiwum": BLTE, the archive index and its
+// footer) and card doc-2 (a config is named by its MD5), for task 24
+// ("Pobieranie plików luzem i z archiwów"); checked against the recorded
+// objects under fixtures/ngdp/37.0.2.256589.255790-eu/ (*.range, *.loose,
+// *.index) by tests/fetch.
 
 #include <QByteArray>
 #include <QList>

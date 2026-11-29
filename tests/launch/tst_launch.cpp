@@ -21,6 +21,12 @@
 #include "selftest.h"
 #include "standins.h"
 #include "monoconfig.h"
+#include "clientconfig.h"
+#include "logincallback.h"
+#include "preflight.h"
+#include "testpackages.h"
+#include "tokenfile.h"
+#include "tokenplace.h"
 
 #include <QCryptographicHash>
 #include <QDir>
@@ -46,8 +52,20 @@
 #include <thread>
 #include <vector>
 
+#include <fcntl.h>
+#include <functional>
+#include <sched.h>
+#include <sys/mount.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
+
+namespace tavern::launch::testing {
+// src/launch/processref.cpp: called right before a group signal goes out.
+extern std::function<void()> beforeGroupSignal;
+// src/launch/selftest.cpp: called at named moments of moveDirectoryTree.
+extern std::function<void(QStringView, const QString &)> moveCheckpoint;
+} // namespace tavern::launch::testing
 
 using namespace tavern;
 using namespace tavern::launch;
@@ -464,6 +482,58 @@ private slots:
         QCOMPARE(listing(from.path() + QStringLiteral("/Logs-4")), before);
     }
 
+    void aLogMoveRemovesOnlyWhatItCopied()
+    {
+        // Second review R22: the game (or a leftover process) still writes
+        // its logs while the self-test moves them. A file added after the
+        // tree was listed, and bytes added to a file already copied, must
+        // stay in the source and be reported, never removed uncopied; and a
+        // copy is compared in pieces, so a difference past the first piece
+        // of a large file is found too.
+        QTemporaryDir from;
+        QTemporaryDir to;
+        const QString source = from.path() + QStringLiteral("/Logs-1");
+        writeFile(source + QStringLiteral("/Hearthstone.log"), QByteArray(3 << 20, 'h'));
+        writeFile(source + QStringLiteral("/diagnostics/crash.txt"), "crash\n");
+        writeFile(source + QStringLiteral("/still-written.log"), "first line\n");
+        QString why;
+        tavern::launch::testing::moveCheckpoint = [&](QStringView point, const QString &) {
+            if (point != u"verified")
+                return;
+            writeFile(source + QStringLiteral("/diagnostics/late.txt"), "written after the listing\n");
+            QFile grow(source + QStringLiteral("/still-written.log"));
+            QVERIFY(grow.open(QIODevice::Append));
+            grow.write("a line after the copy\n");
+        };
+        const bool moved = moveDirectoryTree(source, to.path() + QStringLiteral("/Logs-1"), &why, false);
+        tavern::launch::testing::moveCheckpoint = nullptr;
+        QVERIFY2(moved, qPrintable(why));
+        QCOMPARE(readAll(source + QStringLiteral("/diagnostics/late.txt")), QByteArray("written after the listing\n"));
+        QCOMPARE(readAll(source + QStringLiteral("/still-written.log")), QByteArray("first line\na line after the copy\n"));
+        QVERIFY2(why.contains(QStringLiteral("left")), qPrintable(why));
+        // What was copied and did not change is gone from the source.
+        QVERIFY(!QFileInfo::exists(source + QStringLiteral("/Hearthstone.log")));
+        QVERIFY(!QFileInfo::exists(source + QStringLiteral("/diagnostics/crash.txt")));
+        QCOMPARE(readAll(to.path() + QStringLiteral("/Logs-1/Hearthstone.log")).size(), 3 << 20);
+
+        // One byte of a copy changed past its first megabyte: no move.
+        const QString second = from.path() + QStringLiteral("/Logs-2");
+        writeFile(second + QStringLiteral("/Hearthstone.log"), QByteArray(3 << 20, 'h'));
+        tavern::launch::testing::moveCheckpoint = [&](QStringView point, const QString &copy) {
+            if (point != u"written" || !copy.endsWith(QStringLiteral("Hearthstone.log")))
+                return;
+            QFile file(copy);
+            QVERIFY(file.open(QIODevice::ReadWrite));
+            QVERIFY(file.seek((5 << 20) / 2));
+            file.write("x");
+        };
+        const bool damaged = moveDirectoryTree(second, to.path() + QStringLiteral("/Logs-2"), &why, false);
+        tavern::launch::testing::moveCheckpoint = nullptr;
+        QVERIFY(!damaged);
+        QCOMPARE(readAll(second + QStringLiteral("/Hearthstone.log")), QByteArray(3 << 20, 'h'));
+        QVERIFY(!QFileInfo::exists(to.path() + QStringLiteral("/Logs-2")));
+    }
+
     // DRAFT-51: a reference names one process (number and start time) and
     // signals its group only while that number is still the game's.
     void aProcessReferenceIsBoundToOneProcess()
@@ -493,6 +563,91 @@ private slots:
         // A moved reference is the same process.
         ProcessRef moved = std::move(*ref);
         QVERIFY(!moved.alive());
+    }
+
+    void aGroupSignalNeverReachesAReusedNumber()
+    {
+        // Second review R18: the game's group ends and its number is given
+        // to a new group leader between the reference's check and the
+        // signal. The signal must not reach the new group. A process
+        // number is made to change hands on purpose in a PID namespace of
+        // this test's own (unprivileged: a user namespace owns it, and
+        // ns_last_pid there picks the next number).
+        const uid_t uid = ::getuid();
+        const gid_t gid = ::getgid();
+        const pid_t outer = ::fork();
+        QVERIFY(outer >= 0);
+        if (outer == 0) {
+            auto put = [](const char *path, const QByteArray &text) {
+                const int fd = ::open(path, O_WRONLY | O_CLOEXEC);
+                const bool done = fd >= 0 && ::write(fd, text.constData(), std::size_t(text.size())) == text.size();
+                if (fd >= 0)
+                    ::close(fd);
+                return done;
+            };
+            if (::unshare(CLONE_NEWUSER | CLONE_NEWPID | CLONE_NEWNS) != 0 || !put("/proc/self/setgroups", "deny")
+                || !put("/proc/self/uid_map", QByteArray::number(uid) + ' ' + QByteArray::number(uid) + " 1")
+                || !put("/proc/self/gid_map", QByteArray::number(gid) + ' ' + QByteArray::number(gid) + " 1"))
+                ::_exit(77);
+            const pid_t init = ::fork();
+            if (init < 0)
+                ::_exit(77);
+            if (init == 0) {
+                // PID 1 of the new namespace, with its own /proc.
+                if (::mount(nullptr, "/", nullptr, MS_REC | MS_PRIVATE, nullptr) != 0
+                    || ::mount("proc", "/proc", "proc", 0, nullptr) != 0)
+                    ::_exit(77);
+                auto leader = [] {
+                    const pid_t pid = ::fork();
+                    if (pid == 0) {
+                        ::signal(SIGTERM, SIG_DFL);
+                        ::setsid();
+                        for (;;)
+                            ::pause();
+                    }
+                    return pid;
+                };
+                const pid_t game = leader();
+                ::usleep(50000);
+                auto ref = ProcessRef::open(game);
+                if (!ref)
+                    ::_exit(20);
+                if (!ref->pinned())
+                    ::_exit(77);
+                pid_t newcomer = -1;
+                tavern::launch::testing::beforeGroupSignal = [&] {
+                    // The game ends and is collected; the next process gets
+                    // its number and leads a group of that number.
+                    ::kill(game, SIGKILL);
+                    ::waitpid(game, nullptr, 0);
+                    put("/proc/sys/kernel/ns_last_pid", QByteArray::number(game - 1));
+                    newcomer = leader();
+                    ::usleep(50000);
+                };
+                static_cast<void>(ref->signalGroup(SIGTERM));
+                tavern::launch::testing::beforeGroupSignal = nullptr;
+                if (newcomer != game)
+                    ::_exit(77);
+                // Time for a signal to take effect (the default action of
+                // SIGTERM ends it; the test's own handlers are reset).
+                ::usleep(200000);
+                int status = 0;
+                const bool untouched = ::waitpid(newcomer, &status, WNOHANG) == 0;
+                ::kill(newcomer, SIGKILL);
+                ::waitpid(newcomer, nullptr, 0);
+                ::_exit(untouched ? 0 : 21);
+            }
+            int status = 0;
+            ::waitpid(init, &status, 0);
+            ::_exit(WIFEXITED(status) ? WEXITSTATUS(status) : 22);
+        }
+        int status = 0;
+        QCOMPARE(::waitpid(outer, &status, 0), outer);
+        QVERIFY(WIFEXITED(status));
+        if (WEXITSTATUS(status) == 77)
+            QSKIP("this system does not let a user make a PID namespace with a pidfd");
+        QVERIFY2(WEXITSTATUS(status) != 21, "the group signal reached the new group that got the game's number");
+        QCOMPARE(WEXITSTATUS(status), 0);
     }
 
     void stopEscalatesToKillAndTakesTheWholeGroup()
@@ -987,6 +1142,117 @@ private slots:
         auto taken = InstallLock::acquire(game, LockPurpose::Install, QStringLiteral("tavern install"));
         QVERIFY(taken.ok());
         QCOMPARE(taken->tookOver()->gamePid, gamePid);
+    }
+
+    void aForeignLockFileIsLeftAlone()
+    {
+        // Second review R4: a file "lock" in the side directory that is not
+        // a lock record (someone's own file under that name) is neither
+        // truncated nor removed; acquire refuses and leaves it.
+        QTemporaryDir root;
+        const QString game = root.filePath(QStringLiteral("hs"));
+        QVERIFY(QDir().mkpath(sideDirectoryOf(game)));
+        const QByteArray foreign = "the combination of my bike lock\n";
+        writeFile(lockPathOf(game), foreign);
+        {
+            auto refused = InstallLock::acquire(game, LockPurpose::Install, QStringLiteral("tavern install"));
+            QVERIFY2(!refused.ok(), "a foreign file was taken as the lock");
+            QCOMPARE(refused.failure().kind, LaunchError::FileError);
+        }
+        QCOMPARE(readAll(lockPathOf(game)), foreign);
+        // Release removes only the lock file it holds: an entry that took
+        // the name meanwhile stays.
+        QVERIFY(QFile::remove(lockPathOf(game)));
+        {
+            auto held = InstallLock::acquire(game, LockPurpose::Install, QStringLiteral("tavern install"));
+            QVERIFY(held.ok());
+            const QString other = sideDirectoryOf(game) + QStringLiteral("/other");
+            writeFile(other, foreign);
+            QVERIFY(::rename(QFile::encodeName(other).constData(), QFile::encodeName(lockPathOf(game)).constData()) == 0);
+        }
+        QCOMPARE(readAll(lockPathOf(game)), foreign);
+    }
+
+    // --- the launch check: token and client.config -----------------------
+    void aMissingTokenLinkIsPutBack()
+    {
+        // Second review R13: a saved login and one the game reads are two
+        // facts. With the login saved beside the game directory but the
+        // link in it gone, the launch check puts Tavern's link back (no new
+        // login needed); a link of someone else's at that name is reported
+        // and left as it is.
+        QTemporaryDir root;
+        const QString game = makeFakeGame(root.path(), "exit 0\n");
+        QVERIFY(tavern::test::writeGameVersion(game, "6000.3.11f1"));
+        auto token = game::tokenFromCallback("blizzard-hearthstone://localhost:0/?ST=EU-FICTIONAL-LINK");
+        QVERIFY(token.ok());
+        QVERIFY(game::writeTokenFile(profileFor(game, root.path()), token.value()).ok());
+        const QString link = game + QStringLiteral("/token");
+        QVERIFY(QFile::remove(link));
+        auto tokenProblems = [](const PreflightReport &report) {
+            QStringList found;
+            for (const LaunchFailure &problem : report.problems)
+                if (problem.kind == LaunchError::TokenMissing)
+                    found << problem.message;
+            return found;
+        };
+        PreflightReport report = checkLaunchable(game, LaunchPurpose::Play);
+        QVERIFY(report.tokenPresent);
+        QCOMPARE(tokenProblems(report), QStringList());
+        QCOMPARE(QFile::symLinkTarget(link), QFileInfo(game::tokenStorePath(game)).absoluteFilePath());
+        QVERIFY(!readAll(link).isEmpty());
+        // Someone else's link there.
+        QVERIFY(QFile::remove(link));
+        writeFile(root.filePath(QStringLiteral("other")), "not the login\n");
+        QVERIFY(QFile::link(root.filePath(QStringLiteral("other")), link));
+        report = checkLaunchable(game, LaunchPurpose::Play);
+        QVERIFY(!report.tokenPresent);
+        QCOMPARE(tokenProblems(report).size(), 1);
+        QCOMPARE(QFile::symLinkTarget(link), root.filePath(QStringLiteral("other")));
+    }
+
+    void aClientConfigMustMatchTheInstall()
+    {
+        // Second review R15: client.config's four managed entries must be
+        // there once each with the values the installer writes for the
+        // installed region and locale (.tavern/install.json); any Aurora.Env
+        // that is merely not empty is not enough.
+        QTemporaryDir root;
+        const QString game = makeFakeGame(root.path(), "exit 0\n");
+        QVERIFY(tavern::test::writeGameVersion(game, "6000.3.11f1"));
+        writeFile(game + QStringLiteral("/.tavern/install.json"), R"({"format": 1, "region": "eu", "locale": "enUS", "files": []})");
+        const QString config = game::clientConfigPath(game);
+        auto configProblems = [&] {
+            QStringList found;
+            for (const LaunchFailure &problem : checkLaunchable(game, LaunchPurpose::SelfTest).problems)
+                if (problem.kind == LaunchError::ClientConfigInvalid || problem.kind == LaunchError::ClientConfigMissing)
+                    found << problem.message;
+            return found;
+        };
+        auto generated = [](game::Region region, QStringView locale) { return game::clientConfigText(region, locale, {}).value(); };
+        const QByteArray good = generated(game::Region::Eu, u"enUS");
+        writeFile(config, good + "Aurora.Port=1119\n");
+        QCOMPARE(configProblems(), QStringList());
+        QCOMPARE(checkLaunchable(game, LaunchPurpose::SelfTest).battleNetHost, QStringLiteral("eu.actual.battle.net"));
+        const QList<std::pair<const char *, QByteArray>> broken = {
+            {"an unreachable host alone", "Aurora.Env=offline.invalid\n"},
+            {"another region", generated(game::Region::Us, u"enUS")},
+            {"another locale", generated(game::Region::Eu, u"deDE")},
+            {"a managed key missing", QByteArray(good).replace("Aurora.ClientCheck=false\n", "")},
+            {"a managed key twice", good + "aurora.env = us.actual.battle.net\n"},
+            {"a wrong managed value", QByteArray(good).replace("Aurora.Env.Override=1", "Aurora.Env.Override=0")},
+        };
+        for (const auto &[what, text] : broken) {
+            writeFile(config, text);
+            QVERIFY2(configProblems().size() == 1, what);
+        }
+        // Without an install state (a game copied by hand), only values the
+        // game knows pass.
+        QVERIFY(QFile::remove(game + QStringLiteral("/.tavern/install.json")));
+        writeFile(config, generated(game::Region::Kr, u"koKR"));
+        QCOMPARE(configProblems(), QStringList());
+        writeFile(config, "Aurora.Env=offline.invalid\n");
+        QCOMPARE(configProblems().size(), 1);
     }
 
     void selfTestIsRefusedWhileTheGameIsPlayed()

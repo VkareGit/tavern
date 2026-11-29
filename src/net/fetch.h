@@ -14,6 +14,10 @@
 // while it waits, and the call then returns at once with Cancelled
 // outcomes. If the Downloader is deleted while waiting, the unfinished
 // requests come back as Cancelled.
+//
+// Written from no outside source: a thin blocking wrapper of our own (task
+// 22) over the Downloader's guarantee in downloader.h, using Qt's
+// QEventLoop as documented; tests/net checks it against a local server.
 
 #include "downloader.h"
 

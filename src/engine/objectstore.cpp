@@ -190,10 +190,62 @@ bool writeAll(int fd, QByteArrayView bytes)
 
 enum class Recognised : quint8 { Empty, Marked, Earlier };
 
+// The marker's exact bytes: writeMarker writes nothing else.
+QByteArray markerBytes()
+{
+    return QJsonDocument(QJsonObject{{QStringLiteral("kind"), QStringLiteral("tavern-store")}, {QStringLiteral("format"), storeFormat}})
+               .toJson(QJsonDocument::Compact)
+           + '\n';
+}
+
+// "tavern-store.json.part" (the name an earlier writeMarker used) or
+// "tavern-store.json.part-XXXXXX" (one per writer, the name now).
+bool isMarkerPartName(const QByteArray &name)
+{
+    const QByteArray part = QByteArray(storeMarkerName) + ".part";
+    if (name == part)
+        return true;
+    if (name.size() != part.size() + 7 || !name.startsWith(part + '-'))
+        return false;
+    for (const char c : name.mid(part.size() + 1))
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')))
+            return false;
+    return true;
+}
+
+// A part file a writeMarker killed in the middle left: a regular file of
+// this user under a part name, holding a beginning of the marker's bytes
+// (none of them, too). Second review R11: so an interrupted first marking
+// is taken up again, and nothing else under that name is.
+bool isOwnMarkerPart(int root, const QByteArray &name)
+{
+    if (!isMarkerPartName(name))
+        return false;
+    fs::Fd fd(::openat(root, name.constData(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC));
+    struct stat status{};
+    if (!fd.valid() || ::fstat(fd.get(), &status) != 0 || !S_ISREG(status.st_mode) || status.st_uid != ::geteuid())
+        return false;
+    const QByteArray expected = markerBytes();
+    if (status.st_size > expected.size())
+        return false;
+    QByteArray bytes(expected.size() + 1, Qt::Uninitialized);
+    const ssize_t got = ::pread(fd.get(), bytes.data(), std::size_t(bytes.size()), 0);
+    return got >= 0 && got <= expected.size() && expected.startsWith(QByteArrayView(bytes.constData(), got));
+}
+
 // A store from before the marker: only its own names at the top, each of
 // its type, and every entry below shaped like what the store writes there.
+// And positive evidence, not only the absence of strangers (second review
+// R11): the lock file and every area directory, which every open of the
+// earlier store made (lock first, then the four areas, then tmp/), so a
+// directory with a file "lock" of digits alone is no store.
 bool looksLikeEarlierStore(int root, const QList<QByteArray> &names)
 {
+    if (!names.contains(QByteArray(lockName)))
+        return false;
+    for (const StoreArea area : allAreas)
+        if (!names.contains(areaName(area)))
+            return false;
     for (const QByteArray &name : names) {
         struct stat status{};
         if (!fs::statAt(root, name, status))
@@ -284,9 +336,12 @@ Result<Recognised> recognise(int root, const QString &path)
                                                          .arg(storeFormat));
         return Recognised::Marked;
     }
-    const auto names = fs::namesIn(root, path);
+    auto names = fs::namesIn(root, path);
     if (!names)
         return names.error();
+    // What an interrupted first marking left is the store's own; the
+    // writable open removes it once the marker is in place.
+    names->removeIf([root](const QByteArray &name) { return isOwnMarkerPart(root, name); });
     if (names->isEmpty())
         return Recognised::Empty;
     if (looksLikeEarlierStore(root, *names))
@@ -297,25 +352,58 @@ Result<Recognised> recognise(int root, const QString &path)
                          .arg(path, QLatin1String(storeMarkerName)));
 }
 
+// Marks the directory as a store: the marker's bytes go to a part file of
+// this writer's own, are flushed, and the part is linked to the marker's
+// name, which fails rather than replaces when another Tavern marked it
+// first (then it holds the same bytes). So the marker is never seen half
+// written, two first opens at once do not disturb each other, and a kill at
+// any moment leaves either the marker or a part file recognise() takes for
+// the store's own (second review R11).
 Status writeMarker(int root, const QString &path)
 {
-    const QByteArray bytes = QJsonDocument(QJsonObject{{QStringLiteral("kind"), QStringLiteral("tavern-store")},
-                                                       {QStringLiteral("format"), storeFormat}})
-                                 .toJson(QJsonDocument::Compact)
-                             + '\n';
-    const QByteArray part = QByteArray(storeMarkerName) + ".part";
-    ::unlinkat(root, part.constData(), 0);
-    fs::Fd fd(::openat(root, part.constData(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0644));
-    if (!fd.valid())
-        return fileError(QStringLiteral("cannot write the marker in %1: %2").arg(path, errnoText()));
-    if (!writeAll(fd.get(), bytes) || ::fsync(fd.get()) != 0) {
+    const QByteArray bytes = markerBytes();
+    const QByteArray stem = QByteArray(storeMarkerName) + ".part-";
+    static constexpr char letters[] = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    for (int attempt = 0; attempt < 16; ++attempt) {
+        QByteArray part = stem;
+        for (int i = 0; i < 6; ++i)
+            part += letters[QRandomGenerator::system()->bounded(int(sizeof letters - 1))];
+        fs::Fd fd(::openat(root, part.constData(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0644));
+        if (!fd.valid()) {
+            if (errno == EEXIST)
+                continue;
+            return fileError(QStringLiteral("cannot write the marker in %1: %2").arg(path, errnoText()));
+        }
+        if (!writeAll(fd.get(), bytes) || ::fsync(fd.get()) != 0) {
+            const QString why = errnoText();
+            ::unlinkat(root, part.constData(), 0);
+            return fileError(QStringLiteral("cannot write the marker in %1: %2").arg(path, why));
+        }
+        fd.reset();
+        const bool linked = ::linkat(root, part.constData(), root, storeMarkerName, 0) == 0;
+        const int error = errno;
         ::unlinkat(root, part.constData(), 0);
-        return fileError(QStringLiteral("cannot write the marker in %1: %2").arg(path, errnoText()));
+        // EEXIST: another Tavern marked it first. ENOENT with the marker
+        // there: that Tavern, holding the lock, cleared this part as left
+        // over; it opened the store, this open will find it in use.
+        struct stat marker{};
+        if (!linked && error != EEXIST && !(error == ENOENT && fs::statAt(root, storeMarkerName, marker)))
+            return fileError(QStringLiteral("cannot write the marker in %1: %2").arg(path, QString::fromLocal8Bit(std::strerror(error))));
+        return fs::syncHandle(root, path);
     }
-    fd.reset();
-    if (::renameat(root, part.constData(), root, storeMarkerName) != 0)
-        return fileError(QStringLiteral("cannot write the marker in %1: %2").arg(path, errnoText()));
-    return fs::syncHandle(root, path);
+    return fileError(QStringLiteral("cannot write the marker in %1: no free name for its part file").arg(path));
+}
+
+// The part files interrupted markings left (isOwnMarkerPart), once the
+// marker is there.
+void removeMarkerParts(int root, const QString &path)
+{
+    const auto names = fs::namesIn(root, path);
+    if (!names)
+        return;
+    for (const QByteArray &name : *names)
+        if (isOwnMarkerPart(root, name))
+            ::unlinkat(root, name.constData(), 0);
 }
 
 // A directory of the store below the root: made if missing, refused if a
@@ -575,6 +663,14 @@ Result<ObjectStore> ObjectStore::openWith(const QString &root, bool readOnly)
         return ObjectStore(absolute, fd, nullptr, true);
     }
 
+    // The marker first: until it is there, nothing in the directory is
+    // created or changed (the lock file of an earlier store is rewritten
+    // only after it), and a kill before it leaves at most a part file the
+    // next open takes up again (second review R11).
+    if (*recognised != Recognised::Marked)
+        if (const Status marked = writeMarker(rootFd->get(), absolute); !marked)
+            return marked.error();
+
     // Held as long as the store is open, however long an install takes;
     // only the end of the owning process frees it.
     auto lock = std::make_unique<Lock>();
@@ -596,9 +692,9 @@ Result<ObjectStore> ObjectStore::openWith(const QString &root, bool readOnly)
     const QByteArray pid = QByteArray::number(qint64(::getpid())) + '\n';
     if (::ftruncate(lock->fd, 0) != 0 || ::pwrite(lock->fd, pid.constData(), std::size_t(pid.size()), 0) != pid.size())
         return fileError(QStringLiteral("cannot write %1/lock").arg(absolute));
-    if (*recognised != Recognised::Marked)
-        if (const Status marked = writeMarker(rootFd->get(), absolute); !marked)
-            return marked.error();
+    // Under the lock; a part another open is writing at this moment is
+    // removed too, which that open then reads as the marker being there.
+    removeMarkerParts(rootFd->get(), absolute);
     for (const StoreArea area : allAreas)
         if (const Status made = ensureArea(rootFd->get(), areaName(area), absolute); !made)
             return made.error();

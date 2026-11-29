@@ -61,12 +61,12 @@ Failure notTavern(const QString &path, const char *why)
 TokenFileKind kindOfOpenFile(int fd, const struct stat &info, QStringView userName)
 {
     if (!S_ISREG(info.st_mode) || info.st_uid != ::geteuid() || info.st_size <= 0
-        || info.st_size > static_cast<off_t>(maxTokenFileBytes))
+        || info.st_size > static_cast<off_t>(maxSavedTokenFileBytes))
         return TokenFileKind::Other;
-    SecretBytes bytes(maxTokenFileBytes);
+    SecretBytes bytes(maxSavedTokenFileBytes);
     std::size_t length = 0;
-    while (length < maxTokenFileBytes) {
-        const ssize_t got = ::read(fd, bytes.writableBuffer() + length, maxTokenFileBytes - length);
+    while (length < maxSavedTokenFileBytes) {
+        const ssize_t got = ::read(fd, bytes.writableBuffer() + length, maxSavedTokenFileBytes - length);
         if (got < 0 && errno == EINTR)
             continue;
         if (got <= 0)
@@ -92,7 +92,7 @@ GameStatus writeTokenFile(const GameProfile &profile, const LoginToken &token)
     // Beside the game directory, 0600 (the file is as good as the token,
     // since the key follows from the user name alone), with <game>/token the
     // link to it when the game directory is there (tokenplace.h).
-    return storeToken(profile.gameDirectory, encrypted->bytes());
+    return storeToken(profile.gameDirectory, encrypted->bytes(), profile.user.name());
 }
 
 GameDirectoryKind gameDirectoryKind(const QString &gameDirectory)
@@ -126,15 +126,18 @@ namespace {
 struct TokenPlace {
     QString directory;
     QByteArray name;
-    // A symlink there is the token's link, not a token: passed over.
-    bool linkExpected = false;
+    // The text of the token's link, when a link is expected there: that
+    // link is not a token and is passed over; any other link is Other
+    // (second review R19: a link that leads to another saved login is not
+    // "no token").
+    QByteArray link;
 };
 
 QList<TokenPlace> tokenPlaces(const QString &gameDirectory)
 {
     const QFileInfo store(tokenStorePath(gameDirectory));
-    return {TokenPlace{store.absolutePath(), QFile::encodeName(store.fileName()), false},
-            TokenPlace{QDir::cleanPath(QDir(gameDirectory).absolutePath()), QByteArray(tokenName), true}};
+    return {TokenPlace{store.absolutePath(), QFile::encodeName(store.fileName()), {}},
+            TokenPlace{QDir::cleanPath(QDir(gameDirectory).absolutePath()), QByteArray(tokenName), tokenLinkText(gameDirectory)}};
 }
 
 // What is at one place; `fd` gets the open file of a Tavern token, `info`
@@ -145,9 +148,14 @@ TokenFileKind inspect(int directory, const TokenPlace &place, QStringView userNa
     if (*fd < 0) {
         if (errno == ENOENT)
             return TokenFileKind::Absent;
-        // ELOOP: a symlink. The token's link leads to the other place.
-        if (errno == ELOOP && place.linkExpected)
-            return TokenFileKind::Absent;
+        // ELOOP: a symlink. Only the token's own link (its exact text)
+        // leads to the other place.
+        if (errno == ELOOP && !place.link.isEmpty()) {
+            QByteArray text(4096, Qt::Uninitialized);
+            const ssize_t length = ::readlinkat(directory, place.name.constData(), text.data(), std::size_t(text.size()));
+            if (length >= 0 && QByteArrayView(text.constData(), length) == QByteArrayView(place.link))
+                return TokenFileKind::Absent;
+        }
         return TokenFileKind::Other;
     }
     if (::fstat(*fd, info) != 0)
@@ -188,6 +196,14 @@ GameResult<bool> removeTokenFile(const QString &gameDirectory, QStringView userN
     case GameDirectoryKind::LoginOnly:
         break;
     }
+    // Under the token lock (tokenplace.h): no login or adoption replaces
+    // a file between its check and its removal (second review R19).
+    const auto lock = TokenLock::take(gameDirectory);
+    if (!lock) {
+        if (lock.failure().kind == GameError::NotFound)
+            return false;
+        return lock.failure();
+    }
     // Both places are checked before anything is removed: a refusal
     // removes nothing.
     struct Found {
@@ -214,6 +230,11 @@ GameResult<bool> removeTokenFile(const QString &gameDirectory, QStringView userN
         if (kind == TokenFileKind::Tavern)
             found.push_back(Found{std::move(directory), std::move(file), info, place});
     }
+    if (testing::tokenCheckpoint)
+        testing::tokenCheckpoint(u"checked");
+    // What was removed, not what was found: the result says whether a
+    // login was taken away.
+    bool removed = false;
     for (const Found &one : found) {
         const QString path = one.place.directory + u'/' + QFile::decodeName(one.place.name);
         // The name still names the file just checked.
@@ -221,11 +242,13 @@ GameResult<bool> removeTokenFile(const QString &gameDirectory, QStringView userN
         if (::fstatat(one.directory->get(), one.place.name.constData(), &named, AT_SYMLINK_NOFOLLOW) != 0
             || named.st_dev != one.info.st_dev || named.st_ino != one.info.st_ino)
             return notTavern(path, "replaced while it was checked");
-        if (::unlinkat(one.directory->get(), one.place.name.constData(), 0) != 0 && errno != ENOENT)
+        if (::unlinkat(one.directory->get(), one.place.name.constData(), 0) == 0)
+            removed = true;
+        else if (errno != ENOENT)
             return makeFailure(GameError::FileError, path + QLatin1StringView(": cannot remove: ") + errnoText(errno));
     }
     // The link stays: it leads nowhere now, which reads as no token.
-    return !found.empty();
+    return removed;
 }
 
 bool tokenFilePresent(const QString &gameDirectory)

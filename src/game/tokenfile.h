@@ -51,8 +51,8 @@ GameDirectoryKind gameDirectoryKind(const QString &gameDirectory);
 
 // What is stored as the token, for `userName`, in both places tokenplace.h
 // knows (the file beside the game directory, and a regular <game>/token
-// from before that rule; the link itself is not a token). One read of at
-// most maxTokenFileBytes each.
+// from before that rule; Tavern's own link is not a token, any other link
+// there is Other). One read of at most maxSavedTokenFileBytes each.
 enum class TokenFileKind : quint8 {
     Absent,
     // Regular files of this process's user that decrypt for `userName` to
@@ -71,9 +71,12 @@ TokenFileKind tokenFileKind(const QString &gameDirectory, QStringView userName);
 // a file was removed: false when there was none, so logging out twice is
 // not an error. Anything else is refused as NotTavern and nothing is
 // removed: another file of that name, a symlink where the token's file
-// should be, a directory that is not a game directory. Each file checked is
-// the file removed (the same device and inode, through a descriptor of its
-// directory). The link <game>/token stays; it leads nowhere then.
+// should be, a link at <game>/token that is not Tavern's (it may lead to
+// another saved login), a directory that is not a game directory. Each file
+// checked is the file removed (the same device and inode, through a
+// descriptor of its directory), under the token lock that login and the
+// installer's adoption take too (tokenplace.h). The result is whether a file
+// was in fact removed. The link <game>/token stays; it leads nowhere then.
 GameResult<bool> removeTokenFile(const QString &gameDirectory, QStringView userName);
 
 // Whether a token is stored, from lstat alone: nothing is opened or read

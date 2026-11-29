@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "ensureplayer.h"
 
+#include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -11,6 +12,7 @@
 #include <QTemporaryDir>
 
 #include <cerrno>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 
@@ -208,20 +210,108 @@ QString packageFileName(const PlayerPackage &package)
     return safe.match(name).hasMatch() ? name : package.version + QStringLiteral(".pkg");
 }
 
-// Appends `body` to the .part file and syncs it, so a crash after this
-// point never loses or garbles the bytes counted as done.
-Status appendPart(const QString &part, const QByteArray &body)
+// The MD5 and size of the file open at `fd`, read from its start.
+Result<std::pair<Md5, qint64>> md5OfDescriptor(int fd, const QString &where)
 {
-    QFile file(part);
-    if (!file.open(QIODevice::WriteOnly | QIODevice::Append))
-        return ioError(part, file.errorString());
-    if (file.write(body) != body.size() || !file.flush() || ::fsync(file.handle()) != 0)
-        return ioError(part, QStringLiteral("cannot append: ") + file.errorString());
+    QCryptographicHash hash(QCryptographicHash::Md5);
+    QByteArray buffer(1 << 20, Qt::Uninitialized);
+    qint64 offset = 0;
+    for (;;) {
+        const ssize_t got = ::pread(fd, buffer.data(), std::size_t(buffer.size()), off_t(offset));
+        if (got < 0 && errno == EINTR)
+            continue;
+        if (got < 0)
+            return ioError(where, QStringLiteral("cannot read: ") + errnoText());
+        if (got == 0)
+            break;
+        hash.addData(QByteArrayView(buffer.constData(), got));
+        offset += got;
+    }
+    const QByteArray digest = hash.result();
+    Md5 md5{};
+    std::copy(digest.cbegin(), digest.cend(), md5.begin());
+    return std::pair{md5, offset};
+}
+
+// Appends `body` to the .part file open at `fd` and syncs it, so a crash
+// after this point never loses or garbles the bytes counted as done.
+Status appendPart(int fd, const QString &part, const QByteArray &body)
+{
+    const char *data = body.constData();
+    qsizetype left = body.size();
+    while (left > 0) {
+        const ssize_t done = ::write(fd, data, std::size_t(left));
+        if (done < 0 && errno == EINTR)
+            continue;
+        if (done <= 0)
+            return ioError(part, QStringLiteral("cannot append: ") + errnoText());
+        data += done;
+        left -= done;
+    }
+    if (::fsync(fd) != 0)
+        return ioError(part, QStringLiteral("cannot append: ") + errnoText());
     return {};
 }
 
+// The whole package, for a server without ranges, into the .part file open
+// at `fd` (from its start on every attempt) instead of a file the download
+// layer would open by its name.
+class PartSink final : public net::BodySink {
+public:
+    explicit PartSink(int fd) : m_fd(fd) {}
+    net::NetError begin(QString &message) override { return truncate(message); }
+    net::NetError write(QByteArrayView bytes, QString &message) override
+    {
+        const char *data = bytes.data();
+        qsizetype left = bytes.size();
+        while (left > 0) {
+            const ssize_t done = ::write(m_fd, data, std::size_t(left));
+            if (done < 0 && errno == EINTR)
+                continue;
+            if (done <= 0) {
+                message = QStringLiteral("cannot write the package: ") + errnoText();
+                return net::NetError::FileError;
+            }
+            data += done;
+            left -= done;
+        }
+        return net::NetError::None;
+    }
+    net::NetError end(QString &message) override
+    {
+        if (::fsync(m_fd) != 0) {
+            message = QStringLiteral("cannot write the package: ") + errnoText();
+            return net::NetError::FileError;
+        }
+        return net::NetError::None;
+    }
+    void abort() override
+    {
+        QString ignored;
+        truncate(ignored);
+    }
+
+private:
+    net::NetError truncate(QString &message)
+    {
+        if (::ftruncate(m_fd, 0) != 0) {
+            message = QStringLiteral("cannot write the package: ") + errnoText();
+            return net::NetError::FileError;
+        }
+        return net::NetError::None;
+    }
+    int m_fd;
+};
+
 // The path of the complete, verified package. A failure of the download
 // layer also sets `network` to its kind.
+//
+// Every file below the cache is reached through the handle on the
+// package's directory that makeDirectoriesBeneath checked, kept for the
+// whole download (second review R8): the finished package and the .part
+// file are opened without following a link, a link or anything but a
+// regular file at either name is removed as itself (never what it names),
+// and the bytes are appended to, hashed from and renamed by that handle.
 Result<QString> obtainPackage(const PlayerPackage &package, const QString &cacheDir, const EnsureOptions &options,
                               EnsureReport &report, net::NetError &network)
 {
@@ -233,26 +323,51 @@ Result<QString> obtainPackage(const PlayerPackage &package, const QString &cache
     auto cache = fs::openDirectory(cacheDir, true);
     if (!cache)
         return cache.error();
-    if (const auto made = fs::makeDirectoriesBeneath(cache->get(), QLatin1String(playerCacheDirName) + QLatin1Char('/') + package.version, dir);
-        !made)
+    auto made = fs::makeDirectoriesBeneath(cache->get(), QLatin1String(playerCacheDirName) + QLatin1Char('/') + package.version, dir);
+    if (!made)
         return made.error();
-    const QString finalPath = dir + QLatin1Char('/') + packageFileName(package);
+    const int here = made->get();
+    const QByteArray finalName = QFile::encodeName(packageFileName(package));
+    const QByteArray partName = finalName + ".part";
+    const QString finalPath = dir + QLatin1Char('/') + QFile::decodeName(finalName);
     const QString part = finalPath + QStringLiteral(".part");
 
-    if (QFileInfo(finalPath).isFile()) {
-        auto md5 = md5OfFile(finalPath);
-        if (md5 && *md5 == package.md5 && QFileInfo(finalPath).size() == package.size) {
-            say(options, QStringLiteral("using the package already downloaded: %1").arg(finalPath));
-            report.cacheReused = true;
-            return finalPath;
+    struct stat status{};
+    if (fs::statAt(here, finalName, status)) {
+        if (S_ISREG(status.st_mode)) {
+            fs::Fd cached(fs::openBeneath(here, finalName, O_RDONLY));
+            if (cached.valid()) {
+                auto md5 = md5OfDescriptor(cached.get(), finalPath);
+                if (md5 && md5->first == package.md5 && md5->second == package.size) {
+                    say(options, QStringLiteral("using the package already downloaded: %1").arg(finalPath));
+                    report.cacheReused = true;
+                    return finalPath;
+                }
+            }
         }
         say(options, QStringLiteral("the cached package does not match, downloading it again"));
-        QFile::remove(finalPath);
+        if (const Status removed = fs::removeAt(here, finalName, finalPath); !removed)
+            return removed.error();
     }
 
-    qint64 done = QFileInfo(part).isFile() ? QFileInfo(part).size() : 0;
-    if (done > package.size) {
-        QFile::remove(part);
+    qint64 done = 0;
+    if (fs::statAt(here, partName, status)) {
+        if (S_ISREG(status.st_mode) && status.st_size <= package.size)
+            done = qint64(status.st_size);
+        else if (const Status removed = fs::removeAt(here, partName, part); !removed)
+            return removed.error();
+    }
+    // Opened without following a link, appended to through this descriptor
+    // only.
+    fs::Fd partFd(fs::openBeneath(here, partName, O_RDWR | O_CREAT | O_APPEND, 0644));
+    if (!partFd.valid())
+        return fs::refusedPath(part, errno);
+    if (::fstat(partFd.get(), &status) != 0 || !S_ISREG(status.st_mode))
+        return ioError(part, QStringLiteral("is not a regular file"));
+    if (qint64(status.st_size) != done) {
+        // It changed between the look and the open: start again.
+        if (::ftruncate(partFd.get(), 0) != 0)
+            return ioError(part, QStringLiteral("cannot empty: ") + errnoText());
         done = 0;
     }
     if (done > 0) {
@@ -290,7 +405,7 @@ Result<QString> obtainPackage(const PlayerPackage &package, const QString &cache
             whole.path = endpoint.path;
             whole.expectedSize = package.size;
             whole.expectedMd5 = package.md5;
-            whole.destination = part;
+            whole.sink = std::make_shared<PartSink>(partFd.get());
             whole.maxBytes = package.size;
             const net::Outcome result = net::fetch(downloader, whole);
             if (!result.ok()) {
@@ -307,7 +422,7 @@ Result<QString> obtainPackage(const PlayerPackage &package, const QString &cache
         }
         if (outcome.body.size() != length)
             return makeError(ErrorKind::Mismatch, QStringLiteral("a range of %1 bytes came back with %2").arg(length).arg(outcome.body.size()));
-        const Status appended = appendPart(part, outcome.body);
+        const Status appended = appendPart(partFd.get(), part, outcome.body);
         if (!appended)
             return appended.error();
         done += length;
@@ -317,16 +432,22 @@ Result<QString> obtainPackage(const PlayerPackage &package, const QString &cache
         say(options, QStringLiteral("downloaded %1 of %2 bytes").arg(done).arg(package.size));
     }
 
-    auto md5 = md5OfFile(part);
+    auto md5 = md5OfDescriptor(partFd.get(), part);
     if (!md5)
         return md5.error();
-    if (QFileInfo(part).size() != package.size || *md5 != package.md5) {
-        QFile::remove(part);
+    if (md5->second != package.size || md5->first != package.md5) {
+        partFd.reset();
+        ::unlinkat(here, partName.constData(), 0);
         return makeError(ErrorKind::Mismatch, QStringLiteral("the downloaded package has MD5 %1, the release API says %2; "
                                                              "it was deleted")
-                                                  .arg(md5Hex(*md5), md5Hex(package.md5)));
+                                                  .arg(md5Hex(md5->first), md5Hex(package.md5)));
     }
-    if (::rename(QFile::encodeName(part).constData(), QFile::encodeName(finalPath).constData()) != 0)
+    // The name still holds the file just hashed.
+    struct stat named{};
+    if (::fstat(partFd.get(), &status) != 0 || !fs::statAt(here, partName, named) || named.st_dev != status.st_dev
+        || named.st_ino != status.st_ino)
+        return ioError(part, QStringLiteral("was replaced during the download"));
+    if (::renameat(here, partName.constData(), here, finalName.constData()) != 0)
         return ioError(finalPath, QStringLiteral("cannot rename the finished download: ") + errnoText());
     return finalPath;
 }
@@ -411,7 +532,15 @@ Result<InstalledPlayer> readPlayerMarker(const QString &gameDir)
         const QJsonObject entry = value.toObject();
         ExtractedFile file;
         file.target = entry.value(QLatin1String("path")).toString();
-        file.size = qint64(entry.value(QLatin1String("size")).toDouble(-1));
+        // A JSON number is a double: only a whole number below 2^53 (each
+        // one exact, so no other number in the text reads as it) is a size;
+        // it is checked before the conversion, which is undefined for a
+        // double past qint64 (review N5).
+        const QJsonValue size = entry.value(QLatin1String("size"));
+        const double sizeNumber = size.isDouble() ? size.toDouble() : -1.0;
+        if (!(sizeNumber >= 0.0 && sizeNumber < 9007199254740992.0 && std::floor(sizeNumber) == sizeNumber))
+            return makeError(ErrorKind::Malformed, QStringLiteral("%1: a broken file entry").arg(path));
+        file.size = qint64(sizeNumber);
         bool modeOk = false;
         file.mode = entry.value(QLatin1String("mode")).toString().toUInt(&modeOk, 8);
         const auto md5 = md5FromHex(entry.value(QLatin1String("md5")).toString());

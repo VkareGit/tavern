@@ -11,4 +11,7 @@ CONFIG += testcase
 # The reference Unity config is found from any working directory.
 DEFINES += TAVERN_SOURCE_ROOT=\\\"$$TAVERN_ROOT\\\"
 
-SOURCES += tst_launch.cpp
+# The Unity version files of a fake game (tests/unity's builders).
+INCLUDEPATH += $$TAVERN_ROOT/tests/unity
+HEADERS += $$TAVERN_ROOT/tests/unity/testpackages.h
+SOURCES += tst_launch.cpp $$TAVERN_ROOT/tests/unity/testpackages.cpp

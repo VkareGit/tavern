@@ -25,6 +25,16 @@
 //
 // Do not delete the Downloader from a slot connected to its own signals; use
 // deleteLater(). Deleting it aborts every request without emitting anything.
+//
+// Written from: RFC 9110 (HTTP semantics; https://www.rfc-editor.org/rfc/rfc9110)
+// for what a status means (404 and 410 "not on this host", 408 and 5xx
+// "not now", section 15) and for range requests (section 14), RFC 6585
+// section 4 for 429, card doc-2 fact 3 for the mirror list (try the next
+// host), and Qt's QNetworkAccessManager documentation. The timeouts, the
+// retry limits and the cancel behaviour are the project's own design for
+// task 22 ("Klient HTTP z limitami czasu, ponawianiem, zakresami i
+// anulowaniem"), checked by tests/net against a local server
+// (tests/net/testserver.cpp), never the network.
 
 #include "mirrorlist.h"
 #include "netresult.h"

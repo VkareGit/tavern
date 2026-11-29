@@ -20,13 +20,23 @@
 #include <QTemporaryDir>
 #include <QTimer>
 
+#include <algorithm>
 #include <memory>
 #include <functional>
 #include <optional>
+#include <vector>
 
 #include <sys/stat.h>
+#include <unistd.h>
 
 namespace tavern::launch {
+
+namespace testing {
+// For the tests only (tests/launch declares it): called at named moments of
+// moveDirectoryTree ("written" with the copy's path, before it is read
+// back; "verified", before the source is removed).
+std::function<void(QStringView, const QString &)> moveCheckpoint;
+} // namespace testing
 
 namespace {
 
@@ -87,11 +97,27 @@ struct AttemptPlan {
     std::function<void(qint64)> onStarted;
 };
 
+// One entry of a source tree that was copied and checked: what it was
+// when it was read, so it is removed only while it still is (second review
+// R22).
+struct Copied {
+    QString path;
+    bool directory = false;
+    dev_t device = 0;
+    ino_t inode = 0;
+    off_t size = 0;
+    struct timespec modified {};
+};
+
 // Copies the tree at `from` into the new directory `to`, each file read
-// back and compared; false at the first part that is not a plain file or
-// directory or does not copy.
-bool copyTreeChecked(const QString &from, const QString &to, QString *why)
+// back and compared in pieces of 1 MiB (never two whole copies of a large
+// log in memory; second review R22); false at the first part that is not a
+// plain file or directory or does not copy. `copied` gets every source
+// entry copied, in an order a removal can take them (a directory after what
+// is in it).
+bool copyTreeChecked(const QString &from, const QString &to, QString *why, std::vector<Copied> &copied)
 {
+    constexpr qint64 piece = 1 << 20;
     struct stat info {};
     if (::lstat(QFile::encodeName(from).constData(), &info) != 0) {
         *why = QStringLiteral("%1 cannot be read").arg(from);
@@ -104,12 +130,13 @@ bool copyTreeChecked(const QString &from, const QString &to, QString *why)
             *why = QStringLiteral("%1 cannot be copied").arg(from);
             return false;
         }
-        constexpr qint64 chunk = 1 << 20;
+        // The bytes it had when it was looked at; what a log gains after
+        // that is not copied, and the removal below sees it and leaves it.
         qint64 total = 0;
-        while (!source.atEnd()) {
-            const QByteArray bytes = source.read(chunk);
-            if (bytes.isEmpty() && !source.atEnd()) {
-                *why = QStringLiteral("%1 cannot be read").arg(from);
+        while (total < info.st_size) {
+            const QByteArray bytes = source.read(std::min<qint64>(piece, info.st_size - total));
+            if (bytes.isEmpty()) {
+                *why = QStringLiteral("%1 changed while it was copied").arg(from);
                 return false;
             }
             if (copy.write(bytes) != bytes.size()) {
@@ -118,17 +145,26 @@ bool copyTreeChecked(const QString &from, const QString &to, QString *why)
             }
             total += bytes.size();
         }
-        if (!copy.flush() || total != info.st_size) {
-            *why = QStringLiteral("%1 changed while it was copied").arg(from);
+        if (!copy.flush()) {
+            *why = QStringLiteral("%1 cannot be written").arg(to);
             return false;
         }
         copy.close();
-        source.seek(0);
+        if (testing::moveCheckpoint)
+            testing::moveCheckpoint(u"written", to);
         QFile check(to);
-        if (!check.open(QIODevice::ReadOnly) || check.readAll() != source.readAll()) {
+        if (!check.open(QIODevice::ReadOnly) || check.size() != info.st_size || !source.seek(0)) {
             *why = QStringLiteral("the copy of %1 differs from it").arg(from);
             return false;
         }
+        for (qint64 at = 0; at < info.st_size; at += piece) {
+            const qint64 length = std::min(piece, info.st_size - at);
+            if (check.read(length) != source.read(length)) {
+                *why = QStringLiteral("the copy of %1 differs from it").arg(from);
+                return false;
+            }
+        }
+        copied.push_back(Copied{from, false, info.st_dev, info.st_ino, info.st_size, info.st_mtim});
         return true;
     }
     if (!S_ISDIR(info.st_mode)) {
@@ -141,9 +177,34 @@ bool copyTreeChecked(const QString &from, const QString &to, QString *why)
     }
     const QStringList entries = QDir(from).entryList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot);
     for (const QString &entry : entries)
-        if (!copyTreeChecked(from + u'/' + entry, to + u'/' + entry, why))
+        if (!copyTreeChecked(from + u'/' + entry, to + u'/' + entry, why, copied))
             return false;
+    copied.push_back(Copied{from, true, info.st_dev, info.st_ino, 0, {}});
     return true;
+}
+
+// Removes the source entries that were copied, each only while it is still
+// what was copied (the same file, size and modification time; a directory
+// only once it is empty). What it leaves, with the reason, goes to `left`.
+void removeCopied(const std::vector<Copied> &copied, QStringList *left)
+{
+    for (const Copied &entry : copied) {
+        const QByteArray path = QFile::encodeName(entry.path);
+        struct stat now {};
+        if (::lstat(path.constData(), &now) != 0)
+            continue;
+        if (now.st_dev != entry.device || now.st_ino != entry.inode) {
+            left->append(entry.path + QStringLiteral(" (replaced since it was copied)"));
+        } else if (entry.directory) {
+            if (::rmdir(path.constData()) != 0)
+                left->append(entry.path + QStringLiteral(" (holds entries made after the copy)"));
+        } else if (now.st_size != entry.size || now.st_mtim.tv_sec != entry.modified.tv_sec
+                   || now.st_mtim.tv_nsec != entry.modified.tv_nsec) {
+            left->append(entry.path + QStringLiteral(" (written to after it was copied)"));
+        } else if (::unlink(path.constData()) != 0) {
+            left->append(entry.path + QStringLiteral(" (cannot be removed)"));
+        }
+    }
 }
 
 } // namespace
@@ -156,11 +217,20 @@ bool moveDirectoryTree(const QString &from, const QString &to, QString *why, boo
     } else if (tryRename && QDir().rename(from, to)) {
         return true;
     } else {
-        if (copyTreeChecked(from, to, &reason)) {
-            // The copy is whole and checked: it stays even if part of the
-            // source cannot be removed (that part is then left behind too).
-            if (!QDir(from).removeRecursively() && why)
-                *why = QStringLiteral("%1 was copied, but not all of it could be removed").arg(from);
+        std::vector<Copied> copied;
+        if (copyTreeChecked(from, to, &reason, copied)) {
+            if (testing::moveCheckpoint)
+                testing::moveCheckpoint(u"verified", from);
+            // The copy is whole and checked: it stays. From the source only
+            // what was copied goes, and only while it is unchanged; what
+            // came or changed since stays where it is and is reported.
+            QStringList left;
+            removeCopied(copied, &left);
+            if (!left.isEmpty() && why)
+                *why = QStringLiteral("%1 was copied, but %2 entries were left in it: %3")
+                           .arg(from)
+                           .arg(left.size())
+                           .arg(left.join(QStringLiteral(", ")).left(2000));
             return true;
         }
         // What was copied goes; the source stays as it was.
@@ -192,6 +262,8 @@ QStringList moveGameLogs(const QString &gameDir, const QStringList &names, const
         const bool moved = moveDirectoryTree(from, to, &why);
         if (!moved)
             qWarning().noquote() << "selftest: the game's log directory" << from << "stays where it is:" << why;
+        else if (!why.isEmpty())
+            qWarning().noquote() << "selftest: the game's log directory" << from << "moved to" << to << "in part:" << why;
         now.append(moved ? to : from);
     }
     if (!logsExisted)

@@ -6,6 +6,12 @@
 // of the whole body known), the encoding and install manifests (a few MB,
 // size known), and objects cut out of CDN archives of hundreds of MB with a
 // byte range (doc-3, archive index step 3), written to memory or a file.
+//
+// Written from cards doc-2 ("Karta: usługa wersji, CDN i pliki
+// konfiguracyjne", facts 3 and 5) and doc-3 (the archive index), with byte
+// ranges as RFC 9110 section 14 defines them
+// (https://www.rfc-editor.org/rfc/rfc9110#name-range-requests); the knobs
+// (timeouts, retries, limits) are the project's own design for task 22.
 
 #include "md5.h"
 #include "netresult.h"

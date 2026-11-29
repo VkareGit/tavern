@@ -8,6 +8,12 @@
 // layer noticed the problem: a Stalled transfer is worth another try, a
 // NotFound is worth another mirror but not the same one again, a Cancelled
 // is the user's wish and ends everything.
+//
+// Written from: RFC 9110 sections 14 and 15
+// (https://www.rfc-editor.org/rfc/rfc9110) for the status codes and byte
+// ranges each kind stands for, RFC 6585 section 4 for 429, and card doc-2
+// fact 3 for what a failed host means ("try the next host"); the grouping
+// into kinds is the project's own design for task 22.
 
 #include <QByteArray>
 #include <QMetaType>

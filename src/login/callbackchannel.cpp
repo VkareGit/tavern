@@ -10,21 +10,32 @@
 #include <QLocalServer>
 #include <QLocalSocket>
 #include <QLoggingCategory>
+#include <QSocketNotifier>
 #include <QTimer>
 
+#include <algorithm>
 #include <cerrno>
 #include <cstring>
 #include <memory>
 #include <string>
 
+#include <fcntl.h>
+#include <sys/file.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/un.h>
 #include <sys/types.h>
 #include <unistd.h>
 
 Q_LOGGING_CATEGORY(lcLoginChannel, "tavern.login.channel")
 
 namespace tavern::login {
+
+namespace testing {
+// For the tests only (tests/login declares it): called at a named moment of
+// listen(), so a test can start a second window's listen there.
+std::function<void(QStringView)> listenerCheckpoint;
+} // namespace testing
 
 namespace {
 
@@ -248,72 +259,183 @@ CallbackListener::~CallbackListener()
 
 bool CallbackListener::isListening() const
 {
-    return m_server && m_server->isListening();
+    return m_listenFd >= 0;
 }
+
+namespace {
+
+// A new listening socket bound at `path` (never replacing what is there:
+// bind(2) fails with EADDRINUSE then); -1 with errno set.
+int bindListener(const QByteArray &path)
+{
+    const int fd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+    if (fd < 0)
+        return -1;
+    sockaddr_un address{};
+    address.sun_family = AF_UNIX;
+    if (std::size_t(path.size()) >= sizeof address.sun_path) {
+        ::close(fd);
+        errno = ENAMETOOLONG;
+        return -1;
+    }
+    std::memcpy(address.sun_path, path.constData(), std::size_t(path.size()));
+    if (::bind(fd, reinterpret_cast<const sockaddr *>(&address), sizeof address) != 0 || ::listen(fd, 4) != 0) {
+        const int error = errno;
+        ::close(fd);
+        errno = error;
+        return -1;
+    }
+    return fd;
+}
+
+// Whether a process accepts connections on the socket at `path` now.
+bool someoneListens(const QByteArray &path)
+{
+    const int fd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (fd < 0)
+        return true; // cannot tell: assume it is taken
+    sockaddr_un address{};
+    address.sun_family = AF_UNIX;
+    std::memcpy(address.sun_path, path.constData(), std::min(std::size_t(path.size()), sizeof address.sun_path - 1));
+    const bool connected = ::connect(fd, reinterpret_cast<const sockaddr *>(&address), sizeof address) == 0;
+    const int error = errno;
+    ::close(fd);
+    // ECONNREFUSED: a socket file nobody listens on; ENOENT: gone.
+    return connected || (error != ECONNREFUSED && error != ENOENT);
+}
+
+} // namespace
 
 bool CallbackListener::listen(const QString &path, QString *error)
 {
     close();
-    if (path.isEmpty()) {
+    auto fail = [error](const QString &why) {
         if (error)
-            *error = QStringLiteral("the session has no XDG_RUNTIME_DIR");
+            *error = why;
         return false;
-    }
+    };
+    if (path.isEmpty())
+        return fail(QStringLiteral("the session has no XDG_RUNTIME_DIR"));
     // Not in a directory others may use (DRAFT-48).
-    if (const QString refused = checkCallbackPlace(path, false); !refused.isEmpty()) {
-        if (error)
-            *error = refused;
-        return false;
-    }
-    // Another window waiting for its own login keeps its socket.
-    {
-        QLocalSocket probe;
-        probe.connectToServer(path);
-        if (probe.waitForConnected(300)) {
-            probe.disconnectFromServer();
-            if (error)
-                *error = QStringLiteral("another Tavern window is already waiting for a login");
-            return false;
+    if (const QString refused = checkCallbackPlace(path, false); !refused.isEmpty())
+        return fail(refused);
+    const QByteArray native = QFile::encodeName(path);
+    // Who owns the name: the window that holds this lock. Another window
+    // waiting for its own login keeps it, and its socket.
+    const QByteArray lockPath = native + ".lock";
+    int lock = -1;
+    for (int attempt = 0; attempt < 8 && lock < 0; ++attempt) {
+        const int fd = ::open(lockPath.constData(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600);
+        if (fd < 0)
+            return fail(QStringLiteral("cannot open %1: %2").arg(QFile::decodeName(lockPath), QString::fromLocal8Bit(std::strerror(errno))));
+        struct stat held{};
+        if (::fstat(fd, &held) != 0 || !S_ISREG(held.st_mode) || held.st_uid != ::getuid()) {
+            ::close(fd);
+            return fail(QStringLiteral("%1 is not a lock file of this user").arg(QFile::decodeName(lockPath)));
         }
+        if (::flock(fd, LOCK_EX | LOCK_NB) != 0) {
+            ::close(fd);
+            return fail(QStringLiteral("another Tavern window is already waiting for a login"));
+        }
+        // Still the file at the name? A window that closed removed it
+        // (close() below) after this one opened it: open it again.
+        struct stat named{};
+        if (::lstat(lockPath.constData(), &named) != 0 || named.st_dev != held.st_dev || named.st_ino != held.st_ino) {
+            ::close(fd);
+            continue;
+        }
+        lock = fd;
     }
-    // A socket file left by a Tavern that crashed.
-    QLocalServer::removeServer(path);
-    m_server = new QLocalServer(this);
-    m_server->setSocketOptions(QLocalServer::UserAccessOption);
-    m_server->setMaxPendingConnections(4);
-    if (!m_server->listen(path)) {
-        if (error)
-            *error = m_server->errorString();
-        delete m_server;
-        m_server = nullptr;
-        return false;
+    if (lock < 0)
+        return fail(QStringLiteral("%1 kept changing while Tavern tried to lock it").arg(QFile::decodeName(lockPath)));
+    if (testing::listenerCheckpoint)
+        testing::listenerCheckpoint(u"probed");
+    int fd = bindListener(native);
+    if (fd < 0 && errno == EADDRINUSE) {
+        // Something has the name. A socket of this user nobody listens on
+        // is what a crashed Tavern left: removed, under the lock, and bound
+        // again. A live listener (a Tavern from before the lock) keeps it.
+        struct stat stale{};
+        if (someoneListens(native)) {
+            ::close(lock);
+            return fail(QStringLiteral("another Tavern window is already waiting for a login"));
+        }
+        if (::lstat(native.constData(), &stale) != 0 || !S_ISSOCK(stale.st_mode) || stale.st_uid != ::getuid()) {
+            ::close(lock);
+            return fail(QStringLiteral("%1 is not a socket of this user; it is left as it is").arg(path));
+        }
+        ::unlink(native.constData());
+        fd = bindListener(native);
     }
-    connect(m_server, &QLocalServer::newConnection, this, &CallbackListener::accept);
+    if (fd < 0) {
+        const int why = errno;
+        ::close(lock);
+        return fail(QStringLiteral("cannot listen on %1: %2").arg(path, QString::fromLocal8Bit(std::strerror(why))));
+    }
+    // The file just bound, for close(): only it is ever removed.
+    struct stat bound{};
+    if (::lstat(native.constData(), &bound) != 0 || !S_ISSOCK(bound.st_mode)) {
+        ::close(fd);
+        ::close(lock);
+        return fail(QStringLiteral("%1 changed while it was being made").arg(path));
+    }
+    ::chmod(native.constData(), 0600);
+    m_listenFd = fd;
+    m_lockFd = lock;
+    m_path = path;
+    m_socketDevice = bound.st_dev;
+    m_socketInode = bound.st_ino;
+    m_notifier = new QSocketNotifier(qintptr(fd), QSocketNotifier::Read, this);
+    connect(m_notifier, &QSocketNotifier::activated, this, &CallbackListener::accept);
     qCInfo(lcLoginChannel) << "waiting for the browser's callback on" << path;
     return true;
 }
 
 void CallbackListener::close()
 {
-    if (!m_server)
+    if (m_listenFd < 0)
         return;
-    const QString path = m_server->fullServerName();
-    m_server->close();
     // Later, not now: close() is reached from inside a connection's
-    // handler (a callback that ends the login stops the waiting), and the
-    // connection must outlive its own handler to send the answer.
-    m_server->deleteLater();
-    m_server = nullptr;
-    QLocalServer::removeServer(path);
+    // handler (a callback that ends the login stops the waiting); the
+    // notifier goes with the next event loop turn, and the connections
+    // belong to the listener, so they outlive their own handler.
+    m_notifier->setEnabled(false);
+    m_notifier->deleteLater();
+    m_notifier = nullptr;
+    // Only the socket this listener bound: a socket that took the name
+    // since stays (second review R20).
+    const QByteArray native = QFile::encodeName(m_path);
+    struct stat named{};
+    if (::lstat(native.constData(), &named) == 0 && named.st_dev == m_socketDevice && named.st_ino == m_socketInode)
+        ::unlink(native.constData());
+    ::close(m_listenFd);
+    m_listenFd = -1;
+    // The name is free for the next window once the socket is gone; the
+    // lock file is removed while still held (listen() checks that the file
+    // it locked is the one at the name), so nothing is left behind.
+    ::unlink((native + ".lock").constData());
+    ::close(m_lockFd);
+    m_lockFd = -1;
+    m_path.clear();
 }
 
 void CallbackListener::accept()
 {
-    while (m_server && m_server->hasPendingConnections()) {
-        QLocalSocket *socket = m_server->nextPendingConnection();
-        // The connection belongs to the listener, not to the server, so
-        // closing the server does not take an open connection with it.
-        socket->setParent(this);
+    while (m_listenFd >= 0) {
+        const int connection = ::accept4(m_listenFd, nullptr, nullptr, SOCK_CLOEXEC | SOCK_NONBLOCK);
+        if (connection < 0) {
+            if (errno == EINTR)
+                continue;
+            break; // EAGAIN: none left
+        }
+        // The connection belongs to the listener, so closing the listening
+        // socket does not take an open connection with it.
+        auto *socket = new QLocalSocket(this);
+        if (!socket->setSocketDescriptor(connection, QLocalSocket::ConnectedState, QIODevice::ReadWrite)) {
+            ::close(connection);
+            socket->deleteLater();
+            continue;
+        }
         // Only a process of this user may hand in a login.
         if (!checkCallbackPeer(socket->socketDescriptor(), ::getuid()).isEmpty()) {
             qCWarning(lcLoginChannel) << "refused a callback from another user";

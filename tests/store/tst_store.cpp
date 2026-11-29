@@ -18,11 +18,15 @@
 #include <QScopeGuard>
 
 #include <csignal>
+#include <fcntl.h>
+#include <sched.h>
+#include <sys/mount.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
 #include "commandline.h"
+#include "dirhandle.h"
 #include "fixtures.h"
 #include "md5.h"
 #include "objectstore.h"
@@ -114,6 +118,11 @@ private slots:
     void aMarkedStoreOpensAgain();
     void anEarlierStoreIsRecognised();
     void readOnlyOpeningWritesNothing();
+    // Task 74 (second review R3, R11).
+    void aBindMountIsNeverCrossed_data();
+    void aBindMountIsNeverCrossed();
+    void aLockFileAloneIsNoEarlierStore();
+    void anInterruptedFirstMarkingIsTakenUpAgain();
 
 private:
     std::unique_ptr<QTemporaryDir> m_dir;
@@ -256,8 +265,10 @@ void TestStore::anEmptyLockFileIsNoLock()
 {
     // What a process killed while taking the lock leaves: the file, created
     // but not yet written. Nobody holds it, so the store opens (it did not
-    // with QLockFile: "in use by process 0", forever).
-    QVERIFY(QDir().mkpath(root()));
+    // with QLockFile: "in use by process 0", forever). The marker is
+    // written before the lock file is made (second review R11: a lock file
+    // alone is no evidence of a store), so the store is marked already.
+    VERIFY_OK(ObjectStore::open(root()));
     QFile lock(root() + QStringLiteral("/lock"));
     QVERIFY(lock.open(QIODevice::WriteOnly | QIODevice::Truncate));
     lock.close();
@@ -663,4 +674,157 @@ void TestStore::readOnlyOpeningWritesNothing()
     const QString foreign = m_dir->filePath(QStringLiteral("documents"));
     writeFile(foreign + QStringLiteral("/photo.jpg"), "jpeg");
     QVERIFY(!ObjectStore::openReadOnly(foreign));
+}
+
+namespace {
+
+// Runs `body` in a child process that has its own user and mount namespace
+// (unprivileged: the kernel lets a user map itself in a new user namespace,
+// where it may mount), so a bind mount can be made without root and is gone
+// with the child. Returns the child's exit status; 77 when the system does
+// not allow such namespaces.
+template<typename Body>
+int inOwnMountNamespace(Body body)
+{
+    const uid_t uid = ::getuid();
+    const gid_t gid = ::getgid();
+    const pid_t child = ::fork();
+    if (child < 0)
+        return -1;
+    if (child == 0) {
+        if (::unshare(CLONE_NEWUSER | CLONE_NEWNS) != 0)
+            ::_exit(77);
+        auto put = [](const char *path, const QByteArray &text) {
+            const int fd = ::open(path, O_WRONLY | O_CLOEXEC);
+            const bool done = fd >= 0 && ::write(fd, text.constData(), std::size_t(text.size())) == text.size();
+            if (fd >= 0)
+                ::close(fd);
+            return done;
+        };
+        // The same ids inside as outside, so ownership checks see this user.
+        if (!put("/proc/self/setgroups", "deny") || !put("/proc/self/uid_map", QByteArray::number(uid) + ' ' + QByteArray::number(uid) + " 1")
+            || !put("/proc/self/gid_map", QByteArray::number(gid) + ' ' + QByteArray::number(gid) + " 1"))
+            ::_exit(77);
+        if (::mount(nullptr, "/", nullptr, MS_REC | MS_PRIVATE, nullptr) != 0)
+            ::_exit(77);
+        ::_exit(body());
+    }
+    int status = 0;
+    while (::waitpid(child, &status, 0) < 0 && errno == EINTR) {
+    }
+    return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+}
+
+} // namespace
+
+void TestStore::aBindMountIsNeverCrossed_data()
+{
+    QTest::addColumn<bool>("byHand");
+    QTest::newRow("openat2") << false;
+    // The walk component by component, for a kernel without openat2.
+    QTest::newRow("by hand") << true;
+}
+
+void TestStore::aBindMountIsNeverCrossed()
+{
+    // Second review R3: a bind mount of the same file system inside a tree
+    // that is removed, or in the way of directories that are made, has the
+    // same st_dev as its parent. Neither removal nor creation may go into
+    // it: the mounted directory's files stay, nothing is made in it.
+    QFETCH(bool, byHand);
+    const QString tree = m_dir->filePath(QStringLiteral("tree"));
+    const QString victim = m_dir->filePath(QStringLiteral("victim"));
+    writeFile(victim + QStringLiteral("/keep.txt"), "not part of the tree\n");
+    writeFile(tree + QStringLiteral("/discard/file.txt"), "part of the tree\n");
+    QVERIFY(QDir().mkpath(tree + QStringLiteral("/discard/inner")));
+    const QByteArray treePath = QFile::encodeName(tree);
+    const QByteArray mountPoint = QFile::encodeName(tree + QStringLiteral("/discard/inner"));
+    const QByteArray victimPath = QFile::encodeName(victim);
+    const int status = inOwnMountNamespace([&]() -> int {
+        if (::mount(victimPath.constData(), mountPoint.constData(), nullptr, MS_BIND, nullptr) != 0)
+            return 77;
+        fs::testing::handWalkOnly = byHand;
+        const auto root = fs::openDirectory(QFile::decodeName(treePath));
+        if (!root)
+            return 64;
+        // One bit per thing that went wrong: 1 a directory was made through
+        // the mount point, 2 the removal said it succeeded, 4 it deleted
+        // the mounted directory's file.
+        int wrong = 0;
+        if (fs::makeDirectoriesBeneath(root->get(), QStringLiteral("discard/inner/made"), QStringLiteral("made")))
+            wrong |= 1;
+        struct stat status{};
+        if (::stat((victimPath + "/made").constData(), &status) == 0)
+            wrong |= 1;
+        if (fs::removeAt(root->get(), "discard", QStringLiteral("discard")))
+            wrong |= 2;
+        if (::stat((victimPath + "/keep.txt").constData(), &status) != 0)
+            wrong |= 4;
+        return wrong;
+    });
+    if (status == 77)
+        QSKIP("this system does not let a user make a mount namespace");
+    QCOMPARE(status, 0);
+    QVERIFY(QFileInfo::exists(victim + QStringLiteral("/keep.txt")));
+}
+
+void TestStore::aLockFileAloneIsNoEarlierStore()
+{
+    // Second review R11: a directory of someone else's with nothing but a
+    // file "lock" holding digits (or with that and a tmp/ of part files) is
+    // no evidence of an earlier store; it is refused and nothing in it is
+    // changed (the lock is not truncated, no marker appears).
+    const QString foreign = m_dir->filePath(QStringLiteral("foreign"));
+    writeFile(foreign + QStringLiteral("/lock"), "4242\n");
+    QStringList before = snapshot(foreign);
+    auto store = ObjectStore::open(foreign);
+    QVERIFY2(!store, "a numeric lock alone was taken for a store");
+    QCOMPARE(snapshot(foreign), before);
+    writeFile(foreign + QStringLiteral("/tmp/0123456789abcdef.part"), "half");
+    QVERIFY(QDir().mkpath(foreign + QStringLiteral("/content")));
+    before = snapshot(foreign);
+    store = ObjectStore::open(foreign);
+    QVERIFY2(!store, "a lock, tmp/ and one area were taken for a store");
+    QCOMPARE(snapshot(foreign), before);
+}
+
+void TestStore::anInterruptedFirstMarkingIsTakenUpAgain()
+{
+    // Second review R11: a Tavern killed while it wrote the first marker
+    // leaves the marker's part file; the next open must take the store up
+    // again (no file to delete by hand). The bytes of the marker are known,
+    // so only a part file holding a beginning of them is the store's own.
+    const QByteArray marker = QJsonDocument(QJsonObject{{QStringLiteral("kind"), QStringLiteral("tavern-store")},
+                                                        {QStringLiteral("format"), 1}})
+                                  .toJson(QJsonDocument::Compact)
+                              + '\n';
+    const QString part = root() + QStringLiteral("/tavern-store.json.part");
+    // A new store, killed in the middle of the write (the name the earlier
+    // code used, and the per-writer names).
+    for (const QString &name : {QStringLiteral("tavern-store.json.part"), QStringLiteral("tavern-store.json.part-a1B2c3")}) {
+        QVERIFY(QDir(root()).removeRecursively());
+        writeFile(root() + u'/' + name, marker.left(12));
+        auto store = ObjectStore::open(root());
+        VERIFY_OK(store);
+        VERIFY_OK(store->put(StoreArea::Content, md5Of("x"), "x"));
+        QVERIFY(QFileInfo::exists(root() + QStringLiteral("/tavern-store.json")));
+        QVERIFY2(!QFileInfo::exists(root() + u'/' + name), qPrintable(name));
+    }
+    // An earlier store, killed the same way.
+    QVERIFY(QDir(root()).removeRecursively());
+    writeFile(root() + QStringLiteral("/lock"), "4242\n");
+    for (const char *area : {"config", "content", "blte", "index", "tmp"})
+        QVERIFY(QDir().mkpath(root() + u'/' + QLatin1String(area)));
+    writeFile(part, marker);
+    {
+        auto store = ObjectStore::open(root());
+        VERIFY_OK(store);
+    }
+    QVERIFY(!QFileInfo::exists(part));
+    // Other bytes under that name are not the store's: refused, untouched.
+    const QString other = m_dir->filePath(QStringLiteral("other"));
+    writeFile(other + QStringLiteral("/tavern-store.json.part"), "my own notes\n");
+    const QStringList before = snapshot(other);
+    QVERIFY(!ObjectStore::open(other));
+    QCOMPARE(snapshot(other), before);
 }

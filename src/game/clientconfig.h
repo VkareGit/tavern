@@ -64,4 +64,13 @@ GameStatus writeClientConfig(const QString &gameDirectory, Region region, QStrin
 
 QString clientConfigPath(const QString &gameDirectory);
 
+// What is wrong with the managed entries of an existing client.config, for
+// the launch check (second review R15): each of Tavern's four keys must be
+// there exactly once (a key matched as hasKey does: case and spaces aside)
+// with the value clientConfigText writes for `region` and `locale`; with no
+// region (or an empty locale) any of the three hosts (or a locale the game
+// knows) passes. Empty when nothing is wrong; `host` gets the Aurora.Env
+// value when there is one. User entries are not looked at.
+QString clientConfigProblem(QByteArrayView text, std::optional<Region> region, QStringView locale, QString *host = nullptr);
+
 } // namespace tavern::game

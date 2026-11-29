@@ -35,6 +35,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QLocalServer>
+#include <QLocalSocket>
 #include <QProcess>
 #include <QQmlEngine>
 #include <QQuickItem>
@@ -55,9 +56,16 @@
 #include <memory>
 #include <span>
 #include <string>
+#include <thread>
 
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <unistd.h>
+
+namespace tavern::login::testing {
+// src/login/callbackchannel.cpp: called at a named moment of listen().
+extern std::function<void(QStringView)> listenerCheckpoint;
+} // namespace tavern::login::testing
 
 using namespace tavern;
 using LC = login::LoginController;
@@ -378,10 +386,17 @@ private slots:
     void logTextHasNoQuery()
     {
         const login::LoginPolicy policy = login::battleNetPolicy();
-        QCOMPARE(login::describeForLog(policy, QUrl(QStringLiteral("blizzard-hearthstone://localhost:0/?ST=EU-SECRET-1"))),
-                 QStringLiteral("blizzard-hearthstone://localhost:0"));
-        QCOMPARE(login::describeForLog(policy, QUrl(QStringLiteral("https://eu.battle.net/login/resume?code=SECRET#f"))),
-                 QStringLiteral("https://eu.battle.net (path)"));
+        // A made-up site and a made-up return: of a callback only the scheme,
+        // the host and the port are left, of a known site only its host, its
+        // port and the word for its path; never a query field, a path or a
+        // fragment.
+        login::LoginPolicy madeUp;
+        madeUp.siteDomains = {QStringLiteral("gate.tavern.test")};
+        QCOMPARE(login::describeForLog(madeUp, QUrl(QStringLiteral("wtcg://LOCALHOST:0/?flowTrackingId=4d2&ST=ZZ-0451-not-a-token"))),
+                 QStringLiteral("wtcg://localhost:0"));
+        QCOMPARE(login::describeForLog(madeUp,
+                                       QUrl(QStringLiteral("https://desk.gate.tavern.test:8443/steps/2?ticket=0451-made-up&lang=xx#later"))),
+                 QStringLiteral("https://*.gate.tavern.test:8443 (path)"));
         // DRAFT-49: nothing free-form from the address, whatever its part.
         const QStringList secrets = {
             "https://eu.battle.net/login/EU-SECRET-IN-PATH",
@@ -401,6 +416,29 @@ private slots:
                  QStringLiteral("https://account.battle.net (linking path)"));
         QCOMPARE(login::describeForLog(policy, QUrl(QStringLiteral("data:text/html,x"))), QStringLiteral("data:"));
         QCOMPARE(login::describeForLog(policy, QUrl(QStringLiteral("https://evil.example/"))), QStringLiteral("https://<other host>/"));
+    }
+
+    void logTextNamesNoUnknownSubdomain()
+    {
+        // Second review R21: a host under an allowed domain may carry any
+        // text in its first labels; the log shows a host the policy names
+        // exactly, else only the allowed domain under "*.".
+        const login::LoginPolicy policy = login::battleNetPolicy();
+        QCOMPARE(login::describeForLog(policy, QUrl(QStringLiteral("https://user-SECRET-label.battle.net/x"))),
+                 QStringLiteral("https://*.battle.net (path)"));
+        QCOMPARE(login::describeForLog(policy, QUrl(QStringLiteral("https://a.b.SECRET.accounts.google.com/"))),
+                 QStringLiteral("https://*.google.com/"));
+        QCOMPARE(login::describeForLog(policy, QUrl(QStringLiteral("https://SECRET.xboxlive.com/"))), QStringLiteral("https://*.xboxlive.com/"));
+        // The hosts the login is known to pass through keep their names.
+        QCOMPARE(login::describeForLog(policy, QUrl(QStringLiteral("https://eu.battle.net/login/x"))), QStringLiteral("https://eu.battle.net (path)"));
+        QCOMPARE(login::describeForLog(policy, QUrl(QStringLiteral("https://battle.net/"))), QStringLiteral("https://battle.net/"));
+        QCOMPARE(login::describeForLog(policy, QUrl(QStringLiteral("https://accounts.google.com/o/x"))),
+                 QStringLiteral("https://accounts.google.com (path)"));
+        login::LoginPolicy madeUp;
+        madeUp.siteDomains = {QStringLiteral("gate.tavern.test")};
+        QCOMPARE(login::describeForLog(madeUp, QUrl(QStringLiteral("https://desk-SECRET.gate.tavern.test:8443/"))),
+                 QStringLiteral("https://*.gate.tavern.test:8443/"));
+        QCOMPARE(login::describeForLog(madeUp, QUrl(QStringLiteral("https://gate.tavern.test/"))), QStringLiteral("https://gate.tavern.test/"));
     }
 
     // --- the callback shape record ----------------------------------------
@@ -608,12 +646,17 @@ private slots:
         QVERIFY(!QFileInfo::exists(game::tokenFilePath(harness->gameDirectory)));
         shot(*harness, QStringLiteral("failed-linking"));
 
-        // Every button of the panel is reachable with Tab.
+        // Every button of the panel is reachable with Tab. The panel is laid
+        // out after the state changes, so its buttons are waited for.
         QSet<QString> expected;
-        for (QQuickItem *button : harness->view->rootObject()->findChildren<QQuickItem *>())
-            if (button->property("isLoginButton").toBool() && button->isVisible())
-                expected.insert(button->objectName());
-        QVERIFY(expected.contains(QStringLiteral("accountSiteButton")));
+        const auto visibleButtons = [&] {
+            QSet<QString> names;
+            for (QQuickItem *button : harness->view->rootObject()->findChildren<QQuickItem *>())
+                if (button->property("isLoginButton").toBool() && button->isVisible())
+                    names.insert(button->objectName());
+            return names;
+        };
+        QTRY_VERIFY((expected = visibleButtons()).contains(QStringLiteral("accountSiteButton")));
         QSet<QString> focused;
         for (int i = 0; i < 12; ++i) {
             QTest::keyClick(harness->view.get(), Qt::Key_Tab);
@@ -848,6 +891,64 @@ private slots:
         QVERIFY(!login::checkCallbackPeer(pipe[0], ::getuid()).isEmpty());
         ::close(pipe[0]);
         ::close(pipe[1]);
+    }
+
+    void twoWindowsNeverShareTheCallbackSocket()
+    {
+        // Second review R20: two windows of this user start a login at the
+        // same moment. The second one's listen runs exactly after the
+        // first one has looked for a listener and before it binds. Only one
+        // of them may end up listening, and that one gets the callback.
+        const QString run = m_root + QStringLiteral("/run-two-windows");
+        QVERIFY(QDir().mkpath(run));
+        QVERIFY(QFile::setPermissions(run, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        const QString path = run + QStringLiteral("/tavern-login-callback");
+        login::CallbackListener first([](QByteArray &) { return QJsonObject{{"state", "first"}}; });
+        login::CallbackListener second([](QByteArray &) { return QJsonObject{{"state", "second"}}; });
+        QString firstError, secondError;
+        bool secondRan = false;
+        bool secondListens = false;
+        login::testing::listenerCheckpoint = [&](QStringView point) {
+            if (point != u"probed" || secondRan)
+                return;
+            secondRan = true;
+            secondListens = second.listen(path, &secondError);
+        };
+        const bool firstListens = first.listen(path, &firstError);
+        login::testing::listenerCheckpoint = nullptr;
+        QVERIFY(secondRan);
+        QVERIFY2(!(firstListens && secondListens), "both windows listen on the one name");
+        QVERIFY2(firstListens || secondListens, qPrintable(firstError + u'|' + secondError));
+        login::CallbackListener &owner = firstListens ? first : second;
+        QVERIFY(owner.isListening());
+        const QByteArray callback = "blizzard-hearthstone://localhost:0/?ST=EU-FICTIONAL-TWO";
+        const auto bytes = std::span(reinterpret_cast<const unsigned char *>(callback.constData()), std::size_t(callback.size()));
+        login::Delivery delivery;
+        bool delivered = false;
+        std::thread client([&] {
+            delivery = login::deliverCallback(bytes, path, 3000);
+            delivered = true;
+        });
+        QTRY_VERIFY_WITH_TIMEOUT(delivered, 5000);
+        client.join();
+        QCOMPARE(delivery.status, login::Delivery::Status::Answered);
+        QCOMPARE(delivery.state, firstListens ? QStringLiteral("first") : QStringLiteral("second"));
+        // A window removes only the socket it bound: one that took the name
+        // since (an earlier Tavern that replaced it) stays.
+        QVERIFY(QFile::remove(path));
+        QLocalServer other;
+        QVERIFY(other.listen(path));
+        owner.close();
+        QVERIFY2(QFileInfo::exists(path), "closing one window removed another's socket");
+        QLocalSocket probe;
+        probe.connectToServer(path);
+        QVERIFY(probe.waitForConnected(1000));
+        probe.abort();
+        other.close();
+        // Nothing of the listeners is left (the name's lock goes with them).
+        first.close();
+        second.close();
+        QCOMPARE(QDir(run).entryList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot), QStringList());
     }
 
     void callbackWithoutAWaitingWindowIsRefused()

@@ -34,17 +34,32 @@
 // elsewhere (a self-test sandbox, a backup) does not reach the token.
 //
 // Legacy: a regular <game>/token (written before this rule) is what the
-// game reads until it is adopted: adoptLegacyToken moves it to the token
-// file and puts the link in its place; the installer does that, under the
-// game directory's lock, before it builds a tree, and login does it when it
-// writes.
+// game reads until it is adopted: adoptLegacyToken moves it beside the game
+// directory and puts the link in its place; the installer does that, under
+// the game directory's lock, before it builds a tree, and login does it when
+// it writes.
+//
+// One order for the three writers (second review R5, R6, R19): login
+// (storeToken), the installer's adoption (adoptLegacyToken) and logout
+// (forgetToken, tokenfile.h removeTokenFile) each run under one lock, an
+// exclusive flock(2) on the directory that holds the game directory and the
+// token file (the one directory none of them replaces); a second Tavern
+// waits for the first to finish. Before anything is changed, each one
+// recognises what is there: a regular <game>/token is touched only when it
+// decrypts for this user to a token (isTokenFileFor, the check logout makes),
+// a link there only when it is the link above; anything else is left where
+// it is and the call fails with NotTavern, saying so. An adopted token is
+// written beside the game directory as a new 0600 file (writeFileAtomically)
+// before its bytes are there, and never replaces a newer token file there:
+// of the two, the one modified last is the login (a login interrupted
+// between its file and its link leaves the older regular file behind).
 //
 // The seam with the login code (src/login, src/game/tokenfile.h, the
-// window): it writes with storeToken(), removes with forgetToken() and asks
-// tokenStored(); none of them creates the game directory, so a login during
-// a first install leaves the directory to the installer (draft 43).
-//
-// Header only, so it needs no entry in the build lists.
+// window): it writes with storeToken(), removes with forgetToken() or
+// removeTokenFile() and asks tokenStored(); none of them creates the game
+// directory, so a login during a first install leaves the directory to the
+// installer (draft 43). The launch check asks ensureTokenReachable(), which
+// puts back a missing link (second review R13).
 
 #include "atomicfile.h"
 #include "gameresult.h"
@@ -54,29 +69,30 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QString>
+#include <QStringView>
 
-#include <cerrno>
-#include <cstring>
+#include <functional>
 #include <span>
 
-#include <fcntl.h>
 #include <sys/stat.h>
-#include <unistd.h>
 
 namespace tavern::game {
 
 inline constexpr char tokenLinkName[] = "token";
+
+namespace testing {
+// For the tests only: called at named moments of the token's operations
+// ("stored": login has written the token file and not yet placed the link;
+// "checked": logout has checked what it will remove and not yet removed
+// it), with the token lock held, so a test can run another operation there.
+inline std::function<void(QStringView)> tokenCheckpoint;
+} // namespace testing
 
 namespace tokenplace_detail {
 
 inline QString cleanAbsolute(const QString &path)
 {
     return QDir::cleanPath(QDir(path).absolutePath());
-}
-
-inline QString errnoText(int error)
-{
-    return QString::fromLocal8Bit(std::strerror(error));
 }
 
 // A token's file: regular, a non-zero multiple of the AES block.
@@ -101,91 +117,54 @@ inline QByteArray tokenLinkText(const QString &gameDirectory)
     return QByteArray("../.") + QFile::encodeName(game.fileName()) + ".tavern-token";
 }
 
+// The token lock of `gameDirectory` (see above), held while it lives. Taken
+// by every function below that changes something; exposed for logout
+// (tokenfile.cpp). NotFound when the directory that holds the game
+// directory does not exist.
+class TokenLock {
+public:
+    static GameResult<TokenLock> take(const QString &gameDirectory);
+    TokenLock(TokenLock &&other) noexcept;
+    TokenLock &operator=(TokenLock &&) = delete;
+    TokenLock(const TokenLock &) = delete;
+    TokenLock &operator=(const TokenLock &) = delete;
+    ~TokenLock();
+
+private:
+    explicit TokenLock(int fd) : m_fd(fd) {}
+    int m_fd = -1;
+};
+
 // Makes `directory`/token the link for the game directory `gameDirectory`
 // (`directory` is the game directory itself, or a tree that will become
 // it). Replaces a link that is there; a regular file there must have been
 // adopted first, anything else is left alone (NotTavern).
-inline GameStatus placeTokenLink(const QString &directory, const QString &gameDirectory)
-{
-    const QByteArray path = QFile::encodeName(tokenplace_detail::cleanAbsolute(directory) + u'/' + QLatin1String(tokenLinkName));
-    const QByteArray text = tokenLinkText(gameDirectory);
-    struct stat status{};
-    if (::lstat(path.constData(), &status) == 0) {
-        if (S_ISLNK(status.st_mode)) {
-            QByteArray current(4096, Qt::Uninitialized);
-            const ssize_t length = ::readlink(path.constData(), current.data(), std::size_t(current.size()));
-            if (length >= 0 && QByteArrayView(current.constData(), length) == QByteArrayView(text))
-                return {};
-        } else {
-            return makeFailure(GameError::NotTavern, QFile::decodeName(path) + QLatin1String(" is not the token link; it is left as it is"));
-        }
-    }
-    // A new link under a temporary name, renamed over the old one.
-    const QByteArray part = path + ".tavern-part";
-    ::unlink(part.constData());
-    if (::symlink(text.constData(), part.constData()) != 0)
-        return makeFailure(GameError::FileError, QFile::decodeName(part) + QLatin1String(": cannot make the link: ") + tokenplace_detail::errnoText(errno));
-    if (::rename(part.constData(), path.constData()) != 0) {
-        const int error = errno;
-        ::unlink(part.constData());
-        return makeFailure(GameError::FileError, QFile::decodeName(path) + QLatin1String(": cannot place the link: ") + tokenplace_detail::errnoText(error));
-    }
-    return {};
-}
+GameStatus placeTokenLink(const QString &directory, const QString &gameDirectory);
 
-// Moves a regular <game>/token (the rule before this one) to the token file,
-// replacing what is there (the game read the regular file, so it is the
-// current login), and puts the link in its place. Nothing to do without one.
-inline GameStatus adoptLegacyToken(const QString &gameDirectory)
-{
-    const QString game = tokenplace_detail::cleanAbsolute(gameDirectory);
-    const QByteArray legacy = QFile::encodeName(game + u'/' + QLatin1String(tokenLinkName));
-    struct stat status{};
-    if (::lstat(legacy.constData(), &status) != 0 || !S_ISREG(status.st_mode))
-        return {};
-    if (::rename(legacy.constData(), QFile::encodeName(tokenStorePath(game)).constData()) != 0)
-        return makeFailure(GameError::FileError, QFile::decodeName(legacy) + QLatin1String(": cannot move the token beside the game directory: ")
-                                                     + tokenplace_detail::errnoText(errno));
-    return placeTokenLink(game, game);
-}
+// Moves a regular <game>/token (the rule before this one) beside the game
+// directory and puts the link in its place, when it is a token saved for
+// `userName` (the installer's form takes this process's user,
+// currentGameUser()). A newer token file beside the game directory is kept
+// (see above). Nothing to do when <game>/token is absent or a link; a file
+// there that is not this user's token, or a directory or other entry, is
+// left where it is (NotTavern).
+GameStatus adoptLegacyToken(const QString &gameDirectory);
+GameStatus adoptLegacyToken(const QString &gameDirectory, QStringView userName);
 
 // Login: writes the encrypted token to the token file (0600, atomically),
 // then, when the game directory exists, makes its "token" the link (a
-// legacy regular file there is replaced). Never creates the game directory.
-inline GameStatus storeToken(const QString &gameDirectory, std::span<const unsigned char> encrypted)
-{
-    const QString game = tokenplace_detail::cleanAbsolute(gameDirectory);
-    if (const GameStatus written = writeFileAtomically(tokenStorePath(game), encrypted, 0600); !written)
-        return written;
-    struct stat status{};
-    if (::lstat(QFile::encodeName(game).constData(), &status) != 0 || !S_ISDIR(status.st_mode))
-        return {};
-    const QByteArray legacy = QFile::encodeName(game + u'/' + QLatin1String(tokenLinkName));
-    if (::lstat(legacy.constData(), &status) == 0 && S_ISREG(status.st_mode) && ::unlink(legacy.constData()) != 0)
-        return makeFailure(GameError::FileError, QFile::decodeName(legacy) + QLatin1String(": cannot remove the old token file: ")
-                                                     + tokenplace_detail::errnoText(errno));
-    return placeTokenLink(game, game);
-}
+// regular token file of `userName` there is replaced by it, as is a link;
+// anything else there is refused before anything is written, NotTavern).
+// Never creates the game directory. The form without a user name takes
+// this process's user.
+GameStatus storeToken(const QString &gameDirectory, std::span<const unsigned char> encrypted);
+GameStatus storeToken(const QString &gameDirectory, std::span<const unsigned char> encrypted, QStringView userName);
 
-// Logout: deletes the token file and a legacy regular <game>/token. The
-// link stays (it then leads nowhere, which reads as no token). Succeeds when
-// there is nothing to delete. A file there that is not a token is left
-// alone (NotTavern).
-inline GameStatus forgetToken(const QString &gameDirectory)
-{
-    const QString game = tokenplace_detail::cleanAbsolute(gameDirectory);
-    for (const QString &path : {tokenStorePath(game), game + u'/' + QLatin1String(tokenLinkName)}) {
-        const QByteArray native = QFile::encodeName(path);
-        struct stat status{};
-        if (::lstat(native.constData(), &status) != 0 || S_ISLNK(status.st_mode))
-            continue;
-        if (!tokenplace_detail::looksLikeToken(status))
-            return makeFailure(GameError::NotTavern, path + QLatin1String(" is not a token Tavern wrote; it is left as it is"));
-        if (::unlink(native.constData()) != 0 && errno != ENOENT)
-            return makeFailure(GameError::FileError, path + QLatin1String(": cannot remove: ") + tokenplace_detail::errnoText(errno));
-    }
-    return {};
-}
+// Logout: deletes the token file and a legacy regular <game>/token of this
+// process's user. The link stays (it then leads nowhere, which reads as no
+// token). Succeeds when there is nothing to delete. A file there that is not
+// a token, or a link there that is not Tavern's, is left alone (NotTavern).
+GameStatus forgetToken(const QString &gameDirectory);
 
 // Whether a token is stored for the game directory: the token file, or a
 // legacy regular <game>/token, is a regular file of a non-zero multiple of
@@ -199,5 +178,23 @@ inline bool tokenStored(const QString &gameDirectory)
     return ::lstat(QFile::encodeName(game + u'/' + QLatin1String(tokenLinkName)).constData(), &status) == 0
            && tokenplace_detail::looksLikeToken(status);
 }
+
+// Whether the game, started in `gameDirectory`, reads the saved login
+// (second review R13: saved and readable are two facts).
+enum class TokenReach : quint8 {
+    // No login is saved (or the game directory is not there).
+    None,
+    // <game>/token is Tavern's link and the token file is there, or it is a
+    // regular token file of the earlier rule.
+    Reachable,
+    // A login was saved beside the game directory but the link was missing;
+    // it has been put back.
+    Repaired,
+};
+
+// The answer, putting back a missing link (Tavern's own; under the token
+// lock). Something else at <game>/token (another link, a directory, a file
+// that is not a token) is not replaced: NotTavern, saying what is there.
+GameResult<TokenReach> ensureTokenReachable(const QString &gameDirectory);
 
 } // namespace tavern::game

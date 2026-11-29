@@ -1112,6 +1112,81 @@ private slots:
         QVERIFY(!QFileInfo::exists(cache.filePath(QLatin1String(playerCacheDirName))));
     }
 
+    void aLinkAtThePartFileIsNotWrittenThrough_data()
+    {
+        QTest::addColumn<bool>("ranges");
+        QTest::newRow("ranges") << true;
+        QTest::newRow("whole") << false;
+    }
+    void aLinkAtThePartFileIsNotWrittenThrough()
+    {
+        // Second review R8: a symbolic link planted at the resumable
+        // package's .part name (or at the finished package's name) must not
+        // send the download's bytes into the file it names: the link is
+        // removed as a link and the download starts again in the cache.
+        QFETCH(bool, ranges);
+        FakeUnity unity;
+        const QByteArray package = playerPackage(playerItems("A"));
+        unity.publish(QStringLiteral("6000.3.11f1"), package);
+        unity.options.rangeBytes = 1000;
+        if (!ranges) {
+            Script ignoring{200, package};
+            ignoring.honourRange = false;
+            unity.server.route(FakeUnity::packagePath(QStringLiteral("6000.3.11f1")), ignoring);
+        }
+        QTemporaryDir game, cache, elsewhere;
+        QVERIFY(writeGameVersion(game.path(), "6000.3.11f1"));
+        const QString directory = cache.filePath(QStringLiteral("unity-player/6000.3.11f1"));
+        QVERIFY(QDir().mkpath(directory));
+        const QString name = QStringLiteral("UnitySetup-Linux-Mono-Support-for-Editor-6000.3.11f1.pkg");
+        const QByteArray outside(3000, 'x');
+        QVERIFY(writeFile(elsewhere.filePath(QStringLiteral("outside.part")), outside));
+        QVERIFY(writeFile(elsewhere.filePath(QStringLiteral("outside.pkg")), outside));
+        QVERIFY(QFile::link(elsewhere.filePath(QStringLiteral("outside.part")), directory + u'/' + name + QStringLiteral(".part")));
+        QVERIFY(QFile::link(elsewhere.filePath(QStringLiteral("outside.pkg")), directory + u'/' + name));
+        const EnsureOutcome outcome = ensurePlayer(game.path(), cache.path(), unity.options);
+        QCOMPARE(readFile(elsewhere.filePath(QStringLiteral("outside.part"))), outside);
+        QCOMPARE(readFile(elsewhere.filePath(QStringLiteral("outside.pkg"))), outside);
+        QVERIFY2(outcome.ok(), qPrintable(outcome.error.message));
+        QVERIFY(!outcome.report->resumed);
+        QCOMPARE(outcome.report->bytesDownloaded, package.size());
+        QCOMPARE(readFile(game.filePath(QStringLiteral("Bin/UnityPlayer.so"))), playerContent("A", 1));
+    }
+
+    void theMarkerRefusesSizesThatAreNoFileSize_data()
+    {
+        QTest::addColumn<QByteArray>("size");
+        QTest::newRow("fraction") << QByteArray("1.5");
+        QTest::newRow("negative fraction") << QByteArray("-0.5");
+        QTest::newRow("past qint64") << QByteArray("1e300");
+        QTest::newRow("past exact doubles") << QByteArray("9007199254740993");
+        QTest::newRow("a string") << QByteArray("\"12\"");
+    }
+    void theMarkerRefusesSizesThatAreNoFileSize()
+    {
+        // Review N5: the size of a file in the player's marker is a JSON
+        // number read as a double; anything but a whole number from 0 to
+        // 2^53 is a broken entry, never truncated or converted out of range.
+        QFETCH(QByteArray, size);
+        FakeUnity unity;
+        unity.publish(QStringLiteral("6000.3.11f1"), playerPackage(playerItems("A")));
+        QTemporaryDir game, cache;
+        QVERIFY(writeGameVersion(game.path(), "6000.3.11f1"));
+        QVERIFY(ensurePlayer(game.path(), cache.path(), unity.options).ok());
+        const QString markerPath = game.filePath(QLatin1String(playerMarkerName));
+        QByteArray marker = readFile(markerPath);
+        const auto installed = readPlayerMarker(game.path());
+        QVERIFY(installed.ok());
+        const QRegularExpression first(QStringLiteral("\"size\":\\s*%1\\b").arg(installed->files.front().size));
+        const QRegularExpressionMatch found = first.match(QString::fromUtf8(marker));
+        QVERIFY(found.hasMatch());
+        marker.replace(found.capturedStart(), found.capturedLength(), "\"size\": " + size);
+        QVERIFY(writeFile(markerPath, marker));
+        const auto broken = readPlayerMarker(game.path());
+        QVERIFY2(!broken.ok(), qPrintable(QStringLiteral("size %1 was read as %2").arg(QString::fromLatin1(size)).arg(broken.ok() ? broken->files.front().size : 0)));
+        QCOMPARE(broken.error().kind, ErrorKind::Malformed);
+    }
+
     void theCacheIsNeverEmptiedThroughALink()
     {
         // Task 67, review draft 36: a link where the player's cache (or the

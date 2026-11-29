@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Written for draft DRAFT-51; see processref.h. pidfd_open(2) and
-// pidfd_send_signal(2): https://man7.org/linux/man-pages/man2/pidfd_open.2.html
+// pidfd_send_signal(2) (PIDFD_SIGNAL_PROCESS_GROUP since Linux 6.9):
+// https://man7.org/linux/man-pages/man2/pidfd_open.2.html
 // and https://man7.org/linux/man-pages/man2/pidfd_send_signal.2.html;
 // /proc/<pid>/stat field 22: https://man7.org/linux/man-pages/man5/proc_pid_stat.5.html
 
@@ -10,12 +11,19 @@
 
 #include <cerrno>
 #include <csignal>
+#include <functional>
 
 #include <sys/syscall.h>
 #include <sys/types.h>
 #include <unistd.h>
 
 namespace tavern::launch {
+
+namespace testing {
+// For the tests only (tests/launch declares it): called right before a
+// group signal is delivered, to make a process number change hands there.
+std::function<void()> beforeGroupSignal;
+} // namespace testing
 
 namespace {
 
@@ -32,23 +40,22 @@ int openPidfd(pid_t pid)
 #endif
 }
 
-int sendThroughPidfd(int pidfd, int signal)
+// pidfd_send_signal(2)'s flag for the process group the pidfd's process
+// leads (Linux 6.9; <linux/pidfd.h> clashes with <fcntl.h>, so the value
+// is spelled here).
+constexpr unsigned int signalProcessGroup = 1U << 2;
+
+int sendThroughPidfd(int pidfd, int signal, unsigned int flags = 0)
 {
 #ifdef SYS_pidfd_send_signal
-    return int(::syscall(SYS_pidfd_send_signal, pidfd, signal, nullptr, 0));
+    return int(::syscall(SYS_pidfd_send_signal, pidfd, signal, nullptr, flags));
 #else
     static_cast<void>(pidfd);
     static_cast<void>(signal);
+    static_cast<void>(flags);
     errno = ENOSYS;
     return -1;
 #endif
-}
-
-// Some process has the number now (kill(2) with signal 0; EPERM is a
-// process of another user, which also has it).
-bool numberTaken(qint64 pid)
-{
-    return ::kill(pid_t(pid), 0) == 0 || errno == EPERM;
 }
 
 } // namespace
@@ -133,16 +140,27 @@ bool ProcessRef::alive() const
 
 bool ProcessRef::signalGroup(int signal) const
 {
-    if (m_pid <= 0)
+    // Second review R18: the delivery itself goes through the pidfd, so it
+    // reaches this process (or the group it leads) and nothing that got its
+    // number later; a number is never signalled. Without a pidfd (a kernel
+    // before 5.3) nothing can bind the signal to this process, and nothing
+    // is sent.
+    if (m_pid <= 0 || m_pidfd < 0)
         return false;
-    const bool running = alive();
-    if (!running && numberTaken(m_pid))
-        return false;
-    if (::kill(-pid_t(m_pid), signal) == 0)
+    if (testing::beforeGroupSignal)
+        testing::beforeGroupSignal();
+    // The group whose id is this process's own pid (the kernel's struct
+    // pid, not its number): the game and what it started, even after the
+    // game itself has been collected. ESRCH: no process is in such a group
+    // (it never led one, or all of it has ended).
+    if (sendThroughPidfd(m_pidfd, signal, signalProcessGroup) == 0)
         return true;
-    // Not a group leader after all (a process that did not call setsid):
-    // the process alone, through the descriptor bound to it.
-    return running && m_pidfd >= 0 && sendThroughPidfd(m_pidfd, signal) == 0;
+    // EINVAL: a kernel before 6.9, without group delivery through a pidfd;
+    // ESRCH: not a group leader after all. The process alone, through the
+    // descriptor bound to it (ESRCH again once it has been collected).
+    if (errno == EINVAL || errno == ESRCH)
+        return sendThroughPidfd(m_pidfd, signal) == 0;
+    return false;
 }
 
 } // namespace tavern::launch

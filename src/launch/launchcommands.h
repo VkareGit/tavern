@@ -7,6 +7,10 @@
 // one JSON object on stdout with --json, errors on stderr, status 1 on
 // error. Both need a QCoreApplication (they run an event loop).
 //
+// Written from card doc-8 ("Karta: uruchomienie gry": how the game is
+// started, F1-F8) and the command contract of commandline.h (decision 3);
+// the options are the project's own design for tasks 32 and 33.
+//
 //   tavern launch --game-dir DIR [--home DIR] [--prefix "gamescope -f --"]
 //                 [--env NAME=VALUE]... [--keep-graphics] [--graphics low|medium|high]
 //                 [--frame-limit N|game] [--vsync on|off] [--check] [--json]

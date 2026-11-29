@@ -207,6 +207,65 @@ Result<QByteArray> NetworkSource::archiveRange(const Md5 &archive, quint64 offse
     return outcome.body;
 }
 
+namespace {
+
+// The bytes of all archive indexes of one locateArchives together (second
+// review R16), charged as they arrive: every write of every index in
+// flight, and every index read from the store, before anything is kept.
+struct IndexBudget {
+    qint64 limit = 0;
+    qint64 used = 0;
+};
+
+QString overBudget(qint64 limit)
+{
+    return QStringLiteral("the archive indexes are larger than %1 bytes together").arg(limit);
+}
+
+// An index's sink, charging each write to the budget: past it the download
+// stops at once (TooLarge), so at most the budget and one read of each
+// download in flight are ever held. A new attempt or an abandoned one gives
+// back what its attempt was charged.
+class BudgetedSink final : public net::BodySink {
+public:
+    BudgetedSink(std::shared_ptr<net::BodySink> inner, IndexBudget &budget) : m_inner(std::move(inner)), m_budget(budget) {}
+    ~BudgetedSink() override = default;
+
+    net::NetError begin(QString &message) override
+    {
+        refund();
+        return m_inner->begin(message);
+    }
+    net::NetError write(QByteArrayView bytes, QString &message) override
+    {
+        m_charged += bytes.size();
+        m_budget.used += bytes.size();
+        if (m_budget.used > m_budget.limit) {
+            message = overBudget(m_budget.limit);
+            return net::NetError::TooLarge;
+        }
+        return m_inner->write(bytes, message);
+    }
+    net::NetError end(QString &message) override { return m_inner->end(message); }
+    void abort() override
+    {
+        refund();
+        m_inner->abort();
+    }
+
+private:
+    void refund()
+    {
+        m_budget.used -= m_charged;
+        m_charged = 0;
+    }
+    std::shared_ptr<net::BodySink> m_inner;
+    IndexBudget &m_budget;
+    qint64 m_charged = 0;
+};
+
+} // namespace
+
 Result<ArchiveLocator> NetworkSource::locateArchives(const QList<Md5> &archives)
 {
     if (const Status ready = setUpCdn(); !ready)
@@ -220,20 +279,26 @@ Result<ArchiveLocator> NetworkSource::locateArchives(const QList<Md5> &archives)
     // In batches (task 67, review draft 50): a batch's bodies are fetched in
     // parallel (or read from the store), each is parsed and its entries go
     // into the locator, and the bodies and the parsed index are dropped
-    // before the next batch. The totals of bytes and entries are bounded.
+    // before the next batch. The totals of bytes and entries are bounded;
+    // the bytes are charged as they arrive (IndexBudget), so a batch over
+    // the budget is stopped in flight and none of it is stored.
     ArchiveLocatorBuilder builder(archives);
-    qint64 totalBytes = 0;
+    IndexBudget budget{m_options.maxIndexBytesTotal, 0};
     const qsizetype batch = std::max(1, m_options.indexBatch);
     for (qsizetype start = 0; start < archives.size(); start += batch) {
         const qsizetype end = std::min(archives.size(), start + batch);
         QList<std::optional<QByteArray>> bodies(end - start);
         std::vector<net::Request> requests;
+        std::vector<std::shared_ptr<ProvingMemorySink>> sinks;
         QList<qsizetype> fetched;
         for (qsizetype i = start; i < end; ++i) {
             if (m_store && m_store->contains(StoreArea::Index, archives.at(i))) {
                 auto stored = m_store->read(StoreArea::Index, archives.at(i), m_options.maxObjectBytes);
                 if (stored) {
                     ++m_storeHits;
+                    budget.used += stored->size();
+                    if (budget.used > budget.limit)
+                        return makeError(ErrorKind::TooLarge, overBudget(budget.limit));
                     bodies[i - start] = std::move(*stored);
                     continue;
                 }
@@ -241,19 +306,22 @@ Result<ArchiveLocator> NetworkSource::locateArchives(const QList<Md5> &archives)
             const auto path = tavern::cdnPath(m_cdnPath, CdnArea::Data, archives.at(i), u".index");
             if (!path)
                 return path.error();
-            requests.push_back(provenRequest(*path, StoreArea::Index, archives.at(i)));
+            net::Request request = provenRequest(*path, StoreArea::Index, archives.at(i));
+            sinks.push_back(std::static_pointer_cast<ProvingMemorySink>(request.sink));
+            request.sink = std::make_shared<BudgetedSink>(std::move(request.sink), budget);
+            requests.push_back(std::move(request));
             fetched.append(i);
         }
-        std::vector<std::shared_ptr<net::BodySink>> sinks;
-        for (const net::Request &request : requests)
-            sinks.push_back(request.sink);
         const std::vector<net::Outcome> outcomes = net::fetchAll(*m_cdn, std::move(requests));
         m_networkRequests += qint64(outcomes.size());
+        // The whole batch is checked before any of it goes to the store: a
+        // batch that went over the budget leaves nothing there.
+        for (std::size_t n = 0; n < outcomes.size(); ++n)
+            if (!outcomes[n].ok())
+                return fromOutcome(outcomes[n], QStringLiteral("archive index %1").arg(toHex(archives.at(fetched.at(qsizetype(n))))));
         for (std::size_t n = 0; n < outcomes.size(); ++n) {
             const qsizetype i = fetched.at(qsizetype(n));
-            if (!outcomes[n].ok())
-                return fromOutcome(outcomes[n], QStringLiteral("archive index %1").arg(toHex(archives.at(i))));
-            const QByteArray body = static_cast<ProvingMemorySink *>(sinks[n].get())->body();
+            const QByteArray body = sinks[n]->body();
             if (m_store && m_store->writable())
                 if (const Status stored = m_store->put(StoreArea::Index, archives.at(i), body); !stored)
                     return stored.error();
@@ -263,10 +331,6 @@ Result<ArchiveLocator> NetworkSource::locateArchives(const QList<Md5> &archives)
         for (qsizetype i = start; i < end; ++i) {
             QByteArray body = std::move(*bodies[i - start]);
             bodies[i - start].reset();
-            totalBytes += body.size();
-            if (totalBytes > m_options.maxIndexBytesTotal)
-                return makeError(ErrorKind::TooLarge, QStringLiteral("the archive indexes are larger than %1 bytes together")
-                                                          .arg(m_options.maxIndexBytesTotal));
             // Proven already (by the sink or when it entered the store);
             // parsed once more here because the parse is the lookup table.
             auto index = parseArchiveIndex(body, archives.at(i));

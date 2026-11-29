@@ -105,6 +105,49 @@ GameResult<QByteArray> clientConfigText(Region region, QStringView locale, QByte
     return text;
 }
 
+QString clientConfigProblem(QByteArrayView text, std::optional<Region> region, QStringView locale, QString *host)
+{
+    const QByteArrayList lines = splitLines(text);
+    QString problems;
+    for (const char *key : managedKeys) {
+        QList<QByteArray> values;
+        for (const QByteArray &line : lines)
+            if (hasKey(line, QByteArrayView(key)))
+                values.append(line.mid(line.indexOf('=') + 1).trimmed());
+        const QLatin1StringView name(key);
+        if (values.isEmpty()) {
+            problems += name + QLatin1StringView(" is missing; ");
+            continue;
+        }
+        if (values.size() > 1) {
+            problems += name + QLatin1StringView(" is set ") + QString::number(values.size()) + QLatin1StringView(" times; ");
+            continue;
+        }
+        const QString value = QString::fromUtf8(values.front());
+        QStringList allowed;
+        if (name == QLatin1StringView("Aurora.ClientCheck")) {
+            allowed = {QStringLiteral("false")};
+        } else if (name == QLatin1StringView("Aurora.Env.Override")) {
+            allowed = {QStringLiteral("1")};
+        } else if (name == QLatin1StringView("Aurora.Env")) {
+            if (host)
+                *host = value;
+            if (region)
+                allowed = {hostOf(*region)};
+            else
+                allowed = {hostOf(Region::Eu), hostOf(Region::Us), hostOf(Region::Kr)};
+        } else {
+            allowed = locale.isEmpty() ? knownLocales() : QStringList{locale.toString()};
+        }
+        if (!allowed.contains(value))
+            problems += name + QLatin1StringView(" is '") + value.left(64) + QLatin1StringView("', not ") + allowed.join(QLatin1StringView(" or ")).left(200)
+                        + QLatin1StringView("; ");
+    }
+    if (problems.endsWith(QLatin1StringView("; ")))
+        problems.chop(2);
+    return problems;
+}
+
 GameStatus writeClientConfig(const QString &gameDirectory, Region region, QStringView locale)
 {
     const QString path = clientConfigPath(gameDirectory);

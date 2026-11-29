@@ -15,9 +15,14 @@
 //
 //   openat2(2) with RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_XDEV
 //   resolves a relative path below a handle and fails (ELOOP, EXDEV) at the
-//   first link or mount point in any component; where the kernel lacks it
-//   (ENOSYS, before Linux 5.6) the same walk is made with openat(2) and
-//   O_NOFOLLOW component by component, comparing st_dev.
+//   first link or mount point in any component, a bind mount of the same
+//   file system included; where the kernel lacks it (ENOSYS, before Linux
+//   5.6) the same walk is made with openat(2) and O_NOFOLLOW component by
+//   component, comparing mount ids (statx STATX_MNT_ID, or the mount id
+//   name_to_handle_at(2) gives), and st_dev only where neither is there.
+//   st_dev alone does not see a bind mount: it has its parent's device
+//   (second review R3). Every removal and every directory made below a
+//   handle opens its directories this way.
 //
 // Header only, so that the engine, the installer and the Unity player
 // installer share one copy without another entry in the build lists.
@@ -34,6 +39,7 @@
 #include <dirent.h>
 #include <fcntl.h>
 #include <linux/openat2.h>
+#include <linux/stat.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <unistd.h>
@@ -77,6 +83,12 @@ inline QString errnoText(int error)
 {
     return QString::fromLocal8Bit(std::strerror(error));
 }
+
+namespace testing {
+// For the tests only: skip openat2 and take the walk by hand, as on a kernel
+// without it.
+inline bool handWalkOnly = false;
+} // namespace testing
 
 inline Error ioError(const QString &what, int error)
 {
@@ -141,12 +153,51 @@ inline Result<Fd> openDirectory(const QString &path, bool noFollow = false)
     return Fd(fd);
 }
 
+// The id of the mount `fd` is on, for the walk by hand: statx's
+// STATX_MNT_ID (Linux 5.8), else the mount id name_to_handle_at(2) reports
+// (Linux 2.6.39; also where the file system has no file handles, which then
+// fails with EOPNOTSUPP but still sets it on the kernels that know it, so
+// only a value it changed is used). False when neither gives one.
+inline bool mountIdOf(int fd, quint64 &id)
+{
+    struct statx extended{};
+    if (::statx(fd, "", AT_EMPTY_PATH | AT_SYMLINK_NOFOLLOW, STATX_MNT_ID, &extended) == 0 && (extended.stx_mask & STATX_MNT_ID)) {
+        id = extended.stx_mnt_id;
+        return true;
+    }
+    // MAX_HANDLE_SZ (128) bytes after the header.
+    alignas(struct file_handle) unsigned char buffer[sizeof(struct file_handle) + 128] = {};
+    auto *handle = reinterpret_cast<struct file_handle *>(buffer);
+    handle->handle_bytes = 128;
+    int mount = -1;
+    const int got = ::name_to_handle_at(fd, "", handle, &mount, AT_EMPTY_PATH);
+    if ((got == 0 || errno == EOPNOTSUPP || errno == EOVERFLOW) && mount >= 0) {
+        id = quint64(mount);
+        return true;
+    }
+    return false;
+}
+
+// Whether `inner` (opened below `outer`) is on the same mount: the mount
+// ids when the kernel gives them, else the devices.
+inline bool sameMount(int outer, int inner)
+{
+    quint64 outerId = 0;
+    quint64 innerId = 0;
+    if (mountIdOf(outer, outerId) && mountIdOf(inner, innerId))
+        return outerId == innerId;
+    struct stat a{};
+    struct stat b{};
+    return ::fstat(outer, &a) == 0 && ::fstat(inner, &b) == 0 && a.st_dev == b.st_dev;
+}
+
 // openat2 below `dir`, refusing links and mount points in every component
 // (and in the last one too: O_NOFOLLOW semantics for it as well). Returns
 // the descriptor or -1 with errno set.
 inline int openBeneath(int dir, const QByteArray &relative, int flags, mode_t mode = 0)
 {
 #ifdef SYS_openat2
+    if (!testing::handWalkOnly) {
     open_how how{};
     how.flags = quint64(flags | O_CLOEXEC | O_NOFOLLOW);
     how.mode = (flags & (O_CREAT | O_TMPFILE)) ? mode : 0;
@@ -154,6 +205,7 @@ inline int openBeneath(int dir, const QByteArray &relative, int flags, mode_t mo
     const long fd = ::syscall(SYS_openat2, dir, relative.constData(), &how, sizeof how);
     if (fd >= 0 || errno != ENOSYS)
         return int(fd);
+    }
 #endif
     // The same walk by hand.
     bool ok = false;
@@ -162,9 +214,6 @@ inline int openBeneath(int dir, const QByteArray &relative, int flags, mode_t mo
         errno = ok ? ENOENT : EXDEV;
         return -1;
     }
-    struct stat top{};
-    if (::fstat(dir, &top) != 0)
-        return -1;
     int current = ::fcntl(dir, F_DUPFD_CLOEXEC, 0);
     if (current < 0)
         return -1;
@@ -173,13 +222,16 @@ inline int openBeneath(int dir, const QByteArray &relative, int flags, mode_t mo
         const int next = ::openat(current, parts.at(i).constData(),
                                   last ? (flags | O_CLOEXEC | O_NOFOLLOW) : (O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW), mode);
         const int error = errno;
-        ::close(current);
         if (next < 0) {
+            ::close(current);
             errno = error;
             return -1;
         }
-        struct stat status{};
-        if (::fstat(next, &status) != 0 || status.st_dev != top.st_dev) {
+        // Compared with the directory it was opened from: every step stays
+        // on the mount `dir` is on.
+        const bool same = sameMount(current, next);
+        ::close(current);
+        if (!same) {
             ::close(next);
             errno = EXDEV;
             return -1;
@@ -212,35 +264,29 @@ inline Result<Fd> openDirectoryBeneath(int root, const QString &relative, const 
 
 // Creates the missing directories of `relative` below `root`, one
 // component at a time (mode `mode` for the ones it makes), and returns the
-// last one. A link, a file or a mount point in the way is an error; nothing
-// is created through it.
+// last one. A link, a file or a mount point (a bind mount of the same file
+// system too) in the way is an error; nothing is created through it.
 inline Result<Fd> makeDirectoriesBeneath(int root, const QString &relative, const QString &where, mode_t mode = 0755)
 {
     bool ok = false;
     const QList<QByteArray> parts = componentsOf(relative, ok);
     if (!ok)
         return makeError(ErrorKind::Malformed, QStringLiteral("%1 is not a relative path").arg(where));
-    struct stat top{};
-    if (::fstat(root, &top) != 0)
-        return ioError(where, errno);
     Fd current(::fcntl(root, F_DUPFD_CLOEXEC, 0));
     if (!current.valid())
         return ioError(where, errno);
     for (const QByteArray &part : parts) {
-        int next = ::openat(current.get(), part.constData(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+        // openBeneath: no link, and no mount point (a bind mount of the
+        // same file system too) is gone through or made into.
+        int next = openBeneath(current.get(), part, O_RDONLY | O_DIRECTORY);
         if (next < 0 && errno == ENOENT) {
             if (::mkdirat(current.get(), part.constData(), mode) != 0 && errno != EEXIST)
                 return ioError(QStringLiteral("cannot create a directory of %1").arg(where), errno);
-            next = ::openat(current.get(), part.constData(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+            next = openBeneath(current.get(), part, O_RDONLY | O_DIRECTORY);
         }
         if (next < 0)
             return refusedPath(where, errno);
         Fd opened(next);
-        struct stat status{};
-        if (::fstat(opened.get(), &status) != 0)
-            return ioError(where, errno);
-        if (status.st_dev != top.st_dev)
-            return refusedPath(where, EXDEV);
         current = std::move(opened);
     }
     return current;
@@ -281,8 +327,8 @@ inline Result<QList<QByteArray>> namesIn(int dir, const QString &where)
 
 // Removes `name` from `dir`: a file or a link as itself, a directory with
 // everything in it, never following a link and never descending into a
-// directory on another file system (a mount point inside the tree is an
-// error and nothing below it is touched). An absent name is fine.
+// mount point (another file system or a bind mount of the same one: an
+// error, and nothing below it is touched). An absent name is fine.
 inline Status removeAt(int dir, const QByteArray &name, const QString &where)
 {
     if (!isComponent(name))
@@ -295,12 +341,10 @@ inline Status removeAt(int dir, const QByteArray &name, const QString &where)
             return ioError(QStringLiteral("cannot delete %1").arg(where), errno);
         return {};
     }
-    struct stat parent{};
-    if (::fstat(dir, &parent) != 0)
-        return ioError(where, errno);
-    if (status.st_dev != parent.st_dev)
-        return refusedPath(where, EXDEV);
-    Fd inner(::openat(dir, name.constData(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
+    // openBeneath refuses a mount point, a bind mount of the same file
+    // system (whose st_dev is its parent's) included: nothing below one is
+    // ever removed.
+    Fd inner(openBeneath(dir, name, O_RDONLY | O_DIRECTORY));
     if (!inner.valid())
         return refusedPath(where, errno);
     struct stat opened{};

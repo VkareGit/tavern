@@ -38,6 +38,11 @@ struct LoginPolicy {
     // The identity providers the site's buttons navigate to; matched the same
     // way.
     QStringList identityProviderDomains;
+    // The hosts under those domains that a log may name (second review
+    // R21): the ones the login is known to pass through. Any other host
+    // under an allowed domain is logged as "*." and that domain, so text in
+    // its first labels never reaches a log.
+    QStringList logHosts;
     // The account site and its paths that leave the login for good.
     QString accountHost;
     QString linkingPathPrefix;
@@ -72,9 +77,11 @@ bool isCallbackScheme(QStringView scheme);
 // The address as it may appear in a log or in a failure's detail
 // (DRAFT-49): nothing free-form from the address. The scheme if it is one
 // the login knows (https, http, data, blob, about and the callback schemes),
-// else "other"; the host only if the policy names it (the login site, an
-// identity provider, the account site, or "localhost" of a callback), else
-// "<other host>"; the port as a number; and instead of the path a class
+// else "other"; the host only if the policy names it exactly (a domain of
+// the login site or of an identity provider, one of logHosts, the account
+// site, or "localhost" of a callback), "*.<domain>" for another host under
+// one of those domains (second review R21), else "<other host>"; the port
+// as a number; and instead of the path a class
 // from a fixed set: none, "/", "linking", "creation" or "path". Never the
 // query, the fragment, a path, or the contents of a data: address.
 QString describeForLog(const LoginPolicy &policy, const QUrl &url);

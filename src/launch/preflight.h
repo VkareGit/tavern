@@ -54,6 +54,9 @@ struct PreflightReport {
     QString battleNetHost;
     int nativeImports = 0;
     int standIns = 0;
+    // A saved login the game reads: <game>/token is Tavern's link to the
+    // token file (put back by the check when it was missing) or a token
+    // file of the earlier rule (game/tokenplace.h ensureTokenReachable).
     bool tokenPresent = false;
     std::vector<LaunchFailure> problems;
 

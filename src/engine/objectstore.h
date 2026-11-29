@@ -44,9 +44,14 @@
 // this format. open() writes, truncates, cleans or prunes nothing before it
 // has recognised the directory: a missing or empty directory becomes a new
 // store; a store from before the marker (only the names above, every entry
-// shaped like an object, a lock file holding a process number) is adopted
-// and marked; anything else, or a marker of another format, is refused and
-// left exactly as it was. "/", the home directory and every directory that
+// shaped like an object, a lock file holding a process number, and the lock
+// with all four areas there: second review R11, a lock file alone is no
+// evidence) is adopted and marked; anything else, or a marker of another
+// format, is refused and left exactly as it was. The marker is written
+// first, before the lock file is made or rewritten, through a part file of
+// its writer's own that is linked to the marker's name; a part file holding
+// a beginning of the marker's bytes is what a killed first open left, and
+// counts as the store's own, so such a store is taken up again. "/", the home directory and every directory that
 // contains it are refused as roots, so a mistyped --store can never make
 // prune delete a user's files. Everything below the root is reached through
 // a handle on it (dirhandle.h): an area, tmp/ or the lock replaced by a

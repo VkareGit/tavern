@@ -127,10 +127,10 @@ qint64 GameProcess::elapsedMs() const
 
 void GameProcess::signalGroup(int signal)
 {
-    // The child called setsid, so its process group id is its pid; the
-    // reference sends only while that id is still the game's group (also
-    // after QProcess has collected the child, when a prefix's children may
-    // be left in it).
+    // The child called setsid, so it leads its own group; the reference
+    // delivers to that group through its pidfd (processref.h), also after
+    // QProcess has collected the child, when a prefix's children may be
+    // left in it, and never to another group that got the number.
     if (m_ref)
         m_ref->signalGroup(signal);
 }

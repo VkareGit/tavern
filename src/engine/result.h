@@ -10,6 +10,12 @@
 // C++20 has no std::expected, so this is the one small stand-in for it.
 // It is [[nodiscard]], so with -Werror a caller cannot drop a failure on the
 // floor by accident.
+//
+// Written from no outside source: errors as values are the project's own
+// design, made with the first parsers (the version tables, the configs and
+// BLTE of cards doc-2 and doc-3) so that hostile input from the servers
+// ends as an Error; the shape follows the C++23 std::expected it stands in
+// for (https://en.cppreference.com/w/cpp/utility/expected).
 
 #include <QString>
 #include <QtGlobal>

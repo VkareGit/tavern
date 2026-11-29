@@ -3,6 +3,15 @@
 
 // The way back from the system browser (task 35, criterion 3).
 //
+// Written from card doc-7 ("Karta: logowanie Battle.net i token", facts 1
+// and 2: the callback address blizzard-hearthstone://localhost:0/?ST=...),
+// the Desktop Entry Specification for Exec and %u
+// (https://specifications.freedesktop.org/desktop-entry-spec/latest/) and
+// the x-scheme-handler/<scheme> convention of the shared MIME-info and MIME
+// applications specifications
+// (https://specifications.freedesktop.org/mime-apps-spec/latest/); the
+// socket hand-over is the project's own design.
+//
 // The fallback opens the same login address in the user's browser. When the
 // login ends, the browser hands blizzard-hearthstone://localhost:0/?ST=...
 // to the desktop's handler for x-scheme-handler/blizzard-hearthstone, which
@@ -52,6 +61,7 @@
 #include <sys/types.h>
 
 class QLocalServer;
+class QSocketNotifier;
 class QLocalSocket;
 
 namespace tavern::login {
@@ -140,11 +150,17 @@ public:
     explicit CallbackListener(Handler handler, QObject *parent = nullptr);
     ~CallbackListener() override;
 
-    // Starts listening on `path`. Fails when another process already
-    // listens there (another Tavern window waits for its own login) or the
-    // socket cannot be made; a socket file left by a crashed Tavern is
-    // replaced.
+    // Starts listening on `path`. Fails when another window owns the name
+    // or another process listens there (another Tavern window waits for its
+    // own login), or the socket cannot be made. Second review R20: the name
+    // is owned through an exclusive flock(2) on "<path>.lock" (0600, in the
+    // same private directory, removed again by close()), held while
+    // listening; under it the socket is
+    // bound without removing anything first, and a socket file in the way is
+    // removed only when nothing listens on it (one a crashed Tavern left).
     bool listen(const QString &path, QString *error);
+    // Stops listening; removes the socket file only if it is still the one
+    // this listener bound (the same device and inode).
     void close();
     bool isListening() const;
 
@@ -152,7 +168,12 @@ private:
     void accept();
 
     Handler m_handler;
-    QLocalServer *m_server = nullptr;
+    int m_listenFd = -1;
+    int m_lockFd = -1;
+    QSocketNotifier *m_notifier = nullptr;
+    QString m_path;
+    dev_t m_socketDevice = 0;
+    ino_t m_socketInode = 0;
 };
 
 // The first line a client sends; anything else is dropped unread.

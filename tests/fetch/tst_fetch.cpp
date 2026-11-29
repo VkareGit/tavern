@@ -271,6 +271,7 @@ private slots:
     void sinkAndDestinationAreExclusive();
     // Task 67 (review drafts 38 and 50).
     void indexesHaveATotalBudget();
+    void theIndexBudgetIsChargedWhileTheBytesArrive();
     void theVersionTablesComeOverHttps();
 
 private:
@@ -696,6 +697,40 @@ void TestFetch::indexesHaveATotalBudget()
     const auto parsed = parseCdnConfig(config);
     QVERIFY(!parsed);
     QCOMPARE(parsed.error().kind, ErrorKind::Ambiguous);
+}
+
+void TestFetch::theIndexBudgetIsChargedWhileTheBytesArrive()
+{
+    // Second review R16: the total budget of the archive indexes is charged
+    // as bytes arrive, across every index of a batch in flight, and a batch
+    // that goes over it writes nothing to the store. One index of the batch
+    // is answered with 4 MiB (more than the whole budget): the download is
+    // stopped at the budget (TooLarge), not received whole and then
+    // refused by its proof, and the two good indexes fetched with it are not
+    // stored either.
+    serveRecording(*m_server);
+    const QList<Md5> archives = {*md5FromHex(u"01a1eb34da1545335a6de51713f60a47"), *md5FromHex(u"76ac32f6a96482834d4b2e5e55a117cd"),
+                                 *md5FromHex(u"839fbe893e28e1e82cd1b8f22b45821c")};
+    m_server->route("/tpr/hs/data/83/9f/839fbe893e28e1e82cd1b8f22b45821c.index", Script{.body = QByteArray(4 << 20, 'x')});
+    NetworkSourceOptions options = optionsFor(*m_server);
+    options.maxIndexBytesTotal = 28868 + 45348 + 1000;
+    NetworkSource network(options, &*m_store);
+    const auto refused = network.locateArchives(archives);
+    QVERIFY(!refused);
+    QVERIFY2(refused.error().kind == ErrorKind::TooLarge, qPrintable(refused.error().message));
+    QCOMPARE(m_store->usage()->index.objects, 0);
+    // An index the store holds counts too, before anything is fetched.
+    serveRecording(*m_server);
+    {
+        NetworkSource first(optionsFor(*m_server), &*m_store);
+        VERIFY_OK(first.locateArchives({archives.at(1)}));
+    }
+    options.maxIndexBytesTotal = 45348 - 1;
+    const int before = m_server->hitCount(urlPath(QStringLiteral("/tpr/hs/data/01/a1/01a1eb34da1545335a6de51713f60a47.index")));
+    const auto overStored = NetworkSource(options, &*m_store).locateArchives({archives.at(1), archives.at(0)});
+    QVERIFY(!overStored);
+    QCOMPARE(overStored.error().kind, ErrorKind::TooLarge);
+    QCOMPARE(m_server->hitCount(urlPath(QStringLiteral("/tpr/hs/data/01/a1/01a1eb34da1545335a6de51713f60a47.index"))), before);
 }
 
 void TestFetch::theVersionTablesComeOverHttps()

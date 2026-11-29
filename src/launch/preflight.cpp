@@ -13,10 +13,13 @@
 #include "playerfiles.h"
 #include "standins.h"
 #include "tokenfile.h"
+#include "tokenplace.h"
 #include "unityversion.h"
 
 #include <QDir>
 #include <QFile>
+#include <QJsonDocument>
+#include <QJsonObject>
 
 #include <sys/stat.h>
 
@@ -120,16 +123,32 @@ LaunchStatus checkClientConfig(const QString &gameDir, PreflightReport &report)
                                      QStringLiteral("there is no client.config in %1; without it the game never connects to Battle.net").arg(gameDir));
         return makeLaunchFailure(LaunchError::ClientConfigInvalid, text.failure().message);
     }
-    for (const QByteArray &line : game::splitLines(text.value())) {
-        if (!game::hasKey(line, "Aurora.Env"))
-            continue;
-        const QByteArray value = line.mid(line.indexOf('=') + 1).trimmed();
-        if (!value.isEmpty()) {
-            report.battleNetHost = QString::fromUtf8(value);
-            return {};
+    // The installed region and locale, from the installer's state
+    // (.tavern/install.json, src/install/installstate.h; read for these two
+    // fields only). A game directory without it is checked against what
+    // the game knows.
+    std::optional<game::Region> region;
+    QString locale;
+    if (auto state = game::readSmallFile(QDir(gameDir).filePath(QStringLiteral(".tavern/install.json")), qint64(64) << 20)) {
+        const QJsonObject object = QJsonDocument::fromJson(state.value()).object();
+        region = game::regionFromName(object.value(QLatin1String("region")).toString());
+        locale = object.value(QLatin1String("locale")).toString();
+        if (!region || !game::knownLocales().contains(locale)) {
+            region.reset();
+            locale.clear();
         }
     }
-    return makeLaunchFailure(LaunchError::ClientConfigInvalid, QStringLiteral("%1 names no Aurora.Env host").arg(path));
+    QString host;
+    const QString problem = game::clientConfigProblem(text.value(), region, locale, &host);
+    report.battleNetHost = host;
+    if (!problem.isEmpty())
+        return makeLaunchFailure(LaunchError::ClientConfigInvalid,
+                                 QStringLiteral("%1 does not hold the entries Tavern writes%2: %3")
+                                     .arg(path,
+                                          region ? QStringLiteral(" for %1 and %2").arg(game::nameOf(*region), locale) : QString(),
+                                          problem),
+                                 QStringLiteral("Verify the install; it writes Tavern's entries again and keeps your own."));
+    return {};
 }
 
 } // namespace
@@ -172,8 +191,16 @@ PreflightReport checkLaunchable(const QString &gameDirectory, LaunchPurpose purp
 
     add(report, checkClientConfig(gameDir, report));
 
-    report.tokenPresent = game::tokenFilePresent(gameDir);
-    if (purpose == LaunchPurpose::Play && !report.tokenPresent)
+    // Saved is not enough: the game reads <game>/token (second review
+    // R13). Tavern's own link, when it went missing, is put back; anything
+    // else at that name is reported and left alone.
+    const auto reach = game::ensureTokenReachable(gameDir);
+    report.tokenPresent = reach && reach.value() != game::TokenReach::None;
+    if (purpose == LaunchPurpose::Play && !reach)
+        report.problems.push_back(makeLaunchFailure(LaunchError::TokenMissing,
+                                                    QStringLiteral("the saved login cannot reach the game: %1").arg(reach.failure().message),
+                                                    QStringLiteral("Move that entry out of the game directory, then log in again.")));
+    else if (purpose == LaunchPurpose::Play && !report.tokenPresent)
         report.problems.push_back(makeLaunchFailure(LaunchError::TokenMissing,
                                                     QStringLiteral("there is no login token in %1; the game would stop at the login").arg(gameDir)));
     return report;

@@ -7,6 +7,13 @@
 // child (gameprocess.h) and a game another Tavern started and left running,
 // found through the lock's record (installlock.h, the window's Stop).
 //
+// Written from proc_pid_stat(5) (field 22, starttime;
+// https://man7.org/linux/man-pages/man5/proc_pid_stat.5.html), pidfd_open(2)
+// and pidfd_send_signal(2) (https://man7.org/linux/man-pages/man2/pidfd_open.2.html,
+// https://man7.org/linux/man-pages/man2/pidfd_send_signal.2.html), kill(2)
+// and setsid(2) for process groups; the rules below are the project's own
+// design for draft DRAFT-51.
+//
 // A process number is reused once the process has ended and its parent has
 // collected it; the pair (number, start time from /proc/<pid>/stat field 22)
 // names one process for as long as the machine runs. Where the kernel has
@@ -17,17 +24,14 @@
 //
 // The game runs in a session of its own (setsid), so its process group id
 // is its own number, and a stop signals the whole group (a prefix's
-// children too). signalGroup() sends to the group only while that number
-// cannot name another group:
-//   - the process itself still runs (or has ended but is not yet
-//     collected): its number is taken, so no other process can lead a group
-//     with it;
-//   - it is gone and no process at all has that number now: what is left in
-//     the group (children of a prefix) is the game's own. If a process does
-//     have the number, it is a newer one and nothing is sent.
-// What remains is the moment between that check and kill(2); a new process
-// would have to get exactly that number and make itself a group leader in
-// it, which this does not guard against.
+// children too). signalGroup() delivers through the pidfd, never to a
+// number (second review R18): pidfd_send_signal(2) with
+// PIDFD_SIGNAL_PROCESS_GROUP (Linux 6.9) reaches the group whose id is this
+// process's own kernel pid, which a process that gets the same number later
+// does not have, even after the game itself has ended and been collected.
+// On an older kernel the flag is refused, and only the process itself is
+// signalled through its pidfd; so is a process that leads no group. Without
+// a pidfd (before Linux 5.3) nothing is sent.
 
 #include <QString>
 #include <QtGlobal>

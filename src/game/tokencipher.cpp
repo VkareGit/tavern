@@ -105,7 +105,7 @@ GameResult<SecretBytes> encryptToken(const LoginToken &token, QStringView userNa
 
 bool isTokenFileFor(std::span<const unsigned char> file, QStringView userName)
 {
-    if (file.empty() || file.size() % blockSize != 0 || file.size() > maxTokenFileBytes)
+    if (file.empty() || file.size() % blockSize != 0 || file.size() > maxSavedTokenFileBytes)
         return false;
     auto key = tokenKey(userName);
     if (!key)
@@ -127,7 +127,7 @@ bool isTokenFileFor(std::span<const unsigned char> file, QStringView userName)
         return false;
     plain.setSize(static_cast<std::size_t>(written) + static_cast<std::size_t>(last));
     const auto bytes = plain.bytes();
-    if (bytes.empty() || bytes.size() > maxTokenLength)
+    if (bytes.empty() || bytes.size() > maxSavedTokenLength)
         return false;
     for (const unsigned char byte : bytes)
         if (byte < 0x20 || byte == 0x7f)
