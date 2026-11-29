@@ -175,6 +175,8 @@ void ContentFetcher::onFinished(net::RequestId id, const net::Outcome &outcome)
         if (object->stored() || (outcome.ok() && m_store.contains(StoreArea::Content, object->object().contentKey))) {
             ++m_report.progress.filesDone;
             m_report.progress.bytesDone += qint64(object->object().contentSize);
+            if (m_options.onStored)
+                m_options.onStored(object->object());
         } else if (outcome.error == net::NetError::Cancelled || m_cancelled) {
             // Not counted as failed: the user stopped it.
         } else {

@@ -1,0 +1,392 @@
+#include "syntheticbuild.h"
+
+#include <QSet>
+
+#include <algorithm>
+#include <map>
+
+#include <zlib.h>
+
+#include "cdnurl.h"
+
+namespace tavern::test {
+
+namespace {
+
+void appendBe(QByteArray &out, quint64 value, int width)
+{
+    for (int shift = 8 * (width - 1); shift >= 0; shift -= 8)
+        out.append(static_cast<char>((value >> shift) & 0xff));
+}
+
+void appendKey(QByteArray &out, const Md5 &key)
+{
+    out.append(reinterpret_cast<const char *>(key.data()), qsizetype(key.size()));
+}
+
+QByteArray dataPath(const Md5 &key, QStringView suffix = {})
+{
+    return "/" + cdnPath(QString::fromLatin1(syntheticCdnPath), CdnArea::Data, key, suffix)->toLatin1();
+}
+
+QByteArray configPath(const Md5 &key)
+{
+    return "/" + cdnPath(QString::fromLatin1(syntheticCdnPath), CdnArea::Config, key)->toLatin1();
+}
+
+QByteArray hex(const Md5 &key)
+{
+    return toHex(key).toLatin1();
+}
+
+// The encoding table (doc-3, "EN"): one encoding key per content key, 4 KiB
+// pages, the end record after the last encoded record.
+QByteArray encodingTable(const std::map<Md5, SyntheticObject> &byContent)
+{
+    constexpr qsizetype pageSize = 4096;
+    const QByteArray especs("b:{*=n}\0b:{*=z}\0", 16);
+    QList<QByteArray> contentPages, encodedPages;
+    QList<Md5> contentFirst, encodedFirst;
+    QByteArray page;
+    for (const auto &[key, object] : byContent) {
+        QByteArray record;
+        record.append('\x01');
+        appendBe(record, object.contentSize, 5);
+        appendKey(record, key);
+        appendKey(record, object.encodingKey);
+        if (page.size() + record.size() > pageSize) {
+            contentPages.append(page + QByteArray(pageSize - page.size(), '\0'));
+            page.clear();
+        }
+        if (page.isEmpty())
+            contentFirst.append(key);
+        page += record;
+    }
+    contentPages.append(page + QByteArray(pageSize - page.size(), '\0'));
+    std::map<Md5, const SyntheticObject *> byEncoding;
+    for (const auto &[key, object] : byContent)
+        byEncoding.emplace(object.encodingKey, &object);
+    page.clear();
+    for (const auto &[key, object] : byEncoding) {
+        QByteArray record;
+        appendKey(record, key);
+        appendBe(record, 0, 4);
+        appendBe(record, object->encodedSize, 5);
+        if (page.size() + record.size() > pageSize) {
+            encodedPages.append(page + QByteArray(pageSize - page.size(), '\0'));
+            page.clear();
+        }
+        if (page.isEmpty())
+            encodedFirst.append(key);
+        page += record;
+    }
+    // The end record: 16 zero bytes, ff ff ff ff, 5 zero bytes.
+    if (page.size() + 25 > pageSize) {
+        encodedPages.append(page + QByteArray(pageSize - page.size(), '\0'));
+        page.clear();
+    }
+    page += QByteArray(16, '\0') + QByteArray(4, '\xff') + QByteArray(5, '\0');
+    encodedPages.append(page + QByteArray(pageSize - page.size(), '\0'));
+
+    QByteArray out("EN");
+    out.append('\x01');
+    out.append('\x10');
+    out.append('\x10');
+    appendBe(out, 4, 2);
+    appendBe(out, 4, 2);
+    appendBe(out, quint64(contentPages.size()), 4);
+    appendBe(out, quint64(encodedPages.size()), 4);
+    out.append('\0');
+    appendBe(out, quint64(especs.size()), 4);
+    out += especs;
+    for (qsizetype i = 0; i < contentPages.size(); ++i) {
+        appendKey(out, contentFirst.at(i));
+        appendKey(out, md5Of(contentPages.at(i)));
+    }
+    for (const QByteArray &p : contentPages)
+        out += p;
+    for (qsizetype i = 0; i < encodedPages.size(); ++i) {
+        appendKey(out, encodedFirst.at(i));
+        appendKey(out, md5Of(encodedPages.at(i)));
+    }
+    for (const QByteArray &p : encodedPages)
+        out += p;
+    return out + "b:{*=n}";
+}
+
+// The install manifest (doc-3, "IN").
+QByteArray installManifest(const QList<SyntheticFile> &files)
+{
+    QList<QByteArray> tags;
+    const QHash<QByteArray, quint16> types{{"OSX", 1}, {"Windows", 1}, {"EU", 2}, {"enUS", 3}, {"deDE", 3}, {"Production", 8}};
+    for (auto it = types.cbegin(); it != types.cend(); ++it)
+        tags.append(it.key());
+    std::sort(tags.begin(), tags.end());
+    QByteArray out("IN");
+    out.append('\x01');
+    out.append('\x10');
+    appendBe(out, quint64(tags.size()), 2);
+    appendBe(out, quint64(files.size()), 4);
+    const qsizetype maskSize = (files.size() + 7) / 8;
+    for (const QByteArray &tag : std::as_const(tags)) {
+        out += tag;
+        out.append('\0');
+        appendBe(out, types.value(tag), 2);
+        QByteArray mask(maskSize, '\0');
+        for (qsizetype i = 0; i < files.size(); ++i)
+            if (files.at(i).tags.contains(tag))
+                mask[i / 8] = static_cast<char>(mask.at(i / 8) | (0x80 >> (i % 8)));
+        out += mask;
+    }
+    for (const SyntheticFile &file : files) {
+        out += file.path;
+        out.append('\0');
+        appendKey(out, md5Of(file.content));
+        appendBe(out, quint64(file.content.size()), 4);
+    }
+    return out;
+}
+
+// An archive index (doc-3, ".index"): 4 KiB blocks of 24-byte entries
+// sorted by key, the TOC and the 28-byte footer; the archive's name is the
+// MD5 of the footer.
+QByteArray archiveIndex(QList<SyntheticObject> members, Md5 &name)
+{
+    std::sort(members.begin(), members.end(), [](const SyntheticObject &a, const SyntheticObject &b) { return a.encodingKey < b.encodingKey; });
+    constexpr qsizetype blockSize = 4096;
+    constexpr qsizetype perBlock = blockSize / 24;
+    QList<QByteArray> blocks;
+    QList<Md5> lastKeys;
+    for (qsizetype i = 0; i < members.size(); i += perBlock) {
+        QByteArray block;
+        for (qsizetype n = i; n < std::min(members.size(), i + perBlock); ++n) {
+            appendKey(block, members.at(n).encodingKey);
+            appendBe(block, members.at(n).encodedSize, 4);
+            appendBe(block, members.at(n).offset, 4);
+        }
+        lastKeys.append(members.at(std::min(members.size(), i + perBlock) - 1).encodingKey);
+        blocks.append(block + QByteArray(blockSize - block.size(), '\0'));
+    }
+    QByteArray toc;
+    for (const Md5 &key : std::as_const(lastKeys))
+        appendKey(toc, key);
+    for (const QByteArray &block : std::as_const(blocks))
+        toc += QByteArray(reinterpret_cast<const char *>(md5Of(block).data()), 8);
+    QByteArray footer(reinterpret_cast<const char *>(md5Of(toc).data()), 8);
+    footer.append('\x01');
+    footer.append('\0');
+    footer.append('\0');
+    footer.append('\x04');
+    footer.append('\x04');
+    footer.append('\x04');
+    footer.append('\x10');
+    footer.append('\x08');
+    const quint32 count = quint32(members.size());
+    for (int i = 0; i < 4; ++i)
+        footer.append(static_cast<char>((count >> (8 * i)) & 0xff));
+    const QByteArray checked = footer.sliced(8) + QByteArray(8, '\0');
+    footer += QByteArray(reinterpret_cast<const char *>(md5Of(checked).data()), 8);
+    QByteArray out;
+    for (const QByteArray &block : std::as_const(blocks))
+        out += block;
+    out += toc + footer;
+    name = md5Of(footer);
+    return out;
+}
+
+} // namespace
+
+QByteArray blteOf(const QByteArray &content, qsizetype chunkSize)
+{
+    QByteArray table, body;
+    quint32 count = 0;
+    for (qsizetype at = 0; at < content.size() || count == 0; at += chunkSize) {
+        const QByteArray part = content.mid(at, chunkSize);
+        QByteArray chunk;
+        if (count % 2 == 1) {
+            uLongf bound = compressBound(uLong(part.size()));
+            QByteArray z(qsizetype(bound), Qt::Uninitialized);
+            compress2(reinterpret_cast<Bytef *>(z.data()), &bound, reinterpret_cast<const Bytef *>(part.constData()), uLong(part.size()), 6);
+            z.resize(qsizetype(bound));
+            chunk = QByteArray(1, 'Z') + z;
+        } else {
+            chunk = QByteArray(1, 'N') + part;
+        }
+        appendBe(table, quint64(chunk.size()), 4);
+        appendBe(table, quint64(part.size()), 4);
+        appendKey(table, md5Of(chunk));
+        body += chunk;
+        ++count;
+        if (at + chunkSize >= content.size())
+            break;
+    }
+    QByteArray header("BLTE");
+    appendBe(header, quint64(12 + table.size()), 4);
+    header.append('\x0f');
+    appendBe(header, count, 3);
+    return header + table + body;
+}
+
+Md5 blteKey(const QByteArray &encoded)
+{
+    const quint32 headerSize = (quint32(quint8(encoded.at(4))) << 24) | (quint32(quint8(encoded.at(5))) << 16)
+                               | (quint32(quint8(encoded.at(6))) << 8) | quint32(quint8(encoded.at(7)));
+    return md5Of(QByteArrayView(encoded).first(qsizetype(headerSize)));
+}
+
+QList<SyntheticObject> SyntheticBuild::newObjects(const SyntheticBuild &earlier) const
+{
+    QList<SyntheticObject> list;
+    for (auto it = objects.cbegin(); it != objects.cend(); ++it)
+        if (!earlier.objects.contains(it.key()))
+            list.append(*it);
+    return list;
+}
+
+SyntheticBuild makeBuild(const QList<SyntheticFile> &files, const QString &versionsName, quint32 buildId, const SyntheticBuild *earlier)
+{
+    SyntheticBuild build;
+    build.versionsName = versionsName;
+    build.buildId = buildId;
+    build.files = files;
+
+    // Every distinct content, with an earlier build's place where it had one.
+    std::map<Md5, SyntheticObject> byContent;
+    QList<SyntheticObject> newArchive;
+    QByteArray archiveBody;
+    for (const SyntheticFile &file : files) {
+        const Md5 key = md5Of(file.content);
+        if (byContent.count(key))
+            continue;
+        if (earlier && earlier->objects.contains(toHex(key))) {
+            byContent.emplace(key, earlier->objects.value(toHex(key)));
+            continue;
+        }
+        SyntheticObject object;
+        object.contentKey = key;
+        object.encoded = blteOf(file.content);
+        object.encodingKey = blteKey(object.encoded);
+        object.contentSize = quint64(file.content.size());
+        object.encodedSize = quint64(object.encoded.size());
+        object.loose = file.loose;
+        if (file.loose) {
+            object.path = dataPath(object.encodingKey);
+        } else {
+            object.offset = quint64(archiveBody.size());
+            archiveBody += object.encoded;
+            // A few filler bytes between members, as between unrelated
+            // objects of a real archive.
+            archiveBody += QByteArray(7, '\xee');
+            newArchive.append(object);
+        }
+        byContent.emplace(key, object);
+    }
+
+    QList<Md5> archives;
+    QByteArray cdnSizes;
+    if (earlier) {
+        for (auto it = earlier->whole.cbegin(); it != earlier->whole.cend(); ++it)
+            if (it.key().endsWith(".index"))
+                build.whole.insert(it.key(), it.value());
+        build.archives = earlier->archives;
+    }
+    if (!newArchive.isEmpty()) {
+        Md5 name{};
+        const QByteArray index = archiveIndex(newArchive, name);
+        build.whole.insert(dataPath(name, u".index"), index);
+        build.archives.insert(dataPath(name), archiveBody);
+        for (auto &[key, object] : byContent)
+            if (!object.loose && object.path.isEmpty())
+                object.path = dataPath(name);
+    }
+    // The CDN config lists every archive, the earlier ones first.
+    for (auto it = build.whole.cbegin(); it != build.whole.cend(); ++it)
+        if (it.key().endsWith(".index")) {
+            const QByteArray name = it.key().mid(it.key().lastIndexOf('/') + 1).chopped(6);
+            archives.append(*md5FromHex(QString::fromLatin1(name)));
+        }
+    std::sort(archives.begin(), archives.end());
+
+    for (auto &[key, object] : byContent) {
+        build.objects.insert(toHex(key), object);
+        if (object.loose)
+            build.whole.insert(object.path, object.encoded);
+    }
+
+    const QByteArray encoding = encodingTable(byContent);
+    const QByteArray encodingBlte = blteOf(encoding, 16384);
+    const QByteArray install = installManifest(files);
+    const QByteArray installBlte = blteOf(install, 16384);
+    const Md5 encodingKey = blteKey(encodingBlte), installKey = blteKey(installBlte);
+    build.whole.insert(dataPath(encodingKey), encodingBlte);
+    build.whole.insert(dataPath(installKey), installBlte);
+
+    QByteArray buildConfig = "# Build Configuration\n\nroot = " + hex(md5Of("root " + versionsName.toLatin1())) + "\ninstall = "
+                             + hex(md5Of(install)) + " " + hex(installKey) + "\ninstall-size = " + QByteArray::number(install.size()) + " "
+                             + QByteArray::number(installBlte.size()) + "\nencoding = " + hex(md5Of(encoding)) + " " + hex(encodingKey)
+                             + "\nencoding-size = " + QByteArray::number(encoding.size()) + " " + QByteArray::number(encodingBlte.size())
+                             + "\nbuild-name = " + versionsName.toLatin1() + "\nbuild-product = Hearthstone\nbuild-uid = hsb\n";
+    QByteArray archiveList, sizeList;
+    for (const Md5 &archive : std::as_const(archives)) {
+        archiveList += (archiveList.isEmpty() ? "" : " ") + hex(archive);
+        sizeList += (sizeList.isEmpty() ? "" : " ") + QByteArray::number(build.whole.value(dataPath(archive, u".index")).size());
+    }
+    QByteArray cdnConfig = "# CDN Configuration\n\narchives = " + archiveList + "\narchives-index-size = " + sizeList + "\n";
+    build.buildConfig = md5Of(buildConfig);
+    build.cdnConfig = md5Of(cdnConfig);
+    build.whole.insert(configPath(build.buildConfig), buildConfig);
+    build.whole.insert(configPath(build.cdnConfig), cdnConfig);
+
+    build.whole.insert("/hsb/versions", "Region!STRING:0|BuildConfig!HEX:16|CDNConfig!HEX:16|KeyRing!HEX:16|BuildId!DEC:4|"
+                                        "VersionsName!String:0|ProductConfig!HEX:16\n## seqn = "
+                                            + QByteArray::number(buildId) + "\neu|" + hex(build.buildConfig) + "|" + hex(build.cdnConfig) + "||"
+                                            + QByteArray::number(buildId) + "|" + versionsName.toLatin1() + "|\nus|" + hex(build.buildConfig)
+                                            + "|" + hex(build.cdnConfig) + "||" + QByteArray::number(buildId) + "|"
+                                            + versionsName.toLatin1() + "|\n");
+    build.whole.insert("/hsb/cdns", "Name!STRING:0|Path!STRING:0|Hosts!STRING:0|Servers!STRING:0|ConfigPath!STRING:0\n## seqn = 1\n"
+                                    "eu|tpr/hs|cdn.invalid|http://cdn.invalid/?maxhosts=4|tpr/configs/data\n"
+                                    "us|tpr/hs|cdn.invalid|http://cdn.invalid/?maxhosts=4|tpr/configs/data\n");
+    return build;
+}
+
+void serveBuild(TestServer &server, const SyntheticBuild &build)
+{
+    for (auto it = build.whole.cbegin(); it != build.whole.cend(); ++it)
+        server.route(it.key(), Script{.body = it.value()});
+    for (auto it = build.archives.cbegin(); it != build.archives.cend(); ++it)
+        server.route(it.key(), Script{.body = it.value()});
+}
+
+ContentTraffic contentTraffic(const TestServer &server, const SyntheticBuild &build, const QList<QByteArray> &paths)
+{
+    ContentTraffic traffic;
+    for (const QByteArray &path : paths) {
+        for (const Hit &hit : server.hits(path)) {
+            ++traffic.requests;
+            if (hit.range.startsWith("bytes=")) {
+                const QList<QByteArray> parts = hit.range.mid(6).split('-');
+                traffic.bytes += parts.at(1).toLongLong() - parts.at(0).toLongLong() + 1;
+            } else {
+                traffic.bytes += build.whole.value(path, build.archives.value(path)).size();
+            }
+        }
+    }
+    return traffic;
+}
+
+QByteArray icnsWith(const QByteArray &png)
+{
+    QByteArray elements;
+    const QByteArray other = "small icon bytes";
+    elements += "is32";
+    appendBe(elements, quint64(8 + other.size()), 4);
+    elements += other;
+    elements += "ic08";
+    appendBe(elements, quint64(8 + png.size()), 4);
+    elements += png;
+    QByteArray out("icns");
+    appendBe(out, quint64(8 + elements.size()), 4);
+    return out + elements;
+}
+
+} // namespace tavern::test

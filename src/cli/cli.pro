@@ -1,11 +1,12 @@
 # The tavern command: parses nothing itself and hands the arguments to the
-# engine's command line, so every command can be tested without a process.
+# engine's command line, with the installer's commands added, so every
+# command can be tested without a process.
 include($$TAVERN_ROOT/common.pri)
-include($$TAVERN_ROOT/src/engine/engine.pri)
+include($$TAVERN_ROOT/src/install/install.pri)
 
 TEMPLATE = app
 TARGET = tavern
-QT = core
+QT = core network
 
 # The binary lands at the top of the build directory (build/tavern), where
 # the Omarchy convention and the scripts expect it.

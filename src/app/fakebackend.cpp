@@ -1,0 +1,292 @@
+#include "fakebackend.h"
+
+#include <QFile>
+#include <QJsonDocument>
+#include <QMetaEnum>
+#include <QSet>
+
+#include <algorithm>
+
+namespace tavern::app {
+
+namespace {
+
+const QStringList handlerNames{"start", "install", "verify", "cancelInstall", "logIn",
+                               "cancelLogIn", "logOut", "play", "stop"};
+
+template <typename Enum>
+bool parseEnum(const QJsonValue &value, Enum *out)
+{
+    if (!value.isString())
+        return false;
+    bool ok = false;
+    const int parsed = QMetaEnum::fromType<Enum>().keyToValue(value.toString().toLatin1().constData(), &ok);
+    if (ok && out)
+        *out = Enum(parsed);
+    return ok;
+}
+
+// Counts in a script are whole, non-negative and fit in 53 bits, so they
+// survive the trip through a JSON double unchanged.
+bool isCount(const QJsonValue &value)
+{
+    if (!value.isDouble())
+        return false;
+    const double d = value.toDouble();
+    return d >= 0 && d <= 9007199254740992.0 && d == double(qint64(d));
+}
+
+} // namespace
+
+FakeBackend::FakeBackend(QObject *parent) : Backend(parent) {}
+
+FakeBackend::~FakeBackend() = default;
+
+QString FakeBackend::checkSet(const QJsonObject &set)
+{
+    static const QSet<QString> counts{"bytesDone", "bytesTotal", "filesDone", "filesTotal", "bytesPerSecond"};
+    for (auto it = set.begin(); it != set.end(); ++it) {
+        const QString &key = it.key();
+        const QJsonValue value = it.value();
+        bool ok = true;
+        if (key == "install")
+            ok = parseEnum<InstallState>(value, nullptr);
+        else if (key == "login")
+            ok = parseEnum<LoginState>(value, nullptr);
+        else if (key == "game")
+            ok = parseEnum<GameState>(value, nullptr);
+        else if (key == "installedVersion" || key == "availableVersion")
+            ok = value.isString();
+        else if (counts.contains(key))
+            ok = isCount(value);
+        else
+            return QString("unknown field \"%1\" in set").arg(key);
+        if (!ok)
+            return QString("bad value for \"%1\" in set").arg(key);
+    }
+    return {};
+}
+
+QString FakeBackend::checkStep(const QJsonValue &value)
+{
+    if (!value.isObject())
+        return "a step is not an object";
+    const QJsonObject step = value.toObject();
+    for (auto it = step.begin(); it != step.end(); ++it) {
+        const QString &key = it.key();
+        const QJsonValue field = it.value();
+        if (key == "after") {
+            if (!isCount(field))
+                return "\"after\" is not a whole number of milliseconds";
+        } else if (key == "set") {
+            if (!field.isObject())
+                return "\"set\" is not an object";
+            if (const QString problem = checkSet(field.toObject()); !problem.isEmpty())
+                return problem;
+        } else if (key == "ramp") {
+            const QJsonObject ramp = field.toObject();
+            if (!field.isObject() || !isCount(ramp.value("ms")) || !isCount(ramp.value("ticks")) ||
+                ramp.value("ticks").toInt() < 1)
+                return "\"ramp\" needs whole \"ms\" and \"ticks\" (at least 1)";
+            for (auto r = ramp.begin(); r != ramp.end(); ++r)
+                if (r.key() != "ms" && r.key() != "ticks" &&
+                    ((r.key() != "bytesDone" && r.key() != "filesDone") || !isCount(r.value())))
+                    return QString("bad field \"%1\" in ramp").arg(r.key());
+        } else if (key == "error") {
+            const QJsonObject error = field.toObject();
+            if (!field.isObject() || !parseEnum<ErrorKind>(error.value("kind"), nullptr) ||
+                !error.value("message").isString() || error.size() != 2)
+                return "\"error\" needs a known \"kind\" and a \"message\"";
+        } else if (key == "stop") {
+            if (!field.isArray())
+                return "\"stop\" is not a list";
+            for (const QJsonValue name : field.toArray())
+                if (!handlerNames.contains(name.toString()))
+                    return QString("\"stop\" names an unknown track \"%1\"").arg(name.toString());
+        } else {
+            return QString("unknown field \"%1\" in a step").arg(key);
+        }
+    }
+    return {};
+}
+
+QString FakeBackend::check(const QJsonObject &script)
+{
+    for (auto it = script.begin(); it != script.end(); ++it) {
+        if (!handlerNames.contains(it.key()))
+            return QString("unknown handler \"%1\"").arg(it.key());
+        if (!it.value().isArray())
+            return QString("handler \"%1\" is not a list of steps").arg(it.key());
+        const QJsonArray steps = it.value().toArray();
+        for (qsizetype i = 0; i < steps.size(); ++i)
+            if (const QString problem = checkStep(steps.at(i)); !problem.isEmpty())
+                return QString("%1, step %2: %3").arg(it.key()).arg(i + 1).arg(problem);
+    }
+    return {};
+}
+
+QString FakeBackend::load(const QJsonObject &script)
+{
+    if (QString problem = check(script); !problem.isEmpty())
+        return problem;
+    m_script = script;
+    return {};
+}
+
+QString FakeBackend::loadFile(const QString &path)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return QString("cannot read %1").arg(path);
+    QJsonParseError error;
+    const QJsonDocument document = QJsonDocument::fromJson(file.readAll(), &error);
+    if (error.error != QJsonParseError::NoError || !document.isObject())
+        return QString("%1 is not a JSON object: %2").arg(path, error.errorString());
+    return load(document.object());
+}
+
+QString FakeBackend::apply(const QJsonObject &step)
+{
+    if (QString problem = checkStep(step); !problem.isEmpty())
+        return problem;
+    if (step.contains("ramp") || step.contains("after"))
+        return "apply takes no \"ramp\" or \"after\"; they need a track";
+    execute(step, nullptr);
+    return {};
+}
+
+void FakeBackend::begin()
+{
+    startTrack("start");
+}
+
+bool FakeBackend::idle() const
+{
+    return std::all_of(m_tracks.begin(), m_tracks.end(),
+                       [](const auto &entry) { return entry.second->next >= entry.second->steps.size(); });
+}
+
+void FakeBackend::call(const QString &handler)
+{
+    m_calls.append(handler);
+    startTrack(handler);
+}
+
+void FakeBackend::startInstall() { call("install"); }
+void FakeBackend::startVerify() { call("verify"); }
+void FakeBackend::cancelInstall() { call("cancelInstall"); }
+void FakeBackend::logIn() { call("logIn"); }
+void FakeBackend::cancelLogIn() { call("cancelLogIn"); }
+void FakeBackend::logOut() { call("logOut"); }
+void FakeBackend::play() { call("play"); }
+void FakeBackend::stop() { call("stop"); }
+
+void FakeBackend::startTrack(const QString &name)
+{
+    // Starting a handler again replaces its earlier run, as a second click
+    // on a real command would restart it.
+    auto &slot = m_tracks[name];
+    if (!slot) {
+        slot = std::make_unique<Track>();
+        slot->timer.setSingleShot(true);
+        connect(&slot->timer, &QTimer::timeout, this, [this, name] { runNext(name); });
+    }
+    slot->timer.stop();
+    slot->steps = m_script.value(name).toArray();
+    slot->next = 0;
+    schedule(*slot);
+}
+
+void FakeBackend::stopTrack(const QString &name)
+{
+    const auto found = m_tracks.find(name);
+    if (found == m_tracks.end())
+        return;
+    found->second->timer.stop();
+    found->second->next = found->second->steps.size();
+}
+
+void FakeBackend::schedule(Track &track)
+{
+    if (track.next >= track.steps.size())
+        return;
+    track.timer.start(track.steps.at(track.next).toObject().value("after").toInt(0));
+}
+
+void FakeBackend::runNext(const QString &name)
+{
+    Track *track = m_tracks.at(name).get();
+    if (track->next >= track->steps.size())
+        return;
+    const QJsonObject step = track->steps.at(track->next).toObject();
+    ++track->next;
+    execute(step, track);
+    schedule(*track);
+}
+
+void FakeBackend::execute(const QJsonObject &step, Track *track)
+{
+    if (step.contains("set"))
+        applySet(step.value("set").toObject());
+    if (step.contains("error")) {
+        const QJsonObject error = step.value("error").toObject();
+        ErrorKind kind = ErrorKind::Internal;
+        parseEnum<ErrorKind>(error.value("kind"), &kind);
+        reportError(kind, error.value("message").toString());
+    }
+    if (step.contains("ramp") && track) {
+        // The ramp becomes ordinary "set" steps right after this one, so it
+        // starts from wherever the progress is when the step runs.
+        const QJsonObject ramp = step.value("ramp").toObject();
+        const int ticks = ramp.value("ticks").toInt();
+        const int interval = ramp.value("ms").toInt() / ticks;
+        const Progress from = progress();
+        const qint64 bytesTo = ramp.contains("bytesDone") ? qint64(ramp.value("bytesDone").toDouble()) : from.bytesDone;
+        const qint64 filesTo = ramp.contains("filesDone") ? qint64(ramp.value("filesDone").toDouble()) : from.filesDone;
+        QJsonArray generated;
+        for (int tick = 1; tick <= ticks; ++tick) {
+            const double share = double(tick) / ticks;
+            generated.append(QJsonObject{
+                {"after", interval},
+                {"set", QJsonObject{
+                            {"bytesDone", double(from.bytesDone + qint64(double(bytesTo - from.bytesDone) * share))},
+                            {"filesDone", double(from.filesDone + qint64(double(filesTo - from.filesDone) * share))},
+                        }},
+            });
+        }
+        for (qsizetype i = 0; i < generated.size(); ++i)
+            track->steps.insert(track->next + i, generated.at(i));
+    }
+    // Last, so a step that ends its own track also drops a ramp it started.
+    if (step.contains("stop"))
+        for (const QJsonValue name : step.value("stop").toArray())
+            stopTrack(name.toString());
+}
+
+void FakeBackend::applySet(const QJsonObject &set)
+{
+    InstallState install = installState();
+    LoginState login = loginState();
+    GameState game = gameState();
+    parseEnum<InstallState>(set.value("install"), &install);
+    parseEnum<LoginState>(set.value("login"), &login);
+    parseEnum<GameState>(set.value("game"), &game);
+    setVersions(set.value("installedVersion").toString(installedVersion()),
+                set.value("availableVersion").toString(availableVersion()));
+
+    Progress next = progress();
+    auto count = [&set](const char *key, qint64 current) {
+        return set.contains(key) ? qint64(set.value(key).toDouble()) : current;
+    };
+    next.bytesDone = count("bytesDone", next.bytesDone);
+    next.bytesTotal = count("bytesTotal", next.bytesTotal);
+    next.filesDone = count("filesDone", next.filesDone);
+    next.filesTotal = count("filesTotal", next.filesTotal);
+    next.bytesPerSecond = count("bytesPerSecond", next.bytesPerSecond);
+    setProgress(next);
+    setInstallState(install);
+    setLoginState(login);
+    setGameState(game);
+}
+
+} // namespace tavern::app

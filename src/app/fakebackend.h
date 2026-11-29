@@ -1,0 +1,96 @@
+#pragma once
+
+// A Backend that does no work: it plays a script of state changes, so the
+// tests and the screenshot harness can put the window through every state
+// (and every failure) in a few hundred milliseconds, with nothing on disk and
+// no network.
+//
+// A script is a JSON object from a handler name to a list of steps. "start"
+// runs on begin(); the others run when the window asks for that action:
+// "install" (also for an update), "verify", "cancelInstall", "logIn",
+// "cancelLogIn", "logOut", "play", "stop". Each handler runs on its own track,
+// so a login can go on while an install is running, as with the engine.
+//
+// A step waits "after" milliseconds (default 0) after the previous one, then
+// does any of:
+//   "set":   {"install": "Installing", "login": "LoggedIn", "game": "Running",
+//             "installedVersion": "...", "availableVersion": "...",
+//             "bytesDone": n, "bytesTotal": n, "filesDone": n, "filesTotal": n,
+//             "bytesPerSecond": n}   (enum values by their C++ names)
+//   "ramp":  {"ms": n, "ticks": n, "bytesDone": n, "filesDone": n}
+//            moves the progress from where it is to these values in equal
+//            ticks over ms milliseconds; the next step follows the last tick
+//   "error": {"kind": "Network", "message": "..."}
+//   "stop":  ["install", ...]   ends those tracks, as a cancel would
+//
+// Every script is checked when it is loaded, so a typo fails the test that
+// loads it instead of silently doing nothing.
+
+#include "backend.h"
+
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QStringList>
+#include <QTimer>
+
+#include <map>
+#include <memory>
+
+namespace tavern::app {
+
+class FakeBackend final : public Backend {
+    Q_OBJECT
+
+public:
+    explicit FakeBackend(QObject *parent = nullptr);
+    ~FakeBackend() override;
+
+    // Each returns an empty string, or what is wrong with the input (nothing
+    // is changed then).
+    QString load(const QJsonObject &script);
+    QString loadFile(const QString &path);
+    // One step at once, without a timer; the screenshots set states this way.
+    QString apply(const QJsonObject &step);
+
+    // Runs the "start" handler.
+    void begin();
+    // The handlers the window triggered, in order; what the tests assert on.
+    QStringList calls() const { return m_calls; }
+    // True when no track has a step left.
+    bool idle() const;
+
+    static QString check(const QJsonObject &script);
+
+protected:
+    void startInstall() override;
+    void startVerify() override;
+    void cancelInstall() override;
+    void logIn() override;
+    void cancelLogIn() override;
+    void logOut() override;
+    void play() override;
+    void stop() override;
+
+private:
+    struct Track {
+        QJsonArray steps;
+        qsizetype next = 0;
+        QTimer timer;
+    };
+
+    static QString checkStep(const QJsonValue &value);
+    static QString checkSet(const QJsonObject &set);
+    void call(const QString &handler);
+    void startTrack(const QString &name);
+    void stopTrack(const QString &name);
+    void schedule(Track &track);
+    void runNext(const QString &name);
+    void execute(const QJsonObject &step, Track *track);
+    void applySet(const QJsonObject &set);
+
+    QJsonObject m_script;
+    std::map<QString, std::unique_ptr<Track>> m_tracks;
+    QStringList m_calls;
+};
+
+} // namespace tavern::app

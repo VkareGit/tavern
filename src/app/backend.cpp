@@ -1,0 +1,207 @@
+#include "backend.h"
+
+#include <algorithm>
+#include <cmath>
+
+namespace tavern::app {
+
+Backend::Backend(QObject *parent) : QObject(parent) {}
+
+Backend::~Backend() = default;
+
+double Backend::fraction() const
+{
+    // Bytes are the honest measure of a download; a verify of files already
+    // on disk may only know how many files it has checked.
+    if (m_progress.bytesTotal > 0)
+        return std::clamp(double(m_progress.bytesDone) / double(m_progress.bytesTotal), 0.0, 1.0);
+    if (m_progress.filesTotal > 0)
+        return std::clamp(double(m_progress.filesDone) / double(m_progress.filesTotal), 0.0, 1.0);
+    return -1;
+}
+
+double Backend::secondsLeft() const
+{
+    if (m_progress.bytesPerSecond <= 0 || m_progress.bytesTotal <= 0)
+        return -1;
+    const qint64 left = std::max<qint64>(0, m_progress.bytesTotal - m_progress.bytesDone);
+    return std::ceil(double(left) / double(m_progress.bytesPerSecond));
+}
+
+bool Backend::installBusy() const
+{
+    return m_install == InstallState::Installing || m_install == InstallState::Verifying;
+}
+
+Backend::Action Backend::primaryAction() const
+{
+    // A running game comes first: nothing else may touch its files.
+    if (m_game == GameState::Starting || m_game == GameState::Running)
+        return Action::Stop;
+    if (m_game == GameState::Stopping)
+        return Action::None;
+    if (installBusy())
+        return Action::Cancel;
+    // Downloading needs no login (Blizzard's CDN is public), so a missing or
+    // old game is the first thing to fix, and the login can follow.
+    switch (m_install) {
+    case InstallState::Unknown:
+        return Action::None;
+    case InstallState::NotInstalled:
+        return Action::Install;
+    case InstallState::UpdateAvailable:
+        return Action::Update;
+    default:
+        break;
+    }
+    switch (m_login) {
+    case LoginState::LoggedOut:
+        return Action::LogIn;
+    case LoginState::LoggingIn:
+        return Action::Cancel;
+    case LoginState::LoggedIn:
+        break;
+    }
+    return Action::Play;
+}
+
+bool Backend::allows(Action action) const
+{
+    const bool stopped = m_game == GameState::Stopped;
+    switch (action) {
+    case Action::None:
+        return false;
+    case Action::Install:
+        return stopped && m_install == InstallState::NotInstalled;
+    case Action::Update:
+        return stopped && m_install == InstallState::UpdateAvailable;
+    case Action::Verify:
+        return stopped && (m_install == InstallState::Installed || m_install == InstallState::UpdateAvailable);
+    case Action::Cancel:
+        return installBusy() || m_login == LoginState::LoggingIn;
+    case Action::LogIn:
+        return stopped && m_login == LoginState::LoggedOut;
+    case Action::LogOut:
+        return stopped && m_login == LoginState::LoggedIn;
+    case Action::Play:
+        return stopped && m_install == InstallState::Installed && m_login == LoginState::LoggedIn;
+    case Action::Stop:
+        return m_game == GameState::Starting || m_game == GameState::Running;
+    }
+    return false;
+}
+
+QList<int> Backend::allowedActions() const
+{
+    QList<int> actions;
+    for (const Action action : {Action::LogIn, Action::Install, Action::Update, Action::Play, Action::Stop,
+                                Action::Cancel, Action::Verify, Action::LogOut})
+        if (allows(action))
+            actions.append(int(action));
+    return actions;
+}
+
+bool Backend::quitNeedsConfirmation() const
+{
+    return installBusy() || m_game == GameState::Starting || m_game == GameState::Running;
+}
+
+bool Backend::run(Action action)
+{
+    if (!allows(action))
+        return false;
+    dismissError();
+    switch (action) {
+    case Action::Install:
+    case Action::Update:
+        startInstall();
+        break;
+    case Action::Verify:
+        startVerify();
+        break;
+    case Action::Cancel:
+        // An install and a login can run side by side; the install is the
+        // one the window shows as the main task, so it is cancelled first.
+        if (installBusy())
+            cancelInstall();
+        else
+            cancelLogIn();
+        break;
+    case Action::LogIn:
+        logIn();
+        break;
+    case Action::LogOut:
+        logOut();
+        break;
+    case Action::Play:
+        play();
+        break;
+    case Action::Stop:
+        stop();
+        break;
+    case Action::None:
+        break;
+    }
+    return true;
+}
+
+void Backend::dismissError()
+{
+    if (m_errorKind == ErrorKind::NoError && m_errorMessage.isEmpty())
+        return;
+    m_errorKind = ErrorKind::NoError;
+    m_errorMessage.clear();
+    emit errorChanged();
+}
+
+void Backend::setInstallState(InstallState state)
+{
+    if (state == m_install)
+        return;
+    m_install = state;
+    emit stateChanged();
+}
+
+void Backend::setLoginState(LoginState state)
+{
+    if (state == m_login)
+        return;
+    m_login = state;
+    emit stateChanged();
+}
+
+void Backend::setGameState(GameState state)
+{
+    if (state == m_game)
+        return;
+    m_game = state;
+    emit stateChanged();
+}
+
+void Backend::setVersions(const QString &installed, const QString &available)
+{
+    if (installed == m_installedVersion && available == m_availableVersion)
+        return;
+    m_installedVersion = installed;
+    m_availableVersion = available;
+    emit stateChanged();
+}
+
+void Backend::setProgress(const Progress &progress)
+{
+    if (progress == m_progress)
+        return;
+    m_progress = progress;
+    emit progressChanged();
+}
+
+void Backend::reportError(ErrorKind kind, const QString &message)
+{
+    if (kind == m_errorKind && message == m_errorMessage)
+        return;
+    m_errorKind = kind;
+    m_errorMessage = message;
+    emit errorChanged();
+}
+
+} // namespace tavern::app

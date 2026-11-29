@@ -1,0 +1,88 @@
+#!/bin/sh
+# Builds and runs the window area's tests (src/app, tests/app) on their own,
+# so they can run before the area is wired into tavern.pro and next to other
+# builds. Nothing is shown on the desktop: every run uses the
+# offscreen platform with the software renderer. Exit status 0 only if every
+# step passes.
+#
+#   tests/app/run [--dir DIR] [--no-sanitize]   (default build/app; must be under build/)
+#
+#   1. normal build (warnings are errors) and tst_app, saving one screenshot
+#      per main state, language and accent into DIR/screenshots
+#   2. the same tests with AddressSanitizer and UndefinedBehaviorSanitizer
+set -u
+
+ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
+DIR="$ROOT/build/app"
+SANITIZE=1
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --dir) DIR="$2"; shift 2 ;;
+        --no-sanitize) SANITIZE=0; shift ;;
+        *) echo "tests/app/run: unknown argument $1" >&2; exit 2 ;;
+    esac
+done
+case "$DIR" in
+    /*) ;;
+    *) DIR="$PWD/$DIR" ;;
+esac
+case "$DIR/" in
+    "$ROOT/build/"*) ;;
+    *) echo "tests/app/run: the build directory must be under $ROOT/build, got $DIR" >&2; exit 2 ;;
+esac
+mkdir -p "$DIR"
+failed=""
+
+# The project rule: nothing a test starts may open a window on the desktop.
+# Without the display variables even a mistake in QT_QPA_PLATFORM could not
+# reach the user's session.
+unset DISPLAY WAYLAND_DISPLAY QT_QPA_PLATFORMTHEME QT_STYLE_OVERRIDE QT_IM_MODULE
+export QT_QPA_PLATFORM=offscreen
+export QT_QUICK_BACKEND=software
+export QT_FORCE_STDERR_LOGGING=1
+
+# Builds the library and the test binary into $1 (the layout app.pri expects:
+# <root>/src/app and <root>/tests/app) with qmake arguments $2...
+build() {
+    out="$1"
+    shift
+    mkdir -p "$out/src/app" "$out/tests/app"
+    (cd "$out/src/app" && qmake6 "$ROOT/src/app/app.pro" "$@" && make -j"$(nproc)") >"$out/build.log" 2>&1 &&
+        (cd "$out/tests/app" && qmake6 "$ROOT/tests/app/app.pro" "$@" && make -j"$(nproc)") >>"$out/build.log" 2>&1 ||
+        { tail -n 40 "$out/build.log"; return 1; }
+}
+
+run_tests() {
+    "$1/tests/app/tst_app" >"$1/test.log" 2>&1
+    status=$?
+    grep -E '^(FAIL|XPASS|SKIP|Totals|QWARN|QFATAL)|Sanitizer|runtime error' "$1/test.log"
+    return $status
+}
+
+echo "== 1. build, test and screenshots"
+rm -rf -- "$DIR/screenshots"
+if build "$DIR/normal"; then
+    TAVERN_APP_SCREENSHOTS="$DIR/screenshots" run_tests "$DIR/normal" || failed="$failed test"
+    shots="$(find "$DIR/screenshots" -name '*.png' 2>/dev/null | wc -l)"
+    echo "screenshots: $shots in $DIR/screenshots"
+    [ "$shots" -ge 37 ] || failed="$failed screenshots"
+else
+    failed="$failed build"
+fi
+
+if [ "$SANITIZE" = 1 ]; then
+    echo "== 2. test with ASan and UBSan"
+    export ASAN_OPTIONS="detect_leaks=1:abort_on_error=1:strict_string_checks=1:detect_stack_use_after_return=1"
+    export UBSAN_OPTIONS="print_stacktrace=1:halt_on_error=1"
+    if build "$DIR/sanitize" CONFIG+=tavern_sanitize; then
+        run_tests "$DIR/sanitize" || failed="$failed sanitize"
+    else
+        failed="$failed sanitize-build"
+    fi
+fi
+
+if [ -n "$failed" ]; then
+    echo "tests/app/run: FAILED:$failed"
+    exit 1
+fi
+echo "tests/app/run: tests, screenshots and sanitizers passed"

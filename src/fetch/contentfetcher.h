@@ -64,6 +64,16 @@ struct FetchOptions {
     qint64 maxSpanBytes = qint64(4) << 20;
     // At most one progress signal per interval, plus one per finished file.
     qint64 progressIntervalMs = 200;
+    // Called once for every object this fetch stored, as soon as its
+    // request ends (for a coalesced span, when the span ends), so an
+    // installer can move it out of the store at once instead of letting
+    // the whole game pile up there (task 25). Runs from the Downloader's
+    // finished signal: it may call cancel() on the fetcher, and it may take
+    // a little time (other requests wait meanwhile while their stall
+    // timers keep counting, so seconds at most).
+    // Objects already in the store when start() runs are counted as done
+    // and not reported here; the caller knows them before it starts.
+    std::function<void(const ObjectRequest &object)> onStored;
 };
 
 struct FetchProgress {

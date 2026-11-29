@@ -1,0 +1,39 @@
+#pragma once
+
+// `tavern install` and `tavern verify`, the installer's two commands
+// (tasks 26 and 28). They live here, not in the engine's command line,
+// because they link the download layer, the Unity player installer and the
+// game files; src/cli/main.cpp hands them to runCommandLine.
+//
+//   tavern install --game-dir DIR [--store DIR] [--region eu] [--locale enUS]
+//                  [--stand-ins DIR] [--parallel N] [--dry-run] [--json]
+//   tavern verify  --game-dir DIR [--deep] [--no-repair] [--store DIR]
+//                  [--stand-ins DIR] [--json]
+//
+// Testing aids, not for everyday use: --only PREFIX (repeatable; install
+// only the files whose path in the game directory starts with it),
+// --patch-url URL and --cdn-url URL (repeatable; a local server instead of
+// Blizzard's), --unity-api URL (Unity's release API; http allowed), and the
+// environment variable TAVERN_CRASH_AT=<point>[:<n>], which kills the process
+// with SIGKILL at the n-th time (default the first) the install reaches that
+// point (installer.h lists them).
+//
+// Output: text lines as it goes, or with --json one JSON object per line,
+// each with an "event" field ("phase", "progress", and last "result").
+// Progress (at most one line a second in text) gives files, bytes and the
+// download speed.
+//
+// Exit status: 0 done; 1 failed (or, verify --no-repair, a problem found);
+// 130 cancelled by Ctrl+C or SIGTERM (the transaction stops cleanly; the
+// game directory is as it was and the next run resumes). A second Ctrl+C
+// kills the process at once, which is just as safe.
+
+#include <span>
+
+#include "commandline.h"
+
+namespace tavern::install {
+
+std::span<const ExtraCommand> installCommands();
+
+} // namespace tavern::install

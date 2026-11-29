@@ -1,0 +1,474 @@
+#include "installcommands.h"
+
+#include <QCoreApplication>
+#include <QElapsedTimer>
+#include <QHash>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QSocketNotifier>
+#include <QUrl>
+
+#include <algorithm>
+#include <csignal>
+#include <memory>
+
+#include <fcntl.h>
+#include <unistd.h>
+
+#include "installer.h"
+
+namespace tavern::install {
+
+namespace {
+
+// --- options -------------------------------------------------------------------
+
+struct OptionSpec {
+    QLatin1StringView name;
+    bool takesValue = true;
+    bool repeatable = false;
+};
+
+struct Options {
+    QHash<QString, QStringList> values;
+    QString value(const QString &name, const QString &fallback = {}) const
+    {
+        const auto it = values.constFind(name);
+        return it == values.cend() || it->isEmpty() ? fallback : it->front();
+    }
+    QStringList all(const QString &name) const { return values.value(name); }
+    bool has(const QString &name) const { return values.contains(name); }
+};
+
+std::optional<Options> parseOptions(const CommandContext &context, QLatin1StringView command, std::span<const OptionSpec> specs,
+                                    int &status)
+{
+    Options options;
+    const QStringList &arguments = context.arguments;
+    for (qsizetype i = 0; i < arguments.size(); ++i) {
+        const QString &argument = arguments.at(i);
+        const auto spec = std::find_if(specs.begin(), specs.end(), [&argument](const OptionSpec &s) { return argument == s.name; });
+        if (spec == specs.end()) {
+            status = commandFailed(context, QStringLiteral("'%1' does not take '%2'; run 'tavern help'").arg(command, argument));
+            return std::nullopt;
+        }
+        if (options.has(argument) && !spec->repeatable) {
+            status = commandFailed(context, QStringLiteral("'%1' is given twice").arg(argument));
+            return std::nullopt;
+        }
+        if (!spec->takesValue) {
+            options.values[argument];
+            continue;
+        }
+        if (i + 1 >= arguments.size() || arguments.at(i + 1).startsWith(QLatin1String("--"))) {
+            status = commandFailed(context, QStringLiteral("'%1' needs a value").arg(argument));
+            return std::nullopt;
+        }
+        options.values[argument].append(arguments.at(++i));
+    }
+    return options;
+}
+
+// --- Ctrl+C ----------------------------------------------------------------------
+//
+// The handler only writes a byte to a pipe (async-signal-safe); the event
+// loop, which every long step keeps turning, reads it and cancels the token.
+// SA_RESETHAND makes a second signal kill the process, which the
+// transaction is built to survive.
+
+int signalPipe[2] = {-1, -1};
+
+extern "C" void onStopSignal(int)
+{
+    const char byte = 1;
+    [[maybe_unused]] const ssize_t written = ::write(signalPipe[1], &byte, 1);
+}
+
+class StopOnSignal {
+public:
+    explicit StopOnSignal(CancelToken &token)
+    {
+        if (::pipe2(signalPipe, O_CLOEXEC | O_NONBLOCK) != 0)
+            return;
+        m_notifier = std::make_unique<QSocketNotifier>(signalPipe[0], QSocketNotifier::Read);
+        QObject::connect(m_notifier.get(), &QSocketNotifier::activated, m_notifier.get(), [&token] {
+            char buffer[16];
+            while (::read(signalPipe[0], buffer, sizeof buffer) > 0) {
+            }
+            token.cancel();
+        });
+        struct sigaction action{};
+        action.sa_handler = onStopSignal;
+        sigemptyset(&action.sa_mask);
+        action.sa_flags = static_cast<int>(SA_RESETHAND | SA_RESTART);
+        ::sigaction(SIGINT, &action, &m_oldInt);
+        ::sigaction(SIGTERM, &action, &m_oldTerm);
+        m_installed = true;
+    }
+    ~StopOnSignal()
+    {
+        if (m_installed) {
+            ::sigaction(SIGINT, &m_oldInt, nullptr);
+            ::sigaction(SIGTERM, &m_oldTerm, nullptr);
+        }
+        m_notifier.reset();
+        for (int &fd : signalPipe)
+            if (fd >= 0) {
+                ::close(fd);
+                fd = -1;
+            }
+    }
+    StopOnSignal(const StopOnSignal &) = delete;
+    StopOnSignal &operator=(const StopOnSignal &) = delete;
+
+private:
+    std::unique_ptr<QSocketNotifier> m_notifier;
+    struct sigaction m_oldInt{};
+    struct sigaction m_oldTerm{};
+    bool m_installed = false;
+};
+
+// TAVERN_CRASH_AT=<point>[:<n>]: SIGKILL at the n-th visit of the point.
+std::function<Status(QStringView)> crashInjection()
+{
+    const QString spec = qEnvironmentVariable("TAVERN_CRASH_AT");
+    if (spec.isEmpty())
+        return {};
+    const qsizetype colon = spec.indexOf(u':');
+    const QString point = colon < 0 ? spec : spec.left(colon);
+    const int at = colon < 0 ? 1 : spec.mid(colon + 1).toInt();
+    auto count = std::make_shared<int>(0);
+    return [point, at, count](QStringView name) -> Status {
+        if (name == point && ++*count >= at)
+            ::kill(::getpid(), SIGKILL);
+        return {};
+    };
+}
+
+// --- output ----------------------------------------------------------------------
+
+QString humanBytes(double bytes)
+{
+    static const char *units[] = {"B", "KB", "MB", "GB", "TB"};
+    int unit = 0;
+    while (bytes >= 1000.0 && unit < 4) {
+        bytes /= 1000.0;
+        ++unit;
+    }
+    return QStringLiteral("%1 %2").arg(bytes, 0, 'f', unit == 0 ? 0 : 1).arg(QLatin1String(units[unit]));
+}
+
+void printJson(QTextStream &out, const QJsonObject &object)
+{
+    out << QJsonDocument(object).toJson(QJsonDocument::Compact) << '\n';
+    out.flush();
+}
+
+class Progress {
+public:
+    explicit Progress(const CommandContext &context) : m_context(context) { m_clock.start(); }
+
+    void operator()(const InstallEvent &event)
+    {
+        if (!event.tick) {
+            if (m_context.json)
+                printJson(m_context.out, QJsonObject{{QStringLiteral("event"), QStringLiteral("phase")},
+                                                     {QStringLiteral("phase"), nameOf(event.phase)},
+                                                     {QStringLiteral("message"), event.message}});
+            else {
+                m_context.out << nameOf(event.phase) << ": " << event.message << '\n';
+                m_context.out.flush();
+            }
+            return;
+        }
+        const qint64 now = m_clock.elapsed();
+        const bool finished = event.bytesTotal > 0 && event.bytesDone >= event.bytesTotal && event.filesDone >= event.filesTotal;
+        if (!finished && now - m_lastPrint < (m_context.json ? 250 : 1000))
+            return;
+        const qint64 received = event.phase == InstallPhase::Fetch ? event.bytesReceived : event.bytesDone;
+        if (m_lastPhase != event.phase) {
+            m_lastPhase = event.phase;
+            m_windowStart = now;
+            m_windowBytes = received;
+        }
+        const double seconds = double(now - m_windowStart) / 1000.0;
+        const double speed = seconds > 0.2 ? double(received - m_windowBytes) / seconds : 0.0;
+        if (now - m_windowStart >= 5000) {
+            m_windowStart = now;
+            m_windowBytes = received;
+        }
+        m_lastPrint = now;
+        if (m_context.json) {
+            printJson(m_context.out, QJsonObject{{QStringLiteral("event"), QStringLiteral("progress")},
+                                                 {QStringLiteral("phase"), nameOf(event.phase)},
+                                                 {QStringLiteral("files"), double(event.filesDone)},
+                                                 {QStringLiteral("filesTotal"), double(event.filesTotal)},
+                                                 {QStringLiteral("bytes"), double(event.bytesDone)},
+                                                 {QStringLiteral("bytesTotal"), double(event.bytesTotal)},
+                                                 {QStringLiteral("bytesReceived"), double(received)},
+                                                 {QStringLiteral("bytesPerSecond"), qRound64(speed)}});
+            return;
+        }
+        if (event.phase == InstallPhase::Fetch)
+            m_context.out << "fetch: " << event.filesDone << '/' << event.filesTotal << " objects, " << humanBytes(double(event.bytesDone))
+                          << " of " << humanBytes(double(event.bytesTotal)) << ", " << humanBytes(speed) << "/s\n";
+        else
+            m_context.out << nameOf(event.phase) << ": " << humanBytes(double(event.bytesDone)) << " of "
+                          << humanBytes(double(event.bytesTotal)) << ", " << humanBytes(speed) << "/s\n";
+        m_context.out.flush();
+    }
+
+private:
+    const CommandContext &m_context;
+    QElapsedTimer m_clock;
+    qint64 m_lastPrint = -100000;
+    InstallPhase m_lastPhase = InstallPhase::Done;
+    qint64 m_windowStart = 0;
+    qint64 m_windowBytes = 0;
+};
+
+QJsonObject reportJson(const InstallReport &report)
+{
+    return QJsonObject{
+        {QStringLiteral("gameDir"), report.gameDir},
+        {QStringLiteral("version"), report.version},
+        {QStringLiteral("buildId"), double(report.buildId)},
+        {QStringLiteral("buildConfig"), toHex(report.buildConfig)},
+        {QStringLiteral("cdnConfig"), toHex(report.cdnConfig)},
+        {QStringLiteral("upToDate"), report.upToDate},
+        {QStringLiteral("firstInstall"), report.firstInstall},
+        {QStringLiteral("dryRun"), report.dryRun},
+        {QStringLiteral("files"), double(report.files)},
+        {QStringLiteral("bytes"), double(report.bytes)},
+        {QStringLiteral("plan"), QJsonObject{{QStringLiteral("files"), double(report.planFiles)},
+                                             {QStringLiteral("bytes"), double(report.planBytes)},
+                                             {QStringLiteral("downloadObjects"), double(report.planObjects)},
+                                             {QStringLiteral("downloadBytes"), double(report.planDownloadBytes)}}},
+        {QStringLiteral("sources"), QJsonObject{{QStringLiteral("keptFromStaging"), double(report.keptFromStaging)},
+                                                {QStringLiteral("linkedFromLive"), double(report.linkedFromLive)},
+                                                {QStringLiteral("copiedLocally"), double(report.copiedLocally)},
+                                                {QStringLiteral("fromStore"), double(report.fromStore)},
+                                                {QStringLiteral("fetchedFiles"), double(report.fetchedFiles)}}},
+        {QStringLiteral("rehashed"), double(report.rehashed)},
+        {QStringLiteral("removed"), double(report.removed)},
+        {QStringLiteral("carried"), double(report.carried)},
+        {QStringLiteral("download"), QJsonObject{{QStringLiteral("objects"), double(report.fetchObjects)},
+                                                 {QStringLiteral("bytes"), double(report.fetchBytes)},
+                                                 {QStringLiteral("requests"), double(report.requests)},
+                                                 {QStringLiteral("bytesReceived"), double(report.bytesReceived)}}},
+        {QStringLiteral("unity"), QJsonObject{{QStringLiteral("action"), report.unityAction},
+                                              {QStringLiteral("version"), report.unityVersion},
+                                              {QStringLiteral("bytesDownloaded"), double(report.unityBytesDownloaded)}}},
+        {QStringLiteral("standIns"), QJsonArray::fromStringList(report.standIns)},
+        {QStringLiteral("partsSkipped"), report.partsSkipped},
+        {QStringLiteral("storeContentBytes"), double(report.storeContentBytes)},
+        {QStringLiteral("elapsedMs"), double(report.elapsedMs)},
+    };
+}
+
+QString reportText(const InstallReport &report)
+{
+    QString text;
+    QTextStream out(&text);
+    if (report.dryRun) {
+        out << "would install Hearthstone " << report.version << " (build " << report.buildId << ") into " << report.gameDir << ": "
+            << report.files << " files, " << report.bytes << " bytes (" << humanBytes(double(report.bytes)) << "); the whole build has "
+            << report.planFiles << " files, " << report.planBytes << " bytes, " << report.planObjects << " objects to download, "
+            << report.planDownloadBytes << " bytes\n";
+        out.flush();
+        return text;
+    }
+    out << (report.upToDate ? "up to date: " : "installed: ") << "Hearthstone " << report.version << " (build " << report.buildId
+        << ") in " << report.gameDir << ", " << report.files << " files, " << humanBytes(double(report.bytes)) << '\n';
+    if (!report.upToDate) {
+        out << "  from the staged tree " << report.keptFromStaging << ", linked from the old tree " << report.linkedFromLive
+            << ", copied " << report.copiedLocally << ", from the store " << report.fromStore << ", downloaded "
+            << report.fetchedFiles << " (" << report.fetchObjects << " objects, " << humanBytes(double(report.fetchBytes)) << ", "
+            << report.requests << " requests, " << humanBytes(double(report.bytesReceived)) << " received)\n";
+        out << "  hashed " << report.rehashed << ", removed " << report.removed << ", carried over " << report.carried << '\n';
+        if (report.partsSkipped)
+            out << "  Tavern's parts skipped: the selection is not launchable\n";
+        else
+            out << "  Unity " << report.unityVersion << " player " << report.unityAction << ", " << report.standIns.size()
+                << " stand-ins\n";
+    }
+    out << "  " << report.elapsedMs << " ms\n";
+    out.flush();
+    return text;
+}
+
+// The settings both commands share.
+std::optional<InstallSettings> commonSettings(const CommandContext &context, const Options &options, int &status)
+{
+    InstallSettings settings;
+    settings.gameDir = options.value(QStringLiteral("--game-dir"));
+    if (settings.gameDir.isEmpty()) {
+        status = commandFailed(context, QStringLiteral("--game-dir is required"));
+        return std::nullopt;
+    }
+    settings.storeRoot = options.value(QStringLiteral("--store"));
+    settings.region = options.value(QStringLiteral("--region"), QStringLiteral("eu"));
+    settings.locale = options.value(QStringLiteral("--locale"), QStringLiteral("enUS"));
+    settings.only = options.all(QStringLiteral("--only"));
+    settings.standInsDir = options.value(QStringLiteral("--stand-ins"), QCoreApplication::applicationDirPath() + QLatin1String("/stubs"));
+    settings.network.settings.parallel = 8;
+    if (options.has(QStringLiteral("--parallel"))) {
+        bool ok = false;
+        const int parallel = options.value(QStringLiteral("--parallel")).toInt(&ok);
+        if (!ok || parallel < 1 || parallel > 32) {
+            status = commandFailed(context, QStringLiteral("--parallel takes a number from 1 to 32"));
+            return std::nullopt;
+        }
+        settings.network.settings.parallel = parallel;
+    }
+    if (options.has(QStringLiteral("--patch-url"))) {
+        settings.network.patchService.clear();
+        for (const QString &url : options.all(QStringLiteral("--patch-url")))
+            settings.network.patchService.append(QUrl(url));
+    }
+    for (const QString &url : options.all(QStringLiteral("--cdn-url")))
+        settings.network.cdnMirrors.append(QUrl(url));
+    if (options.has(QStringLiteral("--unity-api"))) {
+        settings.unity.apiBase = QUrl(options.value(QStringLiteral("--unity-api")));
+        settings.unity.allowHttp = settings.unity.apiBase.scheme() == QLatin1String("http");
+    }
+    settings.checkpoint = crashInjection();
+    return settings;
+}
+
+constexpr OptionSpec sharedSpecs[] = {
+    {QLatin1StringView("--game-dir")},  {QLatin1StringView("--store")},     {QLatin1StringView("--region")},
+    {QLatin1StringView("--locale")},    {QLatin1StringView("--stand-ins")}, {QLatin1StringView("--parallel")},
+    {QLatin1StringView("--only"), true, true},       {QLatin1StringView("--patch-url"), true, true},
+    {QLatin1StringView("--cdn-url"), true, true},    {QLatin1StringView("--unity-api")},
+};
+
+int cancelled(const CommandContext &context)
+{
+    const QString message = QStringLiteral("cancelled; the game directory is as it was, and the next run resumes");
+    if (context.json)
+        context.err << QJsonDocument(QJsonObject{{QStringLiteral("error"), message}, {QStringLiteral("cancelled"), true}}).toJson(QJsonDocument::Compact)
+                    << '\n';
+    else
+        context.err << "tavern: " << message << '\n';
+    context.err.flush();
+    return 130;
+}
+
+int runInstall(const CommandContext &context)
+{
+    std::vector<OptionSpec> specs(std::begin(sharedSpecs), std::end(sharedSpecs));
+    specs.push_back({QLatin1StringView("--dry-run"), false});
+    int status = 0;
+    const auto options = parseOptions(context, QLatin1StringView("install"), specs, status);
+    if (!options)
+        return status;
+    auto settings = commonSettings(context, *options, status);
+    if (!settings)
+        return status;
+    settings->dryRun = options->has(QStringLiteral("--dry-run"));
+    CancelToken token;
+    const StopOnSignal stop(token);
+    settings->cancel = &token;
+    Progress progress(context);
+    settings->onEvent = [&progress](const InstallEvent &event) { progress(event); };
+    const InstallOutcome outcome = installGame(*settings);
+    if (outcome.cancelled || token.cancelled())
+        return cancelled(context);
+    if (!outcome.ok())
+        return commandFailed(context, outcome.error.message);
+    QJsonObject json = reportJson(*outcome.report);
+    json.insert(QStringLiteral("event"), QStringLiteral("result"));
+    return commandSucceeded(context, json, reportText(*outcome.report));
+}
+
+int runVerify(const CommandContext &context)
+{
+    std::vector<OptionSpec> specs(std::begin(sharedSpecs), std::end(sharedSpecs));
+    specs.push_back({QLatin1StringView("--deep"), false});
+    specs.push_back({QLatin1StringView("--no-repair"), false});
+    int status = 0;
+    const auto options = parseOptions(context, QLatin1StringView("verify"), specs, status);
+    if (!options)
+        return status;
+    auto install = commonSettings(context, *options, status);
+    if (!install)
+        return status;
+    VerifySettings settings;
+    settings.install = *install;
+    settings.deep = options->has(QStringLiteral("--deep"));
+    settings.repair = !options->has(QStringLiteral("--no-repair"));
+    CancelToken token;
+    const StopOnSignal stop(token);
+    settings.install.cancel = &token;
+    Progress progress(context);
+    settings.install.onEvent = [&progress](const InstallEvent &event) { progress(event); };
+    const VerifyOutcome outcome = verifyGame(settings);
+    if (outcome.cancelled || token.cancelled())
+        return cancelled(context);
+    if (!outcome.ok())
+        return commandFailed(context, outcome.error.message);
+    const VerifyReport &report = *outcome.report;
+    QJsonArray problems;
+    for (const FileProblem &problem : report.problems)
+        problems.append(QJsonObject{{QStringLiteral("path"), problem.path},
+                                    {QStringLiteral("problem"), problem.kind},
+                                    {QStringLiteral("origin"), nameOf(problem.origin)}});
+    QJsonObject json{{QStringLiteral("event"), QStringLiteral("result")},
+                     {QStringLiteral("gameDir"), report.gameDir},
+                     {QStringLiteral("version"), report.version},
+                     {QStringLiteral("deep"), settings.deep},
+                     {QStringLiteral("checked"), double(report.checked)},
+                     {QStringLiteral("fast"), double(report.fast)},
+                     {QStringLiteral("hashed"), double(report.hashed)},
+                     {QStringLiteral("hashedBytes"), double(report.hashedBytes)},
+                     {QStringLiteral("touched"), double(report.touched)},
+                     {QStringLiteral("problems"), problems},
+                     {QStringLiteral("adopted"), report.adopted},
+                     {QStringLiteral("stateRefreshed"), report.stateRefreshed},
+                     {QStringLiteral("checkMs"), double(report.checkMs)},
+                     {QStringLiteral("elapsedMs"), double(report.elapsedMs)}};
+    if (report.repair)
+        json.insert(QStringLiteral("repair"), reportJson(*report.repair));
+    QString text;
+    QTextStream out(&text);
+    out << "verified " << report.gameDir << " (Hearthstone " << report.version << "): " << report.checked << " files, " << report.fast
+        << " unchanged by size and time, " << report.hashed << " hashed (" << humanBytes(double(report.hashedBytes)) << "), "
+        << report.problems.size() << " problems, " << report.checkMs << " ms\n";
+    for (const FileProblem &problem : report.problems)
+        out << "  " << problem.kind << '\t' << nameOf(problem.origin) << '\t' << problem.path << '\n';
+    if (report.repair) {
+        out.flush();
+        text += QStringLiteral("repaired:\n") + reportText(*report.repair);
+    }
+    if (report.stateRefreshed)
+        out << "  recorded the new times of " << report.touched << " files with unchanged bytes\n";
+    out.flush();
+    const bool unrepaired = !report.problems.isEmpty() && !report.repair;
+    if (unrepaired) {
+        // The report goes to standard output; the status says a problem
+        // remains.
+        commandSucceeded(context, json, text);
+        context.err << (context.json ? QString() : QStringLiteral("tavern: %1 problems, not repaired (--no-repair)\n").arg(report.problems.size()));
+        context.err.flush();
+        return 1;
+    }
+    return commandSucceeded(context, json, text);
+}
+
+constexpr ExtraCommand commands[] = {
+    {QLatin1StringView("install"),
+     QLatin1StringView("Install or update the game: --game-dir DIR [--store DIR] [--region R] [--locale L] [--dry-run]"), runInstall},
+    {QLatin1StringView("verify"),
+     QLatin1StringView("Check an install, repairing what is wrong: --game-dir DIR [--deep] [--no-repair]"), runVerify},
+};
+
+} // namespace
+
+std::span<const ExtraCommand> installCommands()
+{
+    return commands;
+}
+
+} // namespace tavern::install

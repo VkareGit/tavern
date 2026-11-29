@@ -1,0 +1,26 @@
+{
+  "comment": "One window state per screenshot. Versions, hosts and sizes are made up but shaped like the real ones; no personal data.",
+  "states": [
+    { "name": "logged-out",
+      "set": { "install": "Installed", "login": "LoggedOut", "game": "Stopped", "installedVersion": "37.0.2.256589", "availableVersion": "37.0.2.256589" } },
+    { "name": "not-installed",
+      "set": { "install": "NotInstalled", "login": "LoggedOut", "game": "Stopped", "installedVersion": "", "availableVersion": "37.0.2.256589" } },
+    { "name": "installing-40",
+      "set": { "install": "Installing", "login": "LoggedOut", "game": "Stopped", "installedVersion": "", "availableVersion": "37.0.2.256589",
+               "bytesDone": 2120000000, "bytesTotal": 5300000000, "filesDone": 4812, "filesTotal": 12034, "bytesPerSecond": 18400000 } },
+    { "name": "update-available",
+      "set": { "install": "UpdateAvailable", "login": "LoggedIn", "game": "Stopped", "installedVersion": "37.0.2.256589", "availableVersion": "37.2.0.258104" } },
+    { "name": "ready",
+      "set": { "install": "Installed", "login": "LoggedIn", "game": "Stopped", "installedVersion": "37.0.2.256589", "availableVersion": "37.0.2.256589" } },
+    { "name": "running",
+      "set": { "install": "Installed", "login": "LoggedIn", "game": "Running", "installedVersion": "37.0.2.256589", "availableVersion": "37.0.2.256589" } },
+    { "name": "error",
+      "set": { "install": "UpdateAvailable", "login": "LoggedIn", "game": "Stopped", "installedVersion": "37.0.2.256589", "availableVersion": "37.2.0.258104" },
+      "error": { "kind": "Network", "message": "GET http://level3.blizzard.com/tpr/hs/data/9c/41/9c41e0b7: no answer after 30 s, 3 attempts" } },
+    { "name": "quit-while-installing", "popup": "quit",
+      "set": { "install": "Installing", "login": "LoggedOut", "game": "Stopped", "installedVersion": "", "availableVersion": "37.0.2.256589",
+               "bytesDone": 2120000000, "bytesTotal": 5300000000, "filesDone": 4812, "filesTotal": 12034, "bytesPerSecond": 18400000 } },
+    { "name": "shortcuts", "popup": "shortcuts",
+      "set": { "install": "Installed", "login": "LoggedIn", "game": "Stopped", "installedVersion": "37.0.2.256589", "availableVersion": "37.0.2.256589" } }
+  ]
+}

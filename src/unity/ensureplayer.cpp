@@ -51,6 +51,11 @@ EnsureOutcome failed(Error error, net::NetError network = net::NetError::None)
     return outcome;
 }
 
+Error cancelledError()
+{
+    return makeError(ErrorKind::NotFound, QStringLiteral("cancelled"));
+}
+
 // Downloader wants a base URL and a path below it.
 struct Endpoint {
     QUrl base;
@@ -175,8 +180,20 @@ Result<QString> obtainPackage(const PlayerPackage &package, const QString &cache
 
     const Endpoint endpoint = endpointOf(package.url);
     net::Downloader downloader({endpoint.base}, options.network);
+    const CancelSubscription stop(options.cancel, [&downloader] { downloader.cancelAll(); });
+    if (options.progress) {
+        options.progress(done, package.size);
+        QObject::connect(&downloader, &net::Downloader::progress, &downloader,
+                         [&options, &done, &package](net::RequestId, qint64 received, qint64) {
+                             options.progress(std::min(done + received, package.size), package.size);
+                         });
+    }
     const qint64 step = std::clamp<qint64>(options.rangeBytes, 1, options.network.maxMemoryBytes);
     while (done < package.size) {
+        if (isCancelled(options.cancel)) {
+            network = net::NetError::Cancelled;
+            return cancelledError();
+        }
         const qint64 length = std::min(step, package.size - done);
         net::Request request;
         request.path = endpoint.path;
@@ -213,6 +230,8 @@ Result<QString> obtainPackage(const PlayerPackage &package, const QString &cache
             return appended.error();
         done += length;
         report.bytesDownloaded += length;
+        if (options.progress)
+            options.progress(done, package.size);
         say(options, QStringLiteral("downloaded %1 of %2 bytes").arg(done).arg(package.size));
     }
 
@@ -359,6 +378,52 @@ Status checkInstalledPlayer(const QString &gameDir, const InstalledPlayer &insta
     return {};
 }
 
+Status refreshPlayerMarker(const QString &gameDir, const QString &target)
+{
+    const QString path = QDir(gameDir).filePath(QLatin1String(playerMarkerName));
+    if (!isPlayerTarget(target))
+        return makeError(ErrorKind::NotFound, QStringLiteral("%1 is not a player file").arg(target));
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return makeError(ErrorKind::NotFound, QStringLiteral("%1: no marker (%2)").arg(path, file.errorString()));
+    if (file.size() > maxMarkerBytes)
+        return makeError(ErrorKind::TooLarge, QStringLiteral("%1: larger than %2 bytes").arg(path).arg(maxMarkerBytes));
+    QJsonParseError parseError{};
+    QJsonObject root = QJsonDocument::fromJson(file.read(maxMarkerBytes), &parseError).object();
+    file.close();
+    if (parseError.error != QJsonParseError::NoError || root.value(QLatin1String("format")).toInt() != markerFormat)
+        return makeError(ErrorKind::Malformed, QStringLiteral("%1: not a marker of format %2").arg(path).arg(markerFormat));
+    const QString filePath = QDir(gameDir).filePath(target);
+    struct stat status{};
+    if (::lstat(QFile::encodeName(filePath).constData(), &status) != 0 || !S_ISREG(status.st_mode))
+        return makeError(ErrorKind::NotFound, QStringLiteral("%1 is missing or not a regular file").arg(target));
+    auto md5 = md5OfFile(filePath);
+    if (!md5)
+        return md5.error();
+    QJsonArray files = root.value(QLatin1String("files")).toArray();
+    bool found = false;
+    for (qsizetype i = 0; i < files.size(); ++i) {
+        QJsonObject entry = files.at(i).toObject();
+        if (entry.value(QLatin1String("path")).toString() != target)
+            continue;
+        entry.insert(QStringLiteral("size"), double(status.st_size));
+        entry.insert(QStringLiteral("md5"), md5Hex(*md5));
+        entry.insert(QStringLiteral("mode"), QString::number(quint32(status.st_mode) & 07777, 8));
+        files.replace(i, entry);
+        found = true;
+    }
+    if (!found)
+        return makeError(ErrorKind::NotFound, QStringLiteral("%1: no entry for %2").arg(path, target));
+    root.insert(QStringLiteral("files"), files);
+    QSaveFile save(path);
+    if (!save.open(QIODevice::WriteOnly))
+        return ioError(path, save.errorString());
+    save.write(QJsonDocument(root).toJson());
+    if (!save.commit())
+        return ioError(path, save.errorString());
+    return syncDirectory(gameDir);
+}
+
 EnsureOutcome ensurePlayer(const QString &gameDir, const QString &cacheDir, const EnsureOptions &options)
 {
     auto version = requiredUnityVersion(gameDir);
@@ -389,7 +454,10 @@ EnsureOutcome ensurePlayer(const QString &gameDir, const QString &cacheDir, cons
     }
 
     // 3. Which package.
+    if (isCancelled(options.cancel))
+        return failed(cancelledError(), net::NetError::Cancelled);
     net::Downloader api({options.apiBase}, options.network);
+    const CancelSubscription stopApi(options.cancel, [&api] { api.cancelAll(); });
     net::Request query;
     query.path = releaseQueryPath(*version);
     query.maxBytes = options.maxApiBytes;
@@ -414,6 +482,8 @@ EnsureOutcome ensurePlayer(const QString &gameDir, const QString &cacheDir, cons
         return failed(download.error(), network);
 
     // 5. Extract into staging on the game's file system.
+    if (isCancelled(options.cancel))
+        return failed(cancelledError(), net::NetError::Cancelled);
     QTemporaryDir staging(QDir(gameDir).filePath(QStringLiteral(".tavern-unity-staging-XXXXXX")));
     if (!staging.isValid())
         return failed(ioError(gameDir, QStringLiteral("cannot create a staging directory: ") + staging.errorString()));

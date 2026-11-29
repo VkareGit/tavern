@@ -1,0 +1,120 @@
+#!/usr/bin/env python3
+"""Compare an install made by Tavern with Blizzard's manifest and the reference.
+
+  bin/compare-install GAME_DIR [--only PREFIX ...] [--fixture DIR] [--reference TSV]
+
+Two independent referees, both restricted to the files whose path in the game
+directory starts with one of the --only prefixes (all files without one):
+
+  1. the recorded install manifest, read by tools/compare_install.py's own
+     reader (OSX + enUS + Production, the doc-4 mapping): every Blizzard file
+     must be there with the manifest's size and MD5;
+  2. fixtures/reference-manifest.tsv, the working install of the earlier
+     launcher: every Blizzard file must have the reference's size and MD5,
+     except the three DLLs the earlier launcher patched (doc-4, group B),
+     which Tavern leaves as Blizzard ships them (decision 9); for those the
+     reference must hold exactly the patched variant of the manifest's MD5.
+
+Files the manifest does not name (the Unity player, the stand-ins, Mono's
+config, client.config, the icon, Tavern's state) are listed with how they
+compare to the reference, for information.
+
+Exit status: 0 when both referees find 0 differences, 1 otherwise, 2 when
+the input cannot be read.
+"""
+import argparse
+import hashlib
+import os
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools"))
+
+import compare_install  # noqa: E402  (tools/compare_install.py)
+
+
+def md5_of(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "md5").hexdigest()
+
+
+def wanted(path, prefixes):
+    return not prefixes or any(path.startswith(prefix) for prefix in prefixes)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("install", type=Path)
+    parser.add_argument("--only", action="append", default=[])
+    parser.add_argument("--fixture", type=Path, default=compare_install.FIXTURE)
+    parser.add_argument("--reference", type=Path, default=ROOT / "fixtures/reference-manifest.tsv")
+    args = parser.parse_args()
+    try:
+        expected = {}
+        for entry in compare_install.selected_entries(args.fixture):
+            path = compare_install.destination(entry.source)
+            if path is not None and wanted(path, args.only):
+                expected[path] = entry
+        reference = {}
+        for line in args.reference.read_text().splitlines():
+            md5, size, path = line.split("\t")
+            reference[path] = (md5, int(size))
+
+        manifest_differences = 0
+        reference_differences = 0
+        patched_as_expected = 0
+        for path in sorted(expected):
+            entry = expected[path]
+            file = args.install / path
+            if not file.is_file() or file.is_symlink():
+                print(f"MISSING\t{path}")
+                manifest_differences += 1
+                continue
+            digest, size = md5_of(file), file.stat().st_size
+            if (digest, size) != (entry.digest, entry.size):
+                print(f"MANIFEST-DIFFERS\t{path}\texpected={entry.digest}/{entry.size}\tactual={digest}/{size}")
+                manifest_differences += 1
+            ref = reference.get(path)
+            if ref is None:
+                print(f"NOT-IN-REFERENCE\t{path}")
+                reference_differences += 1
+            elif ref != (digest, size):
+                patched = compare_install.PATCHED.get((path, entry.digest))
+                if patched is not None and ref == (patched, entry.size) and digest == entry.digest:
+                    print(f"REFERENCE-PATCHED\t{path}\treference={ref[0]} (the earlier launcher's patch)\tinstalled={digest} (Blizzard's)")
+                    patched_as_expected += 1
+                else:
+                    print(f"REFERENCE-DIFFERS\t{path}\treference={ref[0]}/{ref[1]}\tactual={digest}/{size}")
+                    reference_differences += 1
+
+        others = []
+        for directory, dirs, names in os.walk(args.install):
+            dirs.sort()
+            for name in sorted(names):
+                file = Path(directory) / name
+                path = file.relative_to(args.install).as_posix()
+                if path in expected or file.is_symlink() or not file.is_file():
+                    continue
+                ref = reference.get(path)
+                digest = md5_of(file)
+                note = "not in the reference" if ref is None else (
+                    "same as the reference" if ref == (digest, file.stat().st_size) else "differs from the reference")
+                others.append(f"OTHER\t{path}\t{file.stat().st_size}\t{digest}\t{note}")
+        for line in others:
+            print(line)
+
+        print(f"selection: {', '.join(args.only) if args.only else 'everything'}")
+        print(f"blizzard files={len(expected)} bytes={sum(e.size for e in expected.values())}")
+        print(f"against the install manifest: differences={manifest_differences}")
+        print(f"against the reference install: differences={reference_differences} "
+              f"(plus {patched_as_expected} DLLs the reference patched, decision 9)")
+        print(f"other files={len(others)}")
+        return int(bool(manifest_differences or reference_differences))
+    except (OSError, ValueError, KeyError) as error:
+        print(f"compare-install: {error}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

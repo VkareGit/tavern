@@ -1,0 +1,1133 @@
+// The installer (src/install), tasks 25, 26 and 28, offline: two synthetic
+// builds of a tiny fake game (tests/install/syntheticbuild.h) with added,
+// changed, removed, shared, dropped and unselected files, served by the
+// local test server of tests/net together with a fake Unity release API and
+// package (tests/unity/testpackages.h). Every check is made from outside the
+// installer: an independent MD5 of each file on disk against the manifest's
+// content key, the server's request log for what was fetched, inode
+// numbers for what was reused, and the tree itself after an interruption.
+//
+// The interruptions: every named point of the transaction failing in
+// process (as an error would), the tavern command killed with SIGKILL at
+// several points (TAVERN_CRASH_AT), and Ctrl+C (SIGINT) during a slow
+// download. Each must leave the previous install, or on a first install no
+// game directory at all, and the next run must finish without fetching a
+// proven object again.
+
+#include <QCryptographicHash>
+#include <QDirIterator>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QProcess>
+#include <QRandomGenerator>
+#include <QTemporaryDir>
+#include <QTimer>
+#include <QtTest>
+
+#include <csignal>
+#include <fcntl.h>
+#include <sys/stat.h>
+
+#include "ensureplayer.h"
+#include "filetree.h"
+#include "installer.h"
+#include "installstate.h"
+#include "objectstore.h"
+#include "playerfiles.h"
+#include "standins.h"
+#include "syntheticbuild.h"
+#include "testpackages.h"
+#include "testserver.h"
+
+using namespace tavern;
+using namespace tavern::install;
+using namespace tavern::test;
+using namespace std::chrono_literals;
+
+namespace {
+
+constexpr char unityVersion[] = "6000.3.11f1";
+
+QByteArray randomBytes(qsizetype size, quint32 seed)
+{
+    QByteArray data(size, Qt::Uninitialized);
+    QRandomGenerator generator(seed);
+    for (char &byte : data)
+        byte = char(generator.bounded(256));
+    // Every other 4 KiB compressible, so the BLTE objects mix N and Z.
+    for (qsizetype i = 4096; i < size; i += 8192)
+        for (qsizetype n = i; n < std::min(size, i + 4096); ++n)
+            data[n] = char('a' + n % 5);
+    return data;
+}
+
+QByteArray readFile(const QString &path)
+{
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+}
+
+bool writeFile(const QString &path, const QByteArray &bytes)
+{
+    QDir().mkpath(QFileInfo(path).absolutePath());
+    QFile file(path);
+    return file.open(QIODevice::WriteOnly | QIODevice::Truncate) && file.write(bytes) == bytes.size();
+}
+
+QString md5Hex(const QByteArray &bytes)
+{
+    return QString::fromLatin1(QCryptographicHash::hash(bytes, QCryptographicHash::Md5).toHex());
+}
+
+quint64 inodeOf(const QString &path)
+{
+    struct stat status{};
+    return ::lstat(QFile::encodeName(path).constData(), &status) == 0 ? quint64(status.st_ino) : 0;
+}
+
+quint32 modeOf(const QString &path)
+{
+    struct stat status{};
+    return ::lstat(QFile::encodeName(path).constData(), &status) == 0 ? quint32(status.st_mode) & 07777 : 0xffffffffu;
+}
+
+QStringList treeOf(const QString &root)
+{
+    QStringList list;
+    QDirIterator it(root, QDir::Files | QDir::Hidden | QDir::System, QDirIterator::Subdirectories);
+    while (it.hasNext())
+        list.append(QDir(root).relativeFilePath(it.next()));
+    list.sort();
+    return list;
+}
+
+net::Settings quick()
+{
+    net::Settings settings;
+    settings.parallel = 4;
+    settings.connectTimeout = 3000ms;
+    settings.stallTimeout = 3000ms;
+    settings.retries = 1;
+    settings.retryDelay = 10ms;
+    settings.maxRetryDelay = 20ms;
+    settings.retryJitter = 0;
+    settings.progressInterval = 0ms;
+    return settings;
+}
+
+// The doc-4 mapping, written again here so the test does not take the
+// installer's word for where a file goes.
+QString targetOf(const QByteArray &source)
+{
+    const QByteArray data = "Hearthstone.app/Contents/Resources/Data/";
+    if (source.startsWith(data))
+        return QStringLiteral("Bin/Hearthstone_Data/") + QString::fromUtf8(source.mid(data.size()));
+    if (source == "Hearthstone.app/Contents/Resources/PlayerIcon.icns")
+        return QStringLiteral("Bin/Hearthstone_Data/Resources/PlayerIcon.icns");
+    if (source.startsWith("Hearthstone.app/") || source.startsWith("Hearthstone Beta Launcher.app/"))
+        return {};
+    return QString::fromUtf8(source);
+}
+
+bool selected(const SyntheticFile &file)
+{
+    return file.tags.contains("OSX") && file.tags.contains("enUS") && file.tags.contains("Production");
+}
+
+const QByteArray pngBytes = QByteArray("\x89PNG\r\n\x1a\n", 8) + QByteArray(3000, 'p');
+
+QList<SyntheticFile> firstFiles()
+{
+    const QByteArray shared = randomBytes(30000, 7);
+    return {
+        {"Hearthstone.app/Contents/Resources/Data/globalgamemanagers", serializedFile(unityVersion, 3000)},
+        {"Hearthstone.app/Contents/Resources/Data/Managed/Assembly-CSharp.dll", randomBytes(200000, 1)},
+        {"Hearthstone.app/Contents/Resources/Data/Managed/mscorlib.dll", randomBytes(90000, 2)},
+        {"Hearthstone.app/Contents/Resources/Data/sharedassets1.assets", shared},
+        {"Hearthstone.app/Contents/Resources/Data/sharedassets2.assets", shared},
+        {"Hearthstone.app/Contents/Resources/PlayerIcon.icns", icnsWith(pngBytes)},
+        {"Hearthstone.app/Contents/MacOS/Hearthstone", "a macOS program the install leaves out"},
+        {"Hearthstone Beta Launcher.app/Contents/PkgInfo", "APPL????"},
+        {"BlizzardBrowser/BlizzardBrowser.app/Contents/PkgInfo", "APPL????"},
+        {"Data/OSX/cards0.unity3d", randomBytes(600000, 3)},
+        {"Data/OSX/cards1.unity3d", randomBytes(70000, 4)},
+        {"Data/OSX/changed.unity3d", randomBytes(120000, 5)},
+        {"Data/OSX/gone.unity3d", randomBytes(50000, 6)},
+        {"Strings/enUS/GLOBAL.txt", "GLOBAL_OK\tOK\n", {"OSX", "enUS", "Production"}, true},
+        {"Strings/deDE/GLOBAL.txt", "GLOBAL_OK\tOK (de)\n", {"OSX", "deDE", "Production"}},
+        {"Data/Win/cards0.unity3d", randomBytes(40000, 8), {"Windows", "enUS", "Production"}},
+    };
+}
+
+// The update: one file changed, one removed, two added (one loose), one
+// Managed DLL changed, the rest unchanged; a new path for content that is
+// already installed (copied, not fetched).
+QList<SyntheticFile> secondFiles()
+{
+    QList<SyntheticFile> files;
+    for (const SyntheticFile &file : firstFiles()) {
+        if (file.path == "Data/OSX/gone.unity3d")
+            continue;
+        SyntheticFile copy = file;
+        if (file.path == "Data/OSX/changed.unity3d")
+            copy.content = randomBytes(130000, 50);
+        if (file.path == "Hearthstone.app/Contents/Resources/Data/Managed/Assembly-CSharp.dll")
+            copy.content = randomBytes(210000, 51);
+        files.append(copy);
+    }
+    files.append({"Data/OSX/new.unity3d", randomBytes(80000, 52)});
+    files.append({"Strings/enUS/NEW.txt", "NEW\tnew\n", {"OSX", "enUS", "Production"}, true});
+    files.append({"Data/OSX/cards1-copy.unity3d", randomBytes(70000, 4)});
+    return files;
+}
+
+// The six player files with a Mono config that has a <configuration>
+// element, as the real one does.
+QList<CpioItem> playerItemsWithConfig(const QByteArray &tag)
+{
+    QList<CpioItem> items = playerItems(tag);
+    for (CpioItem &item : items)
+        if (item.name == "./Variations/linux64_player_nondevelopment_mono/Data/MonoBleedingEdge/etc/mono/config")
+            item.data = "<?xml version=\"1.0\"?>\n<configuration>\n\t<dllmap dll=\"i:cygwin1.dll\" target=\"libc.so.6\" os=\"!windows\" />\n"
+                        "\t<!-- " + tag + " -->\n</configuration>\n";
+    return items;
+}
+
+QByteArray unityApiPath()
+{
+    return "/unity/editor/release/v1/releases?version=" + QByteArray(unityVersion);
+}
+
+QByteArray unityPackagePath()
+{
+    return "/download_unity/0123456789ab/MacEditorTargetInstaller/UnitySetup-Linux-Mono-Support-for-Editor-" + QByteArray(unityVersion) + ".pkg";
+}
+
+// One test's world: the server, the two builds, the stand-ins, the paths.
+struct World {
+    TestServer server;
+    QTemporaryDir root;
+    SyntheticBuild first;
+    SyntheticBuild second;
+    QByteArray package;
+    QString standIns;
+
+    World()
+    {
+        if (!server.listen() || !root.isValid())
+            qFatal("no test server or temporary directory");
+        first = makeBuild(firstFiles(), QStringLiteral("1.0.0.100"), 100);
+        second = makeBuild(secondFiles(), QStringLiteral("1.0.1.101"), 101, &first);
+        serveBuild(server, first);
+        package = playerPackage(playerItemsWithConfig("A"));
+        const QString url = server.base().toString() + QString::fromLatin1(unityPackagePath());
+        server.route(unityApiPath(), Script{200, apiAnswer(QLatin1String(unityVersion), url, package.size(),
+                                                           QCryptographicHash::hash(package, QCryptographicHash::Md5))});
+        server.route(unityPackagePath(), Script{200, package});
+        standIns = root.filePath(QStringLiteral("stubs"));
+        writeFile(standIns + QStringLiteral("/manifest.json"),
+                  R"({"libraries": {"CoreFoundation": {"file": "libCoreFoundation.so", "target": "CoreFoundation"},
+                                    "NativeApiMac": {"file": "libNativeApiMac.so", "target": "NativeApiMac"}}})");
+        writeFile(standIns + QStringLiteral("/lib/libCoreFoundation.so"), "\x7f" "ELF a CoreFoundation stand-in");
+        writeFile(standIns + QStringLiteral("/lib/libNativeApiMac.so"), "\x7f" "ELF a NativeApiMac stand-in");
+        writeFile(standIns + QStringLiteral("/dllmap.xml"),
+                  "<dllmap dll=\"/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation\" target=\"CoreFoundation\" os=\"!windows\"/>\n");
+    }
+
+    QString game() const { return root.filePath(QStringLiteral("games/hs")); }
+    QString store() const { return root.filePath(QStringLiteral("store")); }
+    QString side() const { return root.filePath(QStringLiteral("games/.hs.tavern")); }
+
+    InstallSettings settings() const
+    {
+        InstallSettings s;
+        s.gameDir = game();
+        s.storeRoot = store();
+        s.network.patchService = {server.base()};
+        s.network.cdnMirrors = {server.base()};
+        s.network.settings = quick();
+        s.fetch.progressIntervalMs = 0;
+        s.standInsDir = standIns;
+        s.unity.apiBase = server.base();
+        s.unity.allowHttp = true;
+        s.unity.network = quick();
+        return s;
+    }
+
+    QList<QByteArray> contentPaths() const
+    {
+        QList<QByteArray> paths = second.archives.keys();
+        for (auto it = second.objects.cbegin(); it != second.objects.cend(); ++it)
+            if (it->loose)
+                paths.append(it->path);
+        for (auto it = first.objects.cbegin(); it != first.objects.cend(); ++it)
+            if (it->loose && !paths.contains(it->path))
+                paths.append(it->path);
+        return paths;
+    }
+    ContentTraffic traffic() const { return contentTraffic(server, second, contentPaths()); }
+};
+
+// Where the server's request log stood, per content path.
+using Mark = QHash<QByteArray, int>;
+
+Mark markOf(const World &world)
+{
+    Mark mark;
+    for (const QByteArray &path : world.contentPaths())
+        mark.insert(path, world.server.hitCount(path));
+    return mark;
+}
+
+// The objects (content keys) requested since `mark`: one request is one
+// object, since no two members of an archive lie back to back.
+QStringList requestedSince(const World &world, const Mark &mark)
+{
+    QStringList keys;
+    for (const QByteArray &path : world.contentPaths()) {
+        const QList<Hit> hits = world.server.hits(path);
+        for (qsizetype i = mark.value(path); i < hits.size(); ++i) {
+            const qint64 offset = hits.at(i).range.startsWith("bytes=") ? hits.at(i).range.mid(6).split('-').at(0).toLongLong() : 0;
+            QString found;
+            for (const SyntheticBuild *build : {&world.first, &world.second})
+                for (auto it = build->objects.cbegin(); it != build->objects.cend(); ++it)
+                    if (it->path == path && qint64(it->offset) == offset)
+                        found = it.key();
+            keys.append(found.isEmpty() ? QStringLiteral("unknown ") + QString::fromLatin1(path) : found);
+        }
+    }
+    return keys;
+}
+
+// The objects proven on disk while a run is unfinished: in the store's
+// content area, or placed in the staged tree.
+QSet<QString> provenOnDisk(const World &world)
+{
+    QSet<QString> keys;
+    QDirIterator store(world.store() + QStringLiteral("/content"), QDir::Files, QDirIterator::Subdirectories);
+    while (store.hasNext())
+        keys.insert(QFileInfo(store.next()).fileName());
+    QDirIterator staged(world.side() + QStringLiteral("/next"), QDir::Files | QDir::Hidden, QDirIterator::Subdirectories);
+    while (staged.hasNext())
+        keys.insert(md5Hex(readFile(staged.next())));
+    return keys;
+}
+
+// A run was interrupted after `before`, then finished after `between`: no
+// object proven at the interruption was fetched again, every needed object
+// was fetched, and (when nothing was in flight at the interruption) each
+// exactly once.
+void checkNoRefetch(const World &world, const Mark &before, const Mark &between, const QSet<QString> &proven,
+                    const QList<SyntheticObject> &needed, bool exact, const QString &label)
+{
+    // An interruption while placing leaves proven objects behind, so the
+    // check below has something to protect.
+    if (!exact) {
+        int kept = 0;
+        for (const SyntheticObject &object : needed)
+            kept += proven.contains(toHex(object.contentKey)) ? 1 : 0;
+        QVERIFY2(kept > 0, qPrintable(label + QStringLiteral(": no proven object was left to reuse")));
+    }
+    const QStringList again = requestedSince(world, between);
+    for (const QString &key : again)
+        QVERIFY2(!proven.contains(key), qPrintable(label + QStringLiteral(": fetched again although proven: ") + key));
+    const QStringList all = requestedSince(world, before);
+    for (const SyntheticObject &object : needed)
+        QVERIFY2(all.contains(toHex(object.contentKey)), qPrintable(label + QStringLiteral(": never fetched")));
+    if (exact)
+        QVERIFY2(all.size() == needed.size(), qPrintable(label + QStringLiteral(": %1 requests for %2 objects").arg(all.size()).arg(needed.size())));
+    for (const QString &key : all)
+        QVERIFY2(!key.startsWith(QLatin1String("unknown")), qPrintable(label + u' ' + key));
+}
+
+// Every selected file of `build` is in `game` under its doc-4 target with
+// the content the manifest names, and nothing dropped or unselected is.
+void checkBlizzardFiles(const QString &game, const SyntheticBuild &build)
+{
+    for (const SyntheticFile &file : build.files) {
+        const QString target = targetOf(file.path);
+        if (!selected(file) || target.isEmpty()) {
+            if (!target.isEmpty())
+                QVERIFY2(!QFileInfo::exists(game + u'/' + target), qPrintable(target));
+            continue;
+        }
+        const QString path = game + u'/' + target;
+        QVERIFY2(QFileInfo(path).isFile(), qPrintable(target));
+        QCOMPARE(md5Hex(readFile(path)), toHex(md5Of(file.content)));
+        QCOMPARE(modeOf(path), 0644u);
+    }
+    QVERIFY(!QFileInfo::exists(game + QStringLiteral("/Hearthstone.app")));
+    QVERIFY(!QFileInfo::exists(game + QStringLiteral("/Hearthstone Beta Launcher.app")));
+}
+
+int contentFilesOf(const SyntheticBuild &build)
+{
+    int count = 0;
+    for (const SyntheticFile &file : build.files)
+        count += selected(file) && !targetOf(file.path).isEmpty() ? 1 : 0;
+    return count;
+}
+
+QSet<QString> distinctSelectedKeys(const SyntheticBuild &build)
+{
+    QSet<QString> keys;
+    for (const SyntheticFile &file : build.files)
+        if (selected(file) && !targetOf(file.path).isEmpty())
+            keys.insert(toHex(md5Of(file.content)));
+    return keys;
+}
+
+quint64 encodedBytes(const QList<SyntheticObject> &objects)
+{
+    quint64 total = 0;
+    for (const SyntheticObject &object : objects)
+        total += object.encodedSize;
+    return total;
+}
+
+// The new objects of `build` the selection needs.
+QList<SyntheticObject> neededNewObjects(const SyntheticBuild &build, const SyntheticBuild &earlier)
+{
+    const QSet<QString> keys = distinctSelectedKeys(build);
+    QList<SyntheticObject> list;
+    for (const SyntheticObject &object : build.newObjects(earlier))
+        if (keys.contains(toHex(object.contentKey)))
+            list.append(object);
+    return list;
+}
+
+QList<SyntheticObject> neededObjects(const SyntheticBuild &build)
+{
+    const QSet<QString> keys = distinctSelectedKeys(build);
+    QList<SyntheticObject> list;
+    for (auto it = build.objects.cbegin(); it != build.objects.cend(); ++it)
+        if (keys.contains(it.key()))
+            list.append(*it);
+    return list;
+}
+
+// Runs the tavern command; `onLine` sees each line of standard output and
+// may return true to send `signal` to the process.
+struct CommandRun {
+    int exitCode = -1;
+    bool crashed = false;
+    QStringList out;
+    QString err;
+};
+
+CommandRun runTavern(const QStringList &arguments, const QProcessEnvironment &environment = QProcessEnvironment::systemEnvironment(),
+                     const std::function<bool(const QString &)> &onLine = {}, int signal = SIGINT)
+{
+    CommandRun result;
+    QProcess process;
+    process.setProcessEnvironment(environment);
+    QEventLoop loop;
+    QString pending;
+    bool signalled = false;
+    QObject::connect(&process, &QProcess::readyReadStandardOutput, &loop, [&] {
+        pending += QString::fromUtf8(process.readAllStandardOutput());
+        qsizetype end = 0;
+        while ((end = pending.indexOf(u'\n')) >= 0) {
+            const QString line = pending.left(end);
+            pending.remove(0, end + 1);
+            result.out.append(line);
+            if (onLine && !signalled && onLine(line)) {
+                signalled = true;
+                ::kill(pid_t(process.processId()), signal);
+            }
+        }
+    });
+    QObject::connect(&process, &QProcess::finished, &loop, &QEventLoop::quit);
+    QTimer::singleShot(60s, &loop, &QEventLoop::quit);
+    process.start(QStringLiteral(TAVERN_BINARY), arguments);
+    if (!process.waitForStarted(10000))
+        return result;
+    loop.exec();
+    if (process.state() != QProcess::NotRunning) {
+        process.kill();
+        process.waitForFinished(5000);
+    }
+    result.out.append(QString::fromUtf8(process.readAllStandardOutput()).split(u'\n', Qt::SkipEmptyParts));
+    result.err = QString::fromUtf8(process.readAllStandardError());
+    result.crashed = process.exitStatus() == QProcess::CrashExit;
+    result.exitCode = process.exitCode();
+    return result;
+}
+
+QStringList cliArguments(const World &world, const QString &command = QStringLiteral("install"))
+{
+    return {command,
+            QStringLiteral("--game-dir"),
+            world.game(),
+            QStringLiteral("--store"),
+            world.store(),
+            QStringLiteral("--patch-url"),
+            world.server.base().toString(),
+            QStringLiteral("--cdn-url"),
+            world.server.base().toString(),
+            QStringLiteral("--unity-api"),
+            world.server.base().toString(),
+            QStringLiteral("--stand-ins"),
+            world.standIns};
+}
+
+// Binds the result once: QVERIFY2 evaluates its message even on success.
+#define VERIFY_OK(expression)                                                                                    \
+    do {                                                                                                         \
+        const auto &verifyOk = (expression);                                                                     \
+        QVERIFY2(verifyOk.ok(), verifyOk.ok() ? "" : qPrintable(verifyOk.error().message));                     \
+    } while (false)
+
+#define VERIFY_INSTALLED(outcome)                                                                                \
+    do {                                                                                                         \
+        const auto &installed = (outcome);                                                                       \
+        QVERIFY2(installed.ok(), qPrintable(installed.error.message));                                          \
+    } while (false)
+
+// The game directory holds exactly `build`, judged from outside: its files,
+// and tavern verify (no repair) finding nothing wrong.
+void checkInstalledBuild(const World &world, const SyntheticBuild &build)
+{
+    checkBlizzardFiles(world.game(), build);
+    const auto state = readInstallState(world.game());
+    QVERIFY(state && state->has_value());
+    QCOMPARE((*state)->version, build.versionsName);
+    VerifySettings verify;
+    verify.install = world.settings();
+    verify.repair = false;
+    const VerifyOutcome checked = verifyGame(verify);
+    QVERIFY2(checked.ok(), qPrintable(checked.error.message));
+    const QString first = checked.report->problems.isEmpty() ? QString() : checked.report->problems.front().kind + u' ' + checked.report->problems.front().path;
+    QVERIFY2(checked.report->problems.isEmpty(), qPrintable(first));
+}
+
+} // namespace
+
+class TestInstall : public QObject {
+    Q_OBJECT
+
+private slots:
+    void firstInstallMatchesTheManifest();
+    void standInsMatchStubgen();
+    void stateFileRoundTrip();
+    void verifyFetchesNothing();
+    void damagedFilesAreFetchedAgain();
+    void updateFetchesOnlyTheDifference();
+    void reinstallIsUpToDate();
+    void interruptedFirstInstallLeavesNothing();
+    void interruptedUpdateKeepsThePreviousInstall();
+    void killedCommandKeepsAWorkingInstall();
+    void ctrlCCancelsCleanly();
+    void cancelTokenStopsTheDownload();
+    void recoveryRolls();
+    void fallbackSwitchRollsBack();
+    void onlyAndDryRun();
+    void jsonProgressLines();
+    void ensurePlayerCanBeCancelled();
+};
+
+void TestInstall::firstInstallMatchesTheManifest()
+{
+    World world;
+    const InstallOutcome outcome = installGame(world.settings());
+    VERIFY_INSTALLED(outcome);
+    const InstallReport &report = *outcome.report;
+    QVERIFY(report.firstInstall);
+    QCOMPARE(report.version, QStringLiteral("1.0.0.100"));
+    QCOMPARE(report.files, contentFilesOf(world.first));
+    QCOMPARE(report.fetchObjects, qint64(distinctSelectedKeys(world.first).size()));
+    // Two paths share one object; the second is a local copy.
+    QCOMPARE(report.fetchedFiles, report.files);
+    QCOMPARE(report.unityAction, QStringLiteral("installed"));
+    checkBlizzardFiles(world.game(), world.first);
+    QVERIFY(inodeOf(world.game() + QStringLiteral("/Bin/Hearthstone_Data/sharedassets1.assets"))
+            != inodeOf(world.game() + QStringLiteral("/Bin/Hearthstone_Data/sharedassets2.assets")));
+
+    // Tavern's parts (doc-4): the player with its modes, the stand-ins with
+    // 0755, the dllmap block, client.config, the icon.
+    for (std::size_t i = 0; i < unity::playerFiles.size(); ++i)
+        QCOMPARE(readFile(world.game() + u'/' + QLatin1String(unity::playerFiles[i].target)).isEmpty(), false);
+    QCOMPARE(modeOf(world.game() + QStringLiteral("/Bin/Hearthstone.x86_64")), 0755u);
+    QCOMPARE(modeOf(world.game() + QStringLiteral("/Bin/UnityPlayer.so")), 0755u);
+    QCOMPARE(modeOf(world.game() + QStringLiteral("/Bin/Hearthstone_Data/Plugins/libCoreFoundation.so")), 0755u);
+    QCOMPARE(readFile(world.game() + QStringLiteral("/Bin/Hearthstone_Data/Plugins/libNativeApiMac.so")),
+             readFile(world.standIns + QStringLiteral("/lib/libNativeApiMac.so")));
+    const QByteArray config = readFile(world.game() + u'/' + QLatin1String(monoConfigPath));
+    QVERIFY(config.contains("<configuration>\n\t<!-- tavern stand-ins: begin"));
+    QVERIFY(config.contains("target=\"CoreFoundation\""));
+    QCOMPARE(readFile(world.game() + QStringLiteral("/client.config")),
+             QByteArray("Aurora.ClientCheck=false\nAurora.Env.Override=1\nAurora.Env=eu.actual.battle.net\nLocalization.Locale=enUS\n"));
+    QCOMPARE(readFile(world.game() + QStringLiteral("/Bin/Hearthstone_Data/Resources/UnityPlayer.png")), pngBytes);
+    // The player's own check still passes with the changed config (draft 9).
+    const auto marker = unity::readPlayerMarker(world.game());
+    QVERIFY(marker.ok());
+    QVERIFY(unity::checkInstalledPlayer(world.game(), *marker).ok());
+
+    // The state names every file; nothing is left beside the game
+    // directory, and the store holds no content, only the build's metadata.
+    const auto state = readInstallState(world.game());
+    QVERIFY(state && state->has_value());
+    QCOMPARE((*state)->generation, 1);
+    QCOMPARE((*state)->unityVersion, QLatin1String(unityVersion));
+    QCOMPARE((*state)->files.size(), contentFilesOf(world.first) + 6 + 2 + 1);
+    QVERIFY(!QFileInfo::exists(world.side()));
+    QVERIFY(!QFileInfo::exists(world.game() + QStringLiteral("/.tavern/staging.json")));
+    auto store = ObjectStore::open(world.store());
+    QVERIFY(store.ok());
+    QCOMPARE(store->usage()->content.objects, 0);
+    QCOMPARE(store->usage()->config.objects, 2);
+    QCOMPARE(report.storeContentBytes, 0);
+}
+
+void TestInstall::standInsMatchStubgen()
+{
+    // stubs/stubgen.py install on one copy, installStandIns on another: the
+    // same bytes (stubgen.py needs Plugins/ to exist; Tavern makes it).
+    World world;
+    QTemporaryDir dir;
+    const QByteArray config = "<?xml version=\"1.0\"?>\r\n<configuration>\r\n\t<dllmap dll=\"x\" target=\"y\"/>\r\n</configuration>\r\n";
+    for (const QString &copy : {QStringLiteral("python"), QStringLiteral("tavern")}) {
+        QVERIFY(writeFile(dir.filePath(copy + u'/' + QLatin1String(monoConfigPath)), config));
+        QVERIFY(QDir().mkpath(dir.filePath(copy + u'/' + QLatin1String(pluginsDirectory))));
+    }
+    for (int round = 0; round < 2; ++round) {
+        QProcess python;
+        python.start(QStringLiteral("python3"), {QStringLiteral("-I"), QStringLiteral(TAVERN_SOURCE_ROOT "/stubs/stubgen.py"),
+                                                 QStringLiteral("install"), world.standIns, dir.filePath(QStringLiteral("python"))});
+        QVERIFY(python.waitForFinished(30000));
+        QCOMPARE(python.exitCode(), 0);
+        const auto ours = installStandIns(world.standIns, dir.filePath(QStringLiteral("tavern")));
+        VERIFY_OK(ours);
+        QCOMPARE(ours->configChanged, round == 0);
+        QCOMPARE(treeOf(dir.filePath(QStringLiteral("tavern"))), treeOf(dir.filePath(QStringLiteral("python"))));
+        for (const QString &file : treeOf(dir.filePath(QStringLiteral("python"))))
+            QCOMPARE(readFile(dir.filePath(QStringLiteral("tavern/") + file)), readFile(dir.filePath(QStringLiteral("python/") + file)));
+    }
+}
+
+void TestInstall::stateFileRoundTrip()
+{
+    InstallState state;
+    state.generation = 4;
+    state.transaction = QStringLiteral("00ff");
+    state.product = QStringLiteral("hsb");
+    state.region = QStringLiteral("eu");
+    state.locale = QStringLiteral("enUS");
+    state.version = QStringLiteral("1.2.3");
+    state.buildId = 4000000000u;
+    state.buildConfig = md5Of("b");
+    state.cdnConfig = md5Of("c");
+    state.only = {QStringLiteral("Bin/")};
+    state.files.append(StateFile{QStringLiteral("Bin/a b.dll"), 12345678901ull, md5Of("x"), 1764423456123456789ll, 0644, FileOrigin::Blizzard});
+    state.files.append(StateFile{QStringLiteral("Bin/UnityPlayer.so"), 1, md5Of("y"), 5, 0755, FileOrigin::UnityPlayer});
+    const auto parsed = parseState(serializeState(state));
+    VERIFY_OK(parsed);
+    QCOMPARE(serializeState(*parsed), serializeState(state));
+    QCOMPARE(parsed->files.at(0).mtimeNs, 1764423456123456789ll);
+    QCOMPARE(parsed->files.at(0).size, 12345678901ull);
+    // A path that would leave the directory, and a broken file: refused.
+    QByteArray evil = serializeState(state);
+    evil.replace("Bin/a b.dll", "../escape");
+    QCOMPARE(parseState(evil).ok(), false);
+    QCOMPARE(parseState(serializeState(state).chopped(20)).ok(), false);
+    // Written atomically: a leftover part file of a crashed write is ignored.
+    QTemporaryDir dir;
+    QVERIFY(writeFile(dir.filePath(QStringLiteral(".tavern/install.json.tavern-part")), "half a state"));
+    QVERIFY(writeInstallState(dir.path(), state).ok());
+    const auto read = readInstallState(dir.path());
+    QVERIFY(read.ok() && read->has_value());
+    QCOMPARE((*read)->buildId, 4000000000u);
+    QCOMPARE(treeOf(dir.path()), QStringList{QStringLiteral(".tavern/install.json")});
+}
+
+void TestInstall::verifyFetchesNothing()
+{
+    World world;
+    VERIFY_INSTALLED(installGame(world.settings()));
+    const int hitsBefore = int(world.server.hits("/hsb/versions").size() + world.server.hits("/hsb/cdns").size());
+    const ContentTraffic before = world.traffic();
+    for (const bool deep : {false, true}) {
+        VerifySettings settings;
+        settings.install = world.settings();
+        settings.deep = deep;
+        const VerifyOutcome outcome = verifyGame(settings);
+        QVERIFY2(outcome.ok(), qPrintable(outcome.error.message));
+        QVERIFY(outcome.report->problems.isEmpty());
+        QVERIFY(!outcome.report->repair);
+        QCOMPARE(outcome.report->checked, qint64(contentFilesOf(world.first) + 9));
+        QCOMPARE(outcome.report->fast, deep ? 0 : outcome.report->checked);
+        QCOMPARE(outcome.report->hashed, deep ? outcome.report->checked : 0);
+    }
+    // Not one request: not even the version tables.
+    QCOMPARE(int(world.server.hits("/hsb/versions").size() + world.server.hits("/hsb/cdns").size()), hitsBefore);
+    QCOMPARE(world.traffic().requests, before.requests);
+    // Same bytes, new time: hashed once, then the time is recorded.
+    const QString touched = world.game() + QStringLiteral("/Data/OSX/cards0.unity3d");
+    QFile file(touched);
+    QVERIFY(file.open(QIODevice::ReadWrite));
+    QVERIFY(file.setFileTime(QDateTime::currentDateTime().addSecs(-3600), QFileDevice::FileModificationTime));
+    file.close();
+    VerifySettings settings;
+    settings.install = world.settings();
+    VerifyOutcome outcome = verifyGame(settings);
+    QVERIFY(outcome.ok());
+    QCOMPARE(outcome.report->touched, 1);
+    QVERIFY(outcome.report->stateRefreshed);
+    outcome = verifyGame(settings);
+    QCOMPARE(outcome.report->hashed, 0);
+    QCOMPARE(world.traffic().requests, before.requests);
+}
+
+void TestInstall::damagedFilesAreFetchedAgain()
+{
+    World world;
+    VERIFY_INSTALLED(installGame(world.settings()));
+    const QString game = world.game();
+    const QString cards0 = game + QStringLiteral("/Data/OSX/cards0.unity3d");
+    const QString cards1 = game + QStringLiteral("/Data/OSX/cards1.unity3d");
+    const QString strings = game + QStringLiteral("/Strings/enUS/GLOBAL.txt");
+    const QString standIn = game + QStringLiteral("/Bin/Hearthstone_Data/Plugins/libCoreFoundation.so");
+    const quint64 untouchedInode = inodeOf(game + QStringLiteral("/Bin/Hearthstone_Data/Managed/mscorlib.dll"));
+
+    // 1. A byte changed (the time changes with it), a file deleted, a
+    // stand-in damaged: the fast check finds all three.
+    QByteArray bytes = readFile(cards0);
+    bytes[1000] = char(bytes.at(1000) ^ 1);
+    QVERIFY(writeFile(cards0, bytes));
+    QVERIFY(QFile::remove(strings));
+    QVERIFY(writeFile(standIn, "broken"));
+    const ContentTraffic before = world.traffic();
+    const int packageHits = world.server.hitCount(unityPackagePath());
+    VerifySettings settings;
+    settings.install = world.settings();
+    settings.repair = false;
+    VerifyOutcome outcome = verifyGame(settings);
+    QVERIFY(outcome.ok());
+    QCOMPARE(outcome.report->problems.size(), 3);
+    QStringList kinds;
+    for (const FileProblem &problem : outcome.report->problems)
+        kinds << problem.kind + u':' + problem.path;
+    kinds.sort();
+    QCOMPARE(kinds, (QStringList{QStringLiteral("content:Data/OSX/cards0.unity3d"), QStringLiteral("missing:Strings/enUS/GLOBAL.txt"),
+                                 QStringLiteral("size:Bin/Hearthstone_Data/Plugins/libCoreFoundation.so")}));
+    // Nothing was written without repair.
+    QCOMPARE(readFile(standIn), QByteArray("broken"));
+
+    settings.repair = true;
+    outcome = verifyGame(settings);
+    QVERIFY2(outcome.ok(), qPrintable(outcome.error.message));
+    QVERIFY(outcome.report->repair);
+    checkInstalledBuild(world, world.first);
+    QCOMPARE(readFile(standIn), readFile(world.standIns + QStringLiteral("/lib/libCoreFoundation.so")));
+    // Exactly the two damaged objects came over the network, the stand-in
+    // from the built directory, the player not at all; the rest stayed the
+    // same inodes.
+    const ContentTraffic after = world.traffic();
+    QCOMPARE(after.requests - before.requests, 2);
+    const SyntheticObject &object0 = world.first.objects.value(toHex(md5Of(randomBytes(600000, 3))));
+    const SyntheticObject &object1 = world.first.objects.value(toHex(md5Of(QByteArray("GLOBAL_OK\tOK\n"))));
+    QCOMPARE(after.bytes - before.bytes, qint64(object0.encodedSize + object1.encodedSize));
+    QCOMPARE(world.server.hitCount(unityPackagePath()), packageHits);
+    QCOMPARE(inodeOf(game + QStringLiteral("/Bin/Hearthstone_Data/Managed/mscorlib.dll")), untouchedInode);
+
+    // 2. A byte changed with the old time put back: the fast check cannot
+    // see it, --deep does.
+    struct stat status{};
+    QVERIFY(::lstat(QFile::encodeName(cards1).constData(), &status) == 0);
+    bytes = readFile(cards1);
+    bytes[10] = char(bytes.at(10) ^ 1);
+    QFile file(cards1);
+    QVERIFY(file.open(QIODevice::ReadWrite));
+    QCOMPARE(file.write(bytes), bytes.size());
+    file.close();
+    const struct timespec times[2] = {status.st_atim, status.st_mtim};
+    QVERIFY(::utimensat(AT_FDCWD, QFile::encodeName(cards1).constData(), times, AT_SYMLINK_NOFOLLOW) == 0);
+    settings.repair = false;
+    outcome = verifyGame(settings);
+    QVERIFY(outcome.ok());
+    QCOMPARE(outcome.report->problems.size(), 0);
+    settings.deep = true;
+    settings.repair = true;
+    outcome = verifyGame(settings);
+    QVERIFY(outcome.ok());
+    QCOMPARE(outcome.report->problems.size(), 1);
+    QCOMPARE(outcome.report->problems.front().path, QStringLiteral("Data/OSX/cards1.unity3d"));
+    QCOMPARE(outcome.report->repair->fetchObjects, 1);
+    checkInstalledBuild(world, world.first);
+}
+
+void TestInstall::updateFetchesOnlyTheDifference()
+{
+    World world;
+    VERIFY_INSTALLED(installGame(world.settings()));
+    const QString game = world.game();
+    // What the user and the game add: kept across the update.
+    QVERIFY(writeFile(game + QStringLiteral("/token"), "not a real token"));
+    QVERIFY(writeFile(game + QStringLiteral("/Logs/hearthstone.log"), "a log line\n"));
+    QVERIFY(QDir().mkpath(game + QStringLiteral("/Cache/empty")));
+    QFile config(game + QStringLiteral("/client.config"));
+    QVERIFY(config.open(QIODevice::Append));
+    config.write("Aurora.Port=1119\n");
+    config.close();
+    QHash<QString, quint64> inodes;
+    for (const QString &path : treeOf(game))
+        inodes.insert(path, inodeOf(game + u'/' + path));
+
+    serveBuild(world.server, world.second);
+    const ContentTraffic before = world.traffic();
+    const int packageHits = world.server.hitCount(unityPackagePath());
+    const InstallOutcome outcome = installGame(world.settings());
+    VERIFY_INSTALLED(outcome);
+    const InstallReport &report = *outcome.report;
+    QCOMPARE(report.version, QStringLiteral("1.0.1.101"));
+    checkInstalledBuild(world, world.second);
+
+    // Only the difference: one request per new object (none of them are
+    // neighbours in their archive), exactly their encoded bytes.
+    const QList<SyntheticObject> fresh = neededNewObjects(world.second, world.first);
+    QCOMPARE(fresh.size(), 4);
+    const ContentTraffic after = world.traffic();
+    QCOMPARE(after.requests - before.requests, int(fresh.size()));
+    QCOMPARE(quint64(after.bytes - before.bytes), encodedBytes(fresh));
+    QCOMPARE(report.fetchObjects, qint64(fresh.size()));
+    QCOMPARE(report.removed, 1);
+    QCOMPARE(report.copiedLocally, 1); // cards1-copy.unity3d, from cards1
+    QCOMPARE(world.server.hitCount(unityPackagePath()), packageHits);
+    QCOMPARE(report.unityAction, QStringLiteral("already-installed"));
+
+    // Unchanged files are the same inodes (hard links, nothing copied);
+    // changed ones are new; the removed one is gone; the user's files stay.
+    QCOMPARE(inodeOf(game + QStringLiteral("/Data/OSX/cards0.unity3d")), inodes.value(QStringLiteral("Data/OSX/cards0.unity3d")));
+    QCOMPARE(inodeOf(game + QStringLiteral("/Bin/UnityPlayer.so")), inodes.value(QStringLiteral("Bin/UnityPlayer.so")));
+    QVERIFY(inodeOf(game + QStringLiteral("/Data/OSX/changed.unity3d")) != inodes.value(QStringLiteral("Data/OSX/changed.unity3d")));
+    QVERIFY(!QFileInfo::exists(game + QStringLiteral("/Data/OSX/gone.unity3d")));
+    QCOMPARE(readFile(game + QStringLiteral("/token")), QByteArray("not a real token"));
+    QCOMPARE(inodeOf(game + QStringLiteral("/token")), inodes.value(QStringLiteral("token")));
+    QCOMPARE(readFile(game + QStringLiteral("/Logs/hearthstone.log")), QByteArray("a log line\n"));
+    QVERIFY(QFileInfo(game + QStringLiteral("/Cache/empty")).isDir());
+    QVERIFY(readFile(game + QStringLiteral("/client.config")).endsWith("Localization.Locale=enUS\nAurora.Port=1119\n"));
+    // New inodes in the tree: the changed and added Blizzard files, and the
+    // files Tavern rewrote (state, client.config).
+    int newInodes = 0;
+    for (const QString &path : treeOf(game))
+        newInodes += inodes.value(path) != inodeOf(game + u'/' + path) ? 1 : 0;
+    QCOMPARE(newInodes, 5 + 2);
+    const auto state = readInstallState(game);
+    QCOMPARE((*state)->generation, 2);
+    QVERIFY(!QFileInfo::exists(world.side()));
+}
+
+void TestInstall::reinstallIsUpToDate()
+{
+    World world;
+    VERIFY_INSTALLED(installGame(world.settings()));
+    const ContentTraffic before = world.traffic();
+    const quint64 inode = inodeOf(world.game() + QStringLiteral("/Data/OSX/cards0.unity3d"));
+    const InstallOutcome again = installGame(world.settings());
+    VERIFY_INSTALLED(again);
+    QVERIFY(again.report->upToDate);
+    QCOMPARE(world.traffic().requests, before.requests);
+    QCOMPARE(inodeOf(world.game() + QStringLiteral("/Data/OSX/cards0.unity3d")), inode);
+    QVERIFY(!QFileInfo::exists(world.side()));
+}
+
+void TestInstall::interruptedFirstInstallLeavesNothing()
+{
+    const QStringList before{QStringLiteral("staged"), QStringLiteral("placed"), QStringLiteral("fetched"), QStringLiteral("carried"),
+                             QStringLiteral("player"), QStringLiteral("parts"), QStringLiteral("state-written")};
+    const QStringList after{QStringLiteral("exchanged"), QStringLiteral("cleaned")};
+    for (const QString &point : before + after) {
+        World world;
+        InstallSettings settings = world.settings();
+        settings.checkpoint = [point](QStringView name) -> Status {
+            if (name == point)
+                return makeError(ErrorKind::Io, QStringLiteral("injected failure at ") + point);
+            return {};
+        };
+        const Mark start = markOf(world);
+        const InstallOutcome failed = installGame(settings);
+        QVERIFY2(!failed.ok(), qPrintable(point));
+        const QSet<QString> proven = provenOnDisk(world);
+        const Mark between = markOf(world);
+        if (before.contains(point)) {
+            // Nothing that looks installed.
+            QVERIFY2(!QFileInfo::exists(world.game()), qPrintable(point));
+        } else {
+            // Switched in already: complete.
+            checkBlizzardFiles(world.game(), world.first);
+        }
+        const InstallOutcome finished = installGame(world.settings());
+        QVERIFY2(finished.ok(), qPrintable(point + QStringLiteral(": ") + finished.error.message));
+        checkInstalledBuild(world, world.first);
+        QVERIFY2(!QFileInfo::exists(world.side()), qPrintable(point));
+        checkNoRefetch(world, start, between, proven, neededObjects(world.first), point != QLatin1String("placed"), point);
+        QCOMPARE(world.server.hitCount(unityPackagePath()), 1);
+    }
+}
+
+void TestInstall::interruptedUpdateKeepsThePreviousInstall()
+{
+    const QStringList before{QStringLiteral("staged"), QStringLiteral("placed"), QStringLiteral("fetched"), QStringLiteral("carried"),
+                             QStringLiteral("player"), QStringLiteral("parts"), QStringLiteral("state-written")};
+    for (const QString &point : before + QStringList{QStringLiteral("exchanged"), QStringLiteral("cleaned")}) {
+        World world;
+        VERIFY_INSTALLED(installGame(world.settings()));
+        const Mark start = markOf(world);
+        serveBuild(world.server, world.second);
+        InstallSettings settings = world.settings();
+        int placed = 0;
+        settings.checkpoint = [point, &placed](QStringView name) -> Status {
+            // The second object placed, so one is in staging already.
+            if (name == point && (name != u"placed" || ++placed == 2))
+                return makeError(ErrorKind::Io, QStringLiteral("injected failure at ") + point);
+            return {};
+        };
+        QVERIFY2(!installGame(settings).ok(), qPrintable(point));
+        const QSet<QString> proven = provenOnDisk(world);
+        const Mark between = markOf(world);
+        checkInstalledBuild(world, before.contains(point) ? world.first : world.second);
+        const InstallOutcome finished = installGame(world.settings());
+        QVERIFY2(finished.ok(), qPrintable(point + QStringLiteral(": ") + finished.error.message));
+        checkInstalledBuild(world, world.second);
+        checkNoRefetch(world, start, between, proven, neededNewObjects(world.second, world.first), point != QLatin1String("placed"), point);
+        QVERIFY2(!QFileInfo::exists(world.side()), qPrintable(point));
+    }
+}
+
+void TestInstall::killedCommandKeepsAWorkingInstall()
+{
+    for (const QString &point : {QStringLiteral("placed:2"), QStringLiteral("carried"), QStringLiteral("state-written"),
+                                 QStringLiteral("exchanged"), QStringLiteral("cleaned")}) {
+        World world;
+        CommandRun first = runTavern(cliArguments(world));
+        QVERIFY2(first.exitCode == 0, qPrintable(first.err));
+        serveBuild(world.server, world.second);
+        const Mark start = markOf(world);
+        QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
+        environment.insert(QStringLiteral("TAVERN_CRASH_AT"), point);
+        const CommandRun killed = runTavern(cliArguments(world), environment);
+        QVERIFY2(killed.crashed, qPrintable(point));
+        const QSet<QString> proven = provenOnDisk(world);
+        const Mark between = markOf(world);
+        const bool switched = point == QLatin1String("exchanged") || point == QLatin1String("cleaned");
+        checkInstalledBuild(world, switched ? world.second : world.first);
+        const CommandRun finished = runTavern(cliArguments(world));
+        QVERIFY2(finished.exitCode == 0, qPrintable(point + u' ' + finished.err));
+        checkInstalledBuild(world, world.second);
+        checkNoRefetch(world, start, between, proven, neededNewObjects(world.second, world.first), !point.startsWith(QLatin1String("placed")),
+                       point);
+        QVERIFY2(!QFileInfo::exists(world.side()), qPrintable(point));
+    }
+}
+
+void TestInstall::ctrlCCancelsCleanly()
+{
+    World world;
+    VERIFY_INSTALLED(installGame(world.settings()));
+    // The update's new archive trickles in, so Ctrl+C lands mid-download.
+    serveBuild(world.server, world.second);
+    for (auto it = world.second.archives.cbegin(); it != world.second.archives.cend(); ++it)
+        if (!world.first.archives.contains(it.key())) {
+            Script slow{.body = it.value()};
+            slow.trickleIntervalMs = 20;
+            slow.trickleBytes = 2048;
+            world.server.route(it.key(), slow);
+        }
+    QStringList arguments = cliArguments(world);
+    arguments << QStringLiteral("--json");
+    const CommandRun cancelled = runTavern(arguments, QProcessEnvironment::systemEnvironment(),
+                                           [](const QString &line) { return line.contains(QLatin1String("\"event\":\"progress\"")); });
+    QCOMPARE(cancelled.crashed, false);
+    QCOMPARE(cancelled.exitCode, 130);
+    QVERIFY(cancelled.err.contains(QLatin1String("\"cancelled\":true")));
+    checkInstalledBuild(world, world.first);
+    // The staged tree is kept for the next run.
+    QVERIFY(QFileInfo::exists(world.side() + QStringLiteral("/next/.tavern/staging.json")));
+    serveBuild(world.server, world.second);
+    const CommandRun finished = runTavern(cliArguments(world));
+    QVERIFY2(finished.exitCode == 0, qPrintable(finished.err));
+    checkInstalledBuild(world, world.second);
+}
+
+void TestInstall::cancelTokenStopsTheDownload()
+{
+    World world;
+    for (auto it = world.first.archives.cbegin(); it != world.first.archives.cend(); ++it) {
+        Script slow{.body = it.value()};
+        slow.trickleIntervalMs = 20;
+        slow.trickleBytes = 1024;
+        world.server.route(it.key(), slow);
+    }
+    CancelToken token;
+    InstallSettings settings = world.settings();
+    settings.cancel = &token;
+    QTimer::singleShot(300ms, [&token] { token.cancel(); });
+    QElapsedTimer clock;
+    clock.start();
+    const InstallOutcome outcome = installGame(settings);
+    QVERIFY(!outcome.ok());
+    QVERIFY(outcome.cancelled);
+    QVERIFY(clock.elapsed() < 5000);
+    QVERIFY(!QFileInfo::exists(world.game()));
+    serveBuild(world.server, world.first);
+    VERIFY_INSTALLED(installGame(world.settings()));
+    checkInstalledBuild(world, world.first);
+}
+
+void TestInstall::recoveryRolls()
+{
+    // An interruption between the two renames of the fallback switch: the
+    // game directory is missing and the old tree is in previous/.
+    World world;
+    VERIFY_INSTALLED(installGame(world.settings()));
+    QVERIFY(QDir().mkpath(world.side()));
+    QVERIFY(QDir().rename(world.game(), world.side() + QStringLiteral("/previous")));
+    serveBuild(world.server, world.second);
+    InstallSettings settings = world.settings();
+    settings.dryRun = true;
+    // A dry run writes nothing and recovers nothing.
+    VERIFY_INSTALLED(installGame(settings));
+    QVERIFY(!QFileInfo::exists(world.game()));
+    VERIFY_INSTALLED(installGame(world.settings()));
+    checkInstalledBuild(world, world.second);
+
+    // A switch whose cleanup was interrupted: staging.json in the live tree
+    // and the old tree still in next/.
+    QVERIFY(writeFile(world.game() + QStringLiteral("/.tavern/staging.json"), "{}"));
+    QVERIFY(writeFile(world.side() + QStringLiteral("/next/Data/OSX/old.unity3d"), "old tree"));
+    VERIFY_INSTALLED(installGame(world.settings()));
+    QVERIFY(!QFileInfo::exists(world.game() + QStringLiteral("/.tavern/staging.json")));
+    QVERIFY(!QFileInfo::exists(world.side()));
+    checkInstalledBuild(world, world.second);
+}
+
+void TestInstall::fallbackSwitchRollsBack()
+{
+    // Without RENAME_EXCHANGE the switch is two renames; stopped between
+    // them, the game directory is missing for a moment, and the next run
+    // puts the previous install back first, then finishes the update.
+    World world;
+    InstallSettings settings = world.settings();
+    settings.withoutExchange = true;
+    VERIFY_INSTALLED(installGame(settings));
+    serveBuild(world.server, world.second);
+    settings.checkpoint = [](QStringView name) -> Status {
+        if (name == u"between-renames")
+            return makeError(ErrorKind::Io, QStringLiteral("injected failure between the renames"));
+        return {};
+    };
+    QVERIFY(!installGame(settings).ok());
+    QVERIFY(!QFileInfo::exists(world.game()));
+    QVERIFY(QFileInfo::exists(world.side() + QStringLiteral("/previous/.tavern/install.json")));
+    settings.checkpoint = {};
+    settings.dryRun = true;
+    VERIFY_INSTALLED(installGame(settings));
+    settings.dryRun = false;
+    settings.only = {QStringLiteral("nothing/")};
+    // A run for another selection still recovers first: the previous
+    // install is back before anything else happens.
+    const InstallOutcome other = installGame(settings);
+    VERIFY_INSTALLED(other);
+    QCOMPARE(other.report->files, 0);
+    settings.only.clear();
+    VERIFY_INSTALLED(installGame(settings));
+    checkInstalledBuild(world, world.second);
+    QVERIFY(!QFileInfo::exists(world.side()));
+}
+
+void TestInstall::onlyAndDryRun()
+{
+    World world;
+    InstallSettings settings = world.settings();
+    settings.only = {QStringLiteral("Strings/"), QStringLiteral("Data/OSX/cards1")};
+    settings.dryRun = true;
+    InstallOutcome outcome = installGame(settings);
+    VERIFY_INSTALLED(outcome);
+    QCOMPARE(outcome.report->files, 2);
+    QCOMPARE(outcome.report->planFiles, contentFilesOf(world.first));
+    QVERIFY(!QFileInfo::exists(world.game()));
+    settings.dryRun = false;
+    outcome = installGame(settings);
+    VERIFY_INSTALLED(outcome);
+    QVERIFY(outcome.report->partsSkipped);
+    QCOMPARE(treeOf(world.game()), (QStringList{QStringLiteral(".tavern/install.json"), QStringLiteral("Data/OSX/cards1.unity3d"),
+                                                QStringLiteral("Strings/enUS/GLOBAL.txt")}));
+    VerifySettings verify;
+    verify.install = world.settings();
+    const VerifyOutcome checked = verifyGame(verify);
+    QVERIFY(checked.ok());
+    QCOMPARE(checked.report->checked, 2);
+    QVERIFY(checked.report->problems.isEmpty());
+}
+
+void TestInstall::jsonProgressLines()
+{
+    World world;
+    QStringList arguments = cliArguments(world);
+    arguments << QStringLiteral("--json");
+    const CommandRun run = runTavern(arguments);
+    QCOMPARE(run.exitCode, 0);
+    QVERIFY(!run.out.isEmpty());
+    QSet<QString> events;
+    QJsonObject last;
+    bool sawProgress = false;
+    for (const QString &line : run.out) {
+        QJsonParseError error{};
+        const QJsonObject object = QJsonDocument::fromJson(line.toUtf8(), &error).object();
+        QVERIFY2(error.error == QJsonParseError::NoError, qPrintable(line));
+        events.insert(object.value(QLatin1String("event")).toString());
+        if (object.value(QLatin1String("event")) == QLatin1String("progress") && object.value(QLatin1String("phase")) == QLatin1String("fetch")) {
+            sawProgress = true;
+            for (const char *field : {"files", "filesTotal", "bytes", "bytesTotal", "bytesReceived", "bytesPerSecond"})
+                QVERIFY2(object.contains(QLatin1String(field)), field);
+        }
+        last = object;
+    }
+    QVERIFY(sawProgress);
+    QCOMPARE(last.value(QLatin1String("event")).toString(), QStringLiteral("result"));
+    QCOMPARE(last.value(QLatin1String("version")).toString(), QStringLiteral("1.0.0.100"));
+    QVERIFY(events.contains(QStringLiteral("phase")));
+    const CommandRun verify = runTavern(cliArguments(world, QStringLiteral("verify")) << QStringLiteral("--json"));
+    QCOMPARE(verify.exitCode, 0);
+    const QJsonObject result = QJsonDocument::fromJson(verify.out.last().toUtf8()).object();
+    QCOMPARE(result.value(QLatin1String("problems")).toArray().size(), 0);
+    QCOMPARE(result.value(QLatin1String("fast")).toInt(), result.value(QLatin1String("checked")).toInt());
+}
+
+void TestInstall::ensurePlayerCanBeCancelled()
+{
+    World world;
+    Script slow{200, world.package};
+    slow.trickleIntervalMs = 30;
+    slow.trickleBytes = 256;
+    world.server.route(unityPackagePath(), slow);
+    QTemporaryDir game, cache;
+    QVERIFY(writeGameVersion(game.path(), unityVersion));
+    CancelToken token;
+    unity::EnsureOptions options = world.settings().unity;
+    options.cancel = &token;
+    qint64 lastDone = -1, lastTotal = 0;
+    options.progress = [&](qint64 done, qint64 total) {
+        lastDone = done;
+        lastTotal = total;
+    };
+    QTimer::singleShot(300ms, [&token] { token.cancel(); });
+    QElapsedTimer clock;
+    clock.start();
+    const unity::EnsureOutcome outcome = unity::ensurePlayer(game.path(), cache.path(), options);
+    QVERIFY(!outcome.ok());
+    QCOMPARE(outcome.network, net::NetError::Cancelled);
+    QVERIFY(clock.elapsed() < 5000);
+    QVERIFY(lastDone > 0 && lastDone < world.package.size());
+    QCOMPARE(lastTotal, world.package.size());
+    QVERIFY(!QFileInfo::exists(game.filePath(QLatin1String(unity::playerMarkerName))));
+    // Not cancelled, it completes (resuming the part already downloaded).
+    world.server.route(unityPackagePath(), Script{200, world.package});
+    unity::EnsureOptions plain = world.settings().unity;
+    const unity::EnsureOutcome done = unity::ensurePlayer(game.path(), cache.path(), plain);
+    QVERIFY2(done.ok(), qPrintable(done.error.message));
+}
+
+QTEST_GUILESS_MAIN(TestInstall)
+#include "tst_install.moc"

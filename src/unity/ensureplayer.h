@@ -48,6 +48,7 @@
 #include <optional>
 #include <vector>
 
+#include "canceltoken.h"
 #include "netresult.h"
 #include "playerextract.h"
 #include "releaseapi.h"
@@ -73,6 +74,14 @@ struct EnsureOptions {
     ExtractLimits extract{};
     // One line per step, for the log and the command line.
     std::function<void(const QString &)> log{};
+    // Stops the call: checked between the steps and between ranges, and a
+    // download in flight is cancelled at once; the call then fails with
+    // network Cancelled. The .part file keeps what arrived, so the next
+    // call resumes (draft 18).
+    const CancelToken *cancel = nullptr;
+    // Package bytes on disk so far (resumed ones included) and the
+    // package's size, as the download goes.
+    std::function<void(qint64 done, qint64 total)> progress{};
 };
 
 enum class EnsureAction : quint8 {
@@ -130,5 +139,12 @@ Result<InstalledPlayer> readPlayerMarker(const QString &gameDir);
 // Whether the files on disk are the ones the marker lists (exactly the six
 // player files, each a regular file with its size, mode and MD5).
 Status checkInstalledPlayer(const QString &gameDir, const InstalledPlayer &installed);
+
+// Records in the marker the file `target` (one of the six) as it is now on
+// disk: its size, MD5 and mode. For a file Tavern changes on purpose after
+// the install (the dllmap lines in Mono's config, draft 9), so the next
+// ensurePlayer still finds the player intact. The marker is replaced
+// atomically. NotFound without a marker or an entry for `target`.
+Status refreshPlayerMarker(const QString &gameDir, const QString &target);
 
 } // namespace tavern::unity

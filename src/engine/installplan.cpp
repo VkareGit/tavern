@@ -64,20 +64,26 @@ quint64 InstallPlan::downloadBytes() const
 
 Result<InstallPlan> planInstall(TactSource &source, const PlanRequest &request)
 {
-    InstallPlan plan;
-    plan.product = QString::fromLatin1(hearthstoneProduct);
-    plan.request = request;
-    plan.tags = installTags(request.locale);
-
     // 1. Which build the region runs, and where its files are.
     TAVERN_TRY(versionsBody, source.patchTable(u"versions"), QStringLiteral("versions"));
     TAVERN_TRY(versions, parseBpsv(*versionsBody), QStringLiteral("versions"));
     TAVERN_TRY(version, findVersion(*versions, request.region), QStringLiteral("versions"));
-    plan.version = *version;
     TAVERN_TRY(cdnsBody, source.patchTable(u"cdns"), QStringLiteral("cdns"));
     TAVERN_TRY(cdns, parseBpsv(*cdnsBody), QStringLiteral("cdns"));
     TAVERN_TRY(cdn, findCdn(*cdns, request.region), QStringLiteral("cdns"));
-    plan.cdn = *cdn;
+    return planBuild(source, request, *version, *cdn);
+}
+
+Result<InstallPlan> planBuild(TactSource &source, const PlanRequest &request, const VersionRecord &knownVersion,
+                              const CdnRecord &cdn)
+{
+    InstallPlan plan;
+    plan.product = QString::fromLatin1(hearthstoneProduct);
+    plan.request = request;
+    plan.tags = installTags(request.locale);
+    plan.version = knownVersion;
+    plan.cdn = cdn;
+    const VersionRecord *version = &plan.version;
 
     // 2. The two configs, each checked against its name.
     TAVERN_TRY(buildBody, source.object(TactObject::BuildConfig, version->buildConfig), QStringLiteral("build config"));

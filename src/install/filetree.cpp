@@ -1,0 +1,409 @@
+#include "filetree.h"
+
+#include <QCoreApplication>
+#include <QCryptographicHash>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+
+#include <algorithm>
+#include <cerrno>
+#include <cstring>
+#include <thread>
+
+#include <dirent.h>
+#include <fcntl.h>
+#include <linux/fs.h>
+#include <sys/ioctl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+namespace tavern::install {
+
+namespace {
+
+QString errnoText(int error)
+{
+    return QString::fromLocal8Bit(std::strerror(error));
+}
+
+Error ioError(const QString &what, int error)
+{
+    return makeError(ErrorKind::Io, QStringLiteral("%1: %2").arg(what, errnoText(error)));
+}
+
+QByteArray native(const QString &path)
+{
+    return QFile::encodeName(path);
+}
+
+QString partName(const QString &path)
+{
+    return path + QLatin1String(".tavern-part");
+}
+
+bool writeAll(int fd, const char *data, qsizetype size)
+{
+    while (size > 0) {
+        const ssize_t done = ::write(fd, data, static_cast<std::size_t>(size));
+        if (done < 0) {
+            if (errno == EINTR)
+                continue;
+            return false;
+        }
+        data += done;
+        size -= done;
+    }
+    return true;
+}
+
+// Creates "<path>.tavern-part" fresh (an old one from a crash is replaced).
+Result<int> openPart(const QString &path, mode_t mode)
+{
+    const QByteArray part = native(partName(path));
+    ::unlink(part.constData());
+    const int fd = ::open(part.constData(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
+    if (fd < 0)
+        return ioError(QStringLiteral("cannot create %1").arg(partName(path)), errno);
+    if (::fchmod(fd, mode) != 0) {
+        const int error = errno;
+        ::close(fd);
+        ::unlink(part.constData());
+        return ioError(QStringLiteral("cannot set the mode of %1").arg(partName(path)), error);
+    }
+    return fd;
+}
+
+// fsync, close and rename the part over `path`; on failure the part goes.
+Status finishPart(int fd, const QString &path)
+{
+    const QByteArray part = native(partName(path));
+    if (::fsync(fd) != 0) {
+        const int error = errno;
+        ::close(fd);
+        ::unlink(part.constData());
+        return ioError(QStringLiteral("cannot flush %1").arg(partName(path)), error);
+    }
+    ::close(fd);
+    if (::rename(part.constData(), native(path).constData()) != 0) {
+        const int error = errno;
+        ::unlink(part.constData());
+        return ioError(QStringLiteral("cannot rename %1 into place").arg(path), error);
+    }
+    return {};
+}
+
+void appendDigest(Md5 &key, const QByteArray &digest)
+{
+    for (std::size_t i = 0; i < key.size() && qsizetype(i) < digest.size(); ++i)
+        key[i] = static_cast<quint8>(digest.at(qsizetype(i)));
+}
+
+Status listInto(const QString &root, const QString &relative, std::vector<TreeEntry> &entries)
+{
+    const QString directory = relative.isEmpty() ? root : root + u'/' + relative;
+    DIR *handle = ::opendir(native(directory).constData());
+    if (handle == nullptr)
+        return ioError(QStringLiteral("cannot read the directory %1").arg(directory), errno);
+    QStringList names;
+    errno = 0;
+    while (const dirent *entry = ::readdir(handle)) {
+        const char *name = entry->d_name;
+        if (std::strcmp(name, ".") == 0 || std::strcmp(name, "..") == 0)
+            continue;
+        names.append(QFile::decodeName(name));
+    }
+    const int error = errno;
+    ::closedir(handle);
+    if (error != 0)
+        return ioError(QStringLiteral("cannot read the directory %1").arg(directory), error);
+    names.sort();
+    for (const QString &name : std::as_const(names)) {
+        const QString path = relative.isEmpty() ? name : relative + u'/' + name;
+        const FileStat stat = statPath(root + u'/' + path);
+        entries.push_back(TreeEntry{path, stat});
+        if (stat.directory)
+            if (const Status inner = listInto(root, path, entries); !inner)
+                return inner;
+    }
+    return {};
+}
+
+} // namespace
+
+FileStat statPath(const QString &path)
+{
+    struct stat status{};
+    FileStat result;
+    if (::lstat(native(path).constData(), &status) != 0)
+        return result;
+    result.exists = true;
+    result.regular = S_ISREG(status.st_mode);
+    result.directory = S_ISDIR(status.st_mode);
+    result.symlink = S_ISLNK(status.st_mode);
+    result.size = quint64(status.st_size);
+    result.mtimeNs = qint64(status.st_mtim.tv_sec) * 1'000'000'000 + qint64(status.st_mtim.tv_nsec);
+    result.mode = quint32(status.st_mode) & 07777;
+    result.inode = quint64(status.st_ino);
+    result.device = quint64(status.st_dev);
+    result.links = quint64(status.st_nlink);
+    return result;
+}
+
+Status makeDirectories(const QString &path)
+{
+    const FileStat stat = statPath(path);
+    if (stat.directory)
+        return {};
+    if (stat.exists)
+        return makeError(ErrorKind::Io, QStringLiteral("%1 is in the way of a directory").arg(path));
+    if (!QDir().mkpath(path))
+        return makeError(ErrorKind::Io, QStringLiteral("cannot create the directory %1").arg(path));
+    return {};
+}
+
+Status syncDirectory(const QString &path)
+{
+    const int fd = ::open(native(path).constData(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0)
+        return ioError(QStringLiteral("cannot open the directory %1").arg(path), errno);
+    const int synced = ::fsync(fd);
+    const int error = errno;
+    ::close(fd);
+    if (synced != 0)
+        return ioError(QStringLiteral("cannot flush the directory %1").arg(path), error);
+    return {};
+}
+
+Status syncFileSystem(const QString &path)
+{
+    const int fd = ::open(native(path).constData(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0)
+        return ioError(QStringLiteral("cannot open %1").arg(path), errno);
+    const int synced = ::syncfs(fd);
+    const int error = errno;
+    ::close(fd);
+    if (synced != 0)
+        return ioError(QStringLiteral("cannot flush the file system of %1").arg(path), error);
+    return {};
+}
+
+Status syncTree(const QString &root)
+{
+    auto entries = listTree(root);
+    if (!entries)
+        return entries.error();
+    for (auto it = entries->rbegin(); it != entries->rend(); ++it)
+        if (it->stat.directory)
+            if (const Status synced = syncDirectory(root + u'/' + it->path); !synced)
+                return synced;
+    return syncDirectory(root);
+}
+
+Status writeFileAtomically(const QString &path, QByteArrayView bytes, mode_t mode)
+{
+    const auto fd = openPart(path, mode);
+    if (!fd)
+        return fd.error();
+    if (!writeAll(*fd, bytes.data(), bytes.size())) {
+        const int error = errno;
+        ::close(*fd);
+        ::unlink(native(partName(path)).constData());
+        return ioError(QStringLiteral("cannot write %1").arg(partName(path)), error);
+    }
+    if (const Status finished = finishPart(*fd, path); !finished)
+        return finished;
+    return syncDirectory(QFileInfo(path).absolutePath());
+}
+
+Result<std::optional<Md5>> copyFile(const QString &from, const QString &to, mode_t mode, bool hash)
+{
+    const int in = ::open(native(from).constData(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    if (in < 0)
+        return ioError(QStringLiteral("cannot read %1").arg(from), errno);
+    const auto out = openPart(to, mode);
+    if (!out) {
+        ::close(in);
+        return out.error();
+    }
+    const auto failWith = [&](const Error &error) -> Result<std::optional<Md5>> {
+        ::close(in);
+        ::close(*out);
+        ::unlink(native(partName(to)).constData());
+        return error;
+    };
+    std::optional<Md5> digest;
+    // A reflink shares the extents: no byte is read or written.
+    if (hash || ::ioctl(*out, FICLONE, in) != 0) {
+        QCryptographicHash md5(QCryptographicHash::Md5);
+        QByteArray buffer(1 << 20, Qt::Uninitialized);
+        for (;;) {
+            const ssize_t got = ::read(in, buffer.data(), std::size_t(buffer.size()));
+            if (got < 0) {
+                if (errno == EINTR)
+                    continue;
+                return failWith(ioError(QStringLiteral("cannot read %1").arg(from), errno));
+            }
+            if (got == 0)
+                break;
+            if (hash)
+                md5.addData(QByteArrayView(buffer.constData(), got));
+            if (!writeAll(*out, buffer.constData(), got))
+                return failWith(ioError(QStringLiteral("cannot write %1").arg(partName(to)), errno));
+        }
+        if (hash) {
+            Md5 key{};
+            appendDigest(key, md5.result());
+            digest = key;
+        }
+    }
+    ::close(in);
+    if (const Status finished = finishPart(*out, to); !finished)
+        return finished.error();
+    return digest;
+}
+
+Status linkFile(const QString &from, const QString &to)
+{
+    if (::link(native(from).constData(), native(to).constData()) != 0)
+        return ioError(QStringLiteral("cannot link %1 to %2").arg(from, to), errno);
+    return {};
+}
+
+Status moveFile(const QString &from, const QString &to, mode_t mode)
+{
+    if (::rename(native(from).constData(), native(to).constData()) == 0) {
+        if (::chmod(native(to).constData(), mode) != 0)
+            return ioError(QStringLiteral("cannot set the mode of %1").arg(to), errno);
+        return {};
+    }
+    if (errno != EXDEV)
+        return ioError(QStringLiteral("cannot move %1 to %2").arg(from, to), errno);
+    const auto copied = copyFile(from, to, mode);
+    if (!copied)
+        return copied.error();
+    if (::unlink(native(from).constData()) != 0)
+        return ioError(QStringLiteral("cannot delete %1 after copying it").arg(from), errno);
+    return {};
+}
+
+Status exchangeDirectories(const QString &a, const QString &b)
+{
+    if (::renameat2(AT_FDCWD, native(a).constData(), AT_FDCWD, native(b).constData(), RENAME_EXCHANGE) == 0)
+        return {};
+    const int error = errno;
+    if (error == EINVAL || error == ENOSYS || error == EOPNOTSUPP)
+        return makeError(ErrorKind::Unsupported, QStringLiteral("the file system of %1 cannot exchange two directories: %2")
+                                                     .arg(a, errnoText(error)));
+    return ioError(QStringLiteral("cannot exchange %1 and %2").arg(a, b), error);
+}
+
+Status renameNoReplace(const QString &from, const QString &to)
+{
+    if (::renameat2(AT_FDCWD, native(from).constData(), AT_FDCWD, native(to).constData(), RENAME_NOREPLACE) == 0)
+        return {};
+    if (errno != EINVAL && errno != ENOSYS && errno != EOPNOTSUPP)
+        return ioError(QStringLiteral("cannot rename %1 to %2").arg(from, to), errno);
+    // No RENAME_NOREPLACE here: check, then rename (only Tavern, holding
+    // its lock, creates these names).
+    if (statPath(to).exists)
+        return makeError(ErrorKind::Io, QStringLiteral("cannot rename %1 to %2: it exists").arg(from, to));
+    if (::rename(native(from).constData(), native(to).constData()) != 0)
+        return ioError(QStringLiteral("cannot rename %1 to %2").arg(from, to), errno);
+    return {};
+}
+
+Status removeTree(const QString &path)
+{
+    const FileStat stat = statPath(path);
+    if (!stat.exists)
+        return {};
+    if (!stat.directory) {
+        if (::unlink(native(path).constData()) != 0)
+            return ioError(QStringLiteral("cannot delete %1").arg(path), errno);
+        return {};
+    }
+    // QDir::removeRecursively removes a symbolic link as a link and never
+    // descends through it.
+    if (!QDir(path).removeRecursively())
+        return makeError(ErrorKind::Io, QStringLiteral("cannot delete the directory %1").arg(path));
+    return {};
+}
+
+Result<Md5> md5OfFile(const QString &path, const std::atomic<bool> *stop)
+{
+    const int fd = ::open(native(path).constData(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    if (fd < 0)
+        return ioError(QStringLiteral("cannot read %1").arg(path), errno);
+    QCryptographicHash md5(QCryptographicHash::Md5);
+    QByteArray buffer(1 << 20, Qt::Uninitialized);
+    for (;;) {
+        if (stop != nullptr && stop->load(std::memory_order_relaxed)) {
+            ::close(fd);
+            return makeError(ErrorKind::Io, QStringLiteral("cancelled"));
+        }
+        const ssize_t got = ::read(fd, buffer.data(), std::size_t(buffer.size()));
+        if (got < 0) {
+            if (errno == EINTR)
+                continue;
+            const int error = errno;
+            ::close(fd);
+            return ioError(QStringLiteral("cannot read %1").arg(path), error);
+        }
+        if (got == 0)
+            break;
+        md5.addData(QByteArrayView(buffer.constData(), got));
+    }
+    ::close(fd);
+    Md5 key{};
+    appendDigest(key, md5.result());
+    return key;
+}
+
+Result<std::vector<std::optional<Md5>>> md5OfFiles(const QStringList &paths, const CancelToken *cancel, int threads)
+{
+    std::vector<std::optional<Md5>> results(std::size_t(paths.size()));
+    if (paths.isEmpty())
+        return results;
+    if (threads <= 0)
+        threads = int(std::clamp<unsigned>(std::thread::hardware_concurrency(), 1, 8));
+    threads = int(std::min<qsizetype>(threads, paths.size()));
+    std::atomic<bool> stop{false};
+    std::atomic<qsizetype> next{0};
+    std::atomic<int> running{threads};
+    const CancelSubscription subscription(cancel, [&stop] { stop.store(true); });
+    std::vector<std::thread> workers;
+    for (int t = 0; t < threads; ++t)
+        workers.emplace_back([&] {
+            for (;;) {
+                const qsizetype i = next.fetch_add(1);
+                if (i >= paths.size() || stop.load())
+                    break;
+                const auto md5 = md5OfFile(paths.at(i), &stop);
+                if (md5)
+                    results[std::size_t(i)] = *md5;
+            }
+            running.fetch_sub(1);
+        });
+    // The event loop keeps turning, so a Ctrl+C notifier can fire.
+    while (running.load() > 0) {
+        if (QCoreApplication::instance() != nullptr)
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    for (std::thread &worker : workers)
+        worker.join();
+    if (isCancelled(cancel))
+        return makeError(ErrorKind::Io, QStringLiteral("cancelled"));
+    return results;
+}
+
+Result<std::vector<TreeEntry>> listTree(const QString &root)
+{
+    std::vector<TreeEntry> entries;
+    if (const Status listed = listInto(root, {}, entries); !listed)
+        return listed.error();
+    return entries;
+}
+
+} // namespace tavern::install

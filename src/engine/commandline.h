@@ -10,13 +10,44 @@
 // - Success exits with 0. Any error exits with 1 and is reported on standard
 //   error, as plain text or, with `--json`, as {"error": "..."}.
 
+#include <QJsonObject>
+#include <QLatin1StringView>
 #include <QStringList>
 #include <QTextStream>
 
+#include <span>
+
 namespace tavern {
 
+// What a command gets to work with: its own arguments (the command name and
+// --json already removed), the output mode and the two streams.
+struct CommandContext {
+    QStringList arguments;
+    bool json = false;
+    QTextStream &out;
+    QTextStream &err;
+};
+
+// A command that lives outside the engine library (the installer, which
+// links the download layer the engine does not know). The program that
+// links it hands it to runCommandLine, and help lists it with the others.
+struct ExtraCommand {
+    QLatin1StringView name;
+    QLatin1StringView summary;
+    int (*run)(const CommandContext &context);
+};
+
 // Runs one command line. `arguments` excludes the program name; output and
-// errors go to the given streams so the tests can capture them.
-int runCommandLine(const QStringList &arguments, QTextStream &out, QTextStream &err);
+// errors go to the given streams so the tests can capture them. `extra`
+// adds commands after the engine's own; an extra command cannot replace one
+// of them.
+int runCommandLine(const QStringList &arguments, QTextStream &out, QTextStream &err,
+                   std::span<const ExtraCommand> extra = {});
+
+// The contract above, for extra commands: an error to standard error (text
+// or {"error": ...}) with status 1, or the result (JSON object or text) to
+// standard output with status 0.
+int commandFailed(const CommandContext &context, const QString &message);
+int commandSucceeded(const CommandContext &context, const QJsonObject &json, const QString &text);
 
 } // namespace tavern

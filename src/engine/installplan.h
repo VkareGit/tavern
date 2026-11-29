@@ -97,4 +97,11 @@ inline constexpr char hearthstoneProduct[] = "hsb";
 
 Result<InstallPlan> planInstall(TactSource &source, const PlanRequest &request);
 
+// Steps 2 to 5 for a build already known (the one an install recorded, so
+// verifying it needs neither the patch service nor a current build): only
+// the two config keys of `version` are used to fetch; the rest of `version`
+// and `cdn` are copied into the plan as given.
+Result<InstallPlan> planBuild(TactSource &source, const PlanRequest &request, const VersionRecord &version,
+                              const CdnRecord &cdn = {});
+
 } // namespace tavern

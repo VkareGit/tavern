@@ -17,14 +17,7 @@ namespace tavern {
 
 namespace {
 
-// What a command gets to work with: its own arguments (the command name and
-// --json already removed), the output mode and the two streams.
-struct Invocation {
-    QStringList arguments;
-    bool json = false;
-    QTextStream &out;
-    QTextStream &err;
-};
+using Invocation = CommandContext;
 
 struct Command {
     QLatin1StringView name;
@@ -67,6 +60,9 @@ bool refuseArguments(const Invocation &invocation, QLatin1StringView command, in
 
 int runVersion(const Invocation &invocation);
 int runHelp(const Invocation &invocation);
+// The extra commands of the running command line, for help to list; set by
+// runCommandLine before any command runs.
+std::span<const ExtraCommand> extraCommands;
 int runPlan(const Invocation &invocation);
 int runStore(const Invocation &invocation);
 
@@ -108,8 +104,14 @@ int runHelp(const Invocation &invocation)
                                 {QStringLiteral("summary"), QString(command.summary)}});
         text += QStringLiteral("  %1  %2\n").arg(QString(command.name), -10).arg(command.summary);
     }
+    for (const ExtraCommand &command : extraCommands) {
+        list.append(QJsonObject{{QStringLiteral("name"), QString(command.name)},
+                                {QStringLiteral("summary"), QString(command.summary)}});
+        text += QStringLiteral("  %1  %2\n").arg(QString(command.name), -10).arg(command.summary);
+    }
     text += QStringLiteral("\nOptions:\n"
-                           "  --json      Print the result as one JSON object\n"
+                           "  --json      Print the result as one JSON object (install and verify:\n"
+                           "              one object per line as they go, the result last)\n"
                            "  --help      Same as 'tavern help'\n"
                            "  --version   Same as 'tavern version'\n\n"
                            "Errors go to standard error and exit with status 1.\n");
@@ -341,8 +343,19 @@ const Command *findCommand(const QString &name)
 
 } // namespace
 
-int runCommandLine(const QStringList &arguments, QTextStream &out, QTextStream &err)
+int commandFailed(const CommandContext &context, const QString &message)
 {
+    return fail(context, message);
+}
+
+int commandSucceeded(const CommandContext &context, const QJsonObject &json, const QString &text)
+{
+    return succeed(context, json, text);
+}
+
+int runCommandLine(const QStringList &arguments, QTextStream &out, QTextStream &err, std::span<const ExtraCommand> extra)
+{
+    extraCommands = extra;
     // --json may stand anywhere and also decides how errors are reported, so
     // it is looked for before anything else can fail.
     Invocation invocation{{}, arguments.contains(QLatin1StringView("--json")), out, err};
@@ -371,10 +384,12 @@ int runCommandLine(const QStringList &arguments, QTextStream &out, QTextStream &
     if (name.isEmpty())
         name = QStringLiteral("help");
 
-    const Command *command = findCommand(name);
-    if (command == nullptr)
-        return fail(invocation, QStringLiteral("unknown command '%1'; run 'tavern help' for the list").arg(name));
-    return command->run(invocation);
+    if (const Command *command = findCommand(name))
+        return command->run(invocation);
+    for (const ExtraCommand &command : extra)
+        if (name == command.name)
+            return command.run(invocation);
+    return fail(invocation, QStringLiteral("unknown command '%1'; run 'tavern help' for the list").arg(name));
 }
 
 } // namespace tavern

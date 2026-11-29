@@ -8,6 +8,7 @@ HEADERS += \
     $$PWD/bltestream.h \
     $$PWD/bpsv.h \
     $$PWD/bytereader.h \
+    $$PWD/canceltoken.h \
     $$PWD/cdnurl.h \
     $$PWD/commandline.h \
     $$PWD/encodingtable.h \
@@ -29,6 +30,7 @@ SOURCES += \
     $$PWD/bltestream.cpp \
     $$PWD/bpsv.cpp \
     $$PWD/bytereader.cpp \
+    $$PWD/canceltoken.cpp \
     $$PWD/cdnurl.cpp \
     $$PWD/commandline.cpp \
     $$PWD/encodingtable.cpp \

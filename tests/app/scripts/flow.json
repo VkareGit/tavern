@@ -1,0 +1,38 @@
+{
+  "start": [
+    { "set": { "install": "NotInstalled", "login": "LoggedOut", "game": "Stopped", "availableVersion": "37.0.2.256589" } }
+  ],
+  "install": [
+    { "set": { "install": "Installing", "bytesDone": 0, "bytesTotal": 5300000000, "filesDone": 0, "filesTotal": 12034, "bytesPerSecond": 18400000 } },
+    { "ramp": { "ms": 300, "ticks": 10, "bytesDone": 5300000000, "filesDone": 12034 } },
+    { "after": 20, "set": { "install": "Installed", "installedVersion": "37.0.2.256589", "bytesDone": 0, "bytesTotal": 0, "filesDone": 0, "filesTotal": 0, "bytesPerSecond": 0 } }
+  ],
+  "cancelInstall": [
+    { "stop": ["install", "verify"] },
+    { "set": { "install": "NotInstalled", "bytesDone": 0, "bytesTotal": 0, "filesDone": 0, "filesTotal": 0, "bytesPerSecond": 0 } }
+  ],
+  "verify": [
+    { "set": { "install": "Verifying", "bytesDone": 0, "bytesTotal": 0, "filesDone": 0, "filesTotal": 12034, "bytesPerSecond": 0 } },
+    { "ramp": { "ms": 100, "ticks": 5, "filesDone": 12034 } },
+    { "set": { "install": "Installed", "filesDone": 0, "filesTotal": 0 } }
+  ],
+  "logIn": [
+    { "set": { "login": "LoggingIn" } },
+    { "after": 80, "set": { "login": "LoggedIn" } }
+  ],
+  "cancelLogIn": [
+    { "stop": ["logIn"] },
+    { "set": { "login": "LoggedOut" } }
+  ],
+  "logOut": [
+    { "set": { "login": "LoggedOut" } }
+  ],
+  "play": [
+    { "set": { "game": "Starting" } },
+    { "after": 80, "set": { "game": "Running" } }
+  ],
+  "stop": [
+    { "set": { "game": "Stopping" } },
+    { "after": 80, "set": { "game": "Stopped" } }
+  ]
+}

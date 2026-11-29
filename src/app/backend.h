@@ -1,0 +1,176 @@
+#pragma once
+
+// The seam between the window and the engine (decision 3: the engine does all
+// the work, the window only shows its state and asks it to act).
+//
+// Backend holds what the window shows and decides which actions make sense
+// in that state; a subclass connects it to whatever does the work. Today that
+// is FakeBackend, driven by a script, for the tests and the screenshots. The
+// real one will run the engine's commands (install, verify, launch, login;
+// tasks 25-35) and translate their progress and results into the setters
+// below, so the QML does not change when it arrives.
+//
+// Assumptions about the engine, to be checked when the real backend is
+// written; each is the smallest thing the window needs:
+//  - It can tell, without the network, whether a game is installed and which
+//    version (the install state file of task 25), and later whether the
+//    servers publish a newer one. Until it knows, the state is Unknown.
+//  - Install and update are one command that brings the install to the
+//    newest version; it reports bytes and files done and total, and a speed.
+//    Totals may be 0 while it is still planning.
+//  - Verify reports the same kind of progress and ends Installed (repaired)
+//    or with a Damaged error.
+//  - Cancelling an install or a verify is safe at any moment and leaves the
+//    previous install as it was (task 25, criterion 2), so the window may
+//    cancel without asking.
+//  - Login happens in a window of its own (task 35); the backend only says
+//    LoggingIn until it ends, and can cancel it.
+//  - The game's start and end are observable (task 32): Starting until its
+//    process is up, Running while it is, Stopping after a stop request.
+//  - A failure arrives as one of the ErrorKinds with a message in English
+//    naming what failed (a host, a path, a version). The kind decides what
+//    the window advises; the message is shown as it is.
+//  - Destroying the backend stops any running install or verify the safe way
+//    (as cancel does); whether the game outlives Tavern is the real
+//    backend's decision, the window only asks before quitting.
+
+#include <QList>
+#include <QObject>
+#include <QString>
+#include <QtGlobal>
+
+namespace tavern::app {
+
+class Backend : public QObject {
+    Q_OBJECT
+    Q_PROPERTY(InstallState installState READ installState NOTIFY stateChanged)
+    Q_PROPERTY(LoginState loginState READ loginState NOTIFY stateChanged)
+    Q_PROPERTY(GameState gameState READ gameState NOTIFY stateChanged)
+    Q_PROPERTY(QString installedVersion READ installedVersion NOTIFY stateChanged)
+    Q_PROPERTY(QString availableVersion READ availableVersion NOTIFY stateChanged)
+    Q_PROPERTY(Action primaryAction READ primaryAction NOTIFY stateChanged)
+    Q_PROPERTY(QList<int> allowedActions READ allowedActions NOTIFY stateChanged)
+    Q_PROPERTY(bool quitNeedsConfirmation READ quitNeedsConfirmation NOTIFY stateChanged)
+
+    // Progress of the running install, update or verify. Doubles, because QML
+    // numbers are doubles and 2^53 bytes is far beyond any game.
+    Q_PROPERTY(double bytesDone READ bytesDone NOTIFY progressChanged)
+    Q_PROPERTY(double bytesTotal READ bytesTotal NOTIFY progressChanged)
+    Q_PROPERTY(double filesDone READ filesDone NOTIFY progressChanged)
+    Q_PROPERTY(double filesTotal READ filesTotal NOTIFY progressChanged)
+    Q_PROPERTY(double bytesPerSecond READ bytesPerSecond NOTIFY progressChanged)
+    // 0 to 1, or -1 while the totals are not known yet.
+    Q_PROPERTY(double fraction READ fraction NOTIFY progressChanged)
+    // Whole seconds at the current speed, or -1 when there is no speed.
+    Q_PROPERTY(double secondsLeft READ secondsLeft NOTIFY progressChanged)
+
+    Q_PROPERTY(ErrorKind errorKind READ errorKind NOTIFY errorChanged)
+    Q_PROPERTY(QString errorMessage READ errorMessage NOTIFY errorChanged)
+
+public:
+    enum class InstallState { Unknown, NotInstalled, Installing, Installed, UpdateAvailable, Verifying };
+    Q_ENUM(InstallState)
+    enum class LoginState { LoggedOut, LoggingIn, LoggedIn };
+    Q_ENUM(LoginState)
+    enum class GameState { Stopped, Starting, Running, Stopping };
+    Q_ENUM(GameState)
+
+    // What went wrong, by what the user can do about it; the engine's own
+    // error kinds (Malformed, Mismatch, Io, ...) map onto these.
+    enum class ErrorKind {
+        NoError,
+        Network,     // a server could not be reached or kept failing
+        DiskFull,    // not enough free space for the install
+        FileAccess,  // a file or folder could not be read or written
+        Damaged,     // game files do not match Blizzard's checksums
+        Login,       // Battle.net refused or the login expired
+        Launch,      // the game did not start or ended at once
+        Unsupported, // the servers publish something this Tavern cannot install
+        Internal,    // anything else; a bug in Tavern
+    };
+    Q_ENUM(ErrorKind)
+
+    // Install and Update both run the same engine command; they are separate
+    // so the window can say which one it is about to do.
+    enum class Action { None, LogIn, Install, Update, Play, Stop, Cancel, Verify, LogOut };
+    Q_ENUM(Action)
+
+    struct Progress {
+        qint64 bytesDone = 0;
+        qint64 bytesTotal = 0;
+        qint64 filesDone = 0;
+        qint64 filesTotal = 0;
+        qint64 bytesPerSecond = 0;
+        bool operator==(const Progress &) const = default;
+    };
+
+    explicit Backend(QObject *parent = nullptr);
+    ~Backend() override;
+
+    InstallState installState() const { return m_install; }
+    LoginState loginState() const { return m_login; }
+    GameState gameState() const { return m_game; }
+    QString installedVersion() const { return m_installedVersion; }
+    QString availableVersion() const { return m_availableVersion; }
+    Progress progress() const { return m_progress; }
+    double bytesDone() const { return double(m_progress.bytesDone); }
+    double bytesTotal() const { return double(m_progress.bytesTotal); }
+    double filesDone() const { return double(m_progress.filesDone); }
+    double filesTotal() const { return double(m_progress.filesTotal); }
+    double bytesPerSecond() const { return double(m_progress.bytesPerSecond); }
+    double fraction() const;
+    double secondsLeft() const;
+    ErrorKind errorKind() const { return m_errorKind; }
+    QString errorMessage() const { return m_errorMessage; }
+
+    // The one next step towards playing in the current state.
+    Action primaryAction() const;
+    bool allows(Action action) const;
+    QList<int> allowedActions() const;
+    bool quitNeedsConfirmation() const;
+
+    // The only way the window acts. An action the state does not allow is
+    // ignored and returns false, so a stale key press cannot start a second
+    // install or log out under a running game. Starting an action clears the
+    // last error, which belonged to the previous attempt.
+    Q_INVOKABLE bool run(tavern::app::Backend::Action action);
+    Q_INVOKABLE void dismissError();
+
+signals:
+    void stateChanged();
+    void progressChanged();
+    void errorChanged();
+
+protected:
+    // The work itself, called only by run() and only when allows() said yes.
+    virtual void startInstall() = 0;
+    virtual void startVerify() = 0;
+    virtual void cancelInstall() = 0;
+    virtual void logIn() = 0;
+    virtual void cancelLogIn() = 0;
+    virtual void logOut() = 0;
+    virtual void play() = 0;
+    virtual void stop() = 0;
+
+    // What the subclass reports. Each emits only on a real change.
+    void setInstallState(InstallState state);
+    void setLoginState(LoginState state);
+    void setGameState(GameState state);
+    void setVersions(const QString &installed, const QString &available);
+    void setProgress(const Progress &progress);
+    void reportError(ErrorKind kind, const QString &message);
+
+private:
+    bool installBusy() const;
+
+    InstallState m_install = InstallState::Unknown;
+    LoginState m_login = LoginState::LoggedOut;
+    GameState m_game = GameState::Stopped;
+    QString m_installedVersion;
+    QString m_availableVersion;
+    Progress m_progress;
+    ErrorKind m_errorKind = ErrorKind::NoError;
+    QString m_errorMessage;
+};
+
+} // namespace tavern::app
