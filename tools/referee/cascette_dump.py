@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Project the unmodified upstream parsers' results onto the comparison fields."""
 import hashlib
 import json

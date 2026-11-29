@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # The engine's sources once more, as a static library built with the fuzzer's
 # coverage instrumentation and the sanitizers, so the fuzzer can steer towards
 # their unexplored branches. Every harness links this one library instead of

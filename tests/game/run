@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Builds and runs the game area's tests (src/game, tests/game) on their own,
 # so they can run before the area is wired into tavern.pro and next to
 # other builds. Exit status 0 only if every step passes.

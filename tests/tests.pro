@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # One Qt Test binary per area, named tst_<area>; bin/test runs every one.
 TEMPLATE = subdirs
 

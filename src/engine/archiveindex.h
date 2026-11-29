@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
 // The index of an ordinary CDN archive (data/xx/yy/<archive>.index): which

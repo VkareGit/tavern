@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Tests of the login area (task 35): the address policy, the callback
 // shape record, the callback channel, and LoginController with LoginView in
 // a real Qt WebEngine view, offscreen, against FakeSite on the loopback

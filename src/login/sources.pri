@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # The login area's sources in two lists: the part the command line needs
 # (no Qt WebEngine: the callback channel, the address policy, the callback
 # shape record) and the window's part (the controller and the QML view).

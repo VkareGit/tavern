@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Builds Tavern with qmake6 and make: the engine library, the tavern command
 # and the test binaries. Warnings are errors (common.pri).
 #

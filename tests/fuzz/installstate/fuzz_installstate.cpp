@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // libFuzzer harness for the install state, <game>/.tavern/install.json
 // (src/install/installstate.h). Tavern writes the file, but it reads it back
 // from a directory anything may have touched since, and every later command

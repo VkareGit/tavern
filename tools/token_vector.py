@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Derive the Hearthstone token key for any user name and print offline test vectors.
 
 The derivation follows the IL of blizzard.bgsclient.dll (Registry..cctor,

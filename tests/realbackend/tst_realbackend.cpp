@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The real backend (src/app/realbackend.h), task 63 with tasks 36 and 37,
 // offline: the synthetic builds of tests/install served by the local test
 // server of tests/net with a fake Unity release API and package (tests/unity),

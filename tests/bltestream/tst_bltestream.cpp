@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The streaming BLTE decoder (src/engine/bltestream.h) against the
 // in-memory one (blte.h) and against Blizzard's own keys: the two recorded
 // metadata objects and the two recorded archive members and the loose object

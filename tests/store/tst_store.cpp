@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The content store (src/engine/objectstore.h), task 23: nothing enters
 // without its proof, writes are atomic, a process killed at any moment
 // leaves either nothing or a complete object, and prune leaves only the

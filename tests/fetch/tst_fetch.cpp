@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Fetching a build's objects (src/fetch), task 24, against the scripted
 // local server of tests/net serving the recorded build
 // fixtures/ngdp/37.0.2.256589.255790-eu: the patch tables, both configs,

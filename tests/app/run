@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Builds Tavern and runs only the window's tests (tests/app, tests/realbackend)
 # the way bin/test runs them: offscreen, one process per test function in
 # parallel, saving one screenshot per state, language and accent into

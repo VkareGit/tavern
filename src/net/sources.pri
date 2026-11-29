@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # The download layer's sources, listed once for every build that compiles
 # them (net.pro now; a fuzz harness for the header parsers could include it
 # later the way tests/fuzz includes the engine's sources.pri).

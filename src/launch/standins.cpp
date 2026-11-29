@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Written from card doc-6 F3, F5, F6, decision-9 and stubs/stubgen.py's
 // manifest format; see standins.h.
 

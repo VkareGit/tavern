@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // libFuzzer harness for the answer of Unity's release API
 // (src/unity/releaseapi.h), downloaded from services.api.unity.com before
 // the player package is fetched, and for the "integrity" values in it.

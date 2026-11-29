@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
 // The hosts that serve the same files (doc-2 fact 3: the "Hosts" column of

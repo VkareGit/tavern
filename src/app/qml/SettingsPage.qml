@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Controls.Material
@@ -725,7 +726,7 @@ Item {
                     Label {
                         Layout.fillWidth: true
                         horizontalAlignment: Text.AlignLeft
-                        text: qsTr("Released under the MIT License.")
+                        text: qsTr("Free software under the GNU General Public License, version 3 or later.")
                         color: Ink.muted
                         font.pixelSize: 12
                         wrapMode: Text.Wrap

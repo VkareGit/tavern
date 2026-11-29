@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # The game area: the login token, client.config and the game's own home
 # directory (tasks 34 and 31; cards doc-7, doc-8, doc-4). A static library of
 # its own next to the engine, so the command line, the window and the tests

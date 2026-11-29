@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # For the harnesses above the engine: fuzz.pri plus the instrumented
 # tests/fuzz/parts library, which comes first on the link line because it
 # calls the engine.

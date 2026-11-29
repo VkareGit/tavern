@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Measurements inside the private filesystem created by run."""
 import datetime as dt
 import hashlib

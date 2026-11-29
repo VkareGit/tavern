@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
 // MD5 keys, the names of almost everything in TACT: content keys, encoding

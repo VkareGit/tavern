@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Write small, valid seed inputs for the fuzz harnesses.
 
     tools/make_fuzz_seeds.py HARNESS OUT_DIR

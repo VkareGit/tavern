@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Records a fixed sample of what Blizzard's servers send for Hearthstone.
 
 The files are stored exactly as received and become test inputs with known

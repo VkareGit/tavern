@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Generate the Linux stand-ins for the macOS-only native libraries of the game.
 
 The game's managed code (built for macOS) imports native functions through

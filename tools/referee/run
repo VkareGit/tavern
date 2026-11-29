@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Compare Tavern with the independent parser, or replay its saved fingerprints."""
 import argparse
 from collections import Counter

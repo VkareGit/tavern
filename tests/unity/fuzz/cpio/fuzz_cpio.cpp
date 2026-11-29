@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // libFuzzer harness for the cpio reader (src/unity/cpio.h) and, when the
 // input starts with the gzip magic, the gzip decoder in front of it
 // (src/unity/gzipstream.h), the chain the payload goes through.

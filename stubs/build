@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Generates and builds the stand-in libraries for the game's macOS-only
 # native imports.
 #

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # The window area's sources, shared by app.pro (the library) and nothing else;
 # programs link the library through app.pri.
 HEADERS += \

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // libFuzzer harness for the two response headers a ranged download trusts
 // (src/net/contentrange.h): Content-Length and Content-Range.
 //

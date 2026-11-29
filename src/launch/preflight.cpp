@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Written from cards doc-5, doc-6, doc-7 and doc-8; see preflight.h.
 
 #include "preflight.h"

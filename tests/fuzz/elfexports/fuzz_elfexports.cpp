@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // libFuzzer harness for the reader of a shared library's exported symbols
 // (src/launch/elfexports.h). The launch check reads every installed
 // stand-in in Plugins/ with it before each start; the files are Tavern's

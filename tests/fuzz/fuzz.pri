@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Shared by every harness. The engine is linked from tests/fuzz/engine, a
 # static library of the engine's sources built with the fuzzer's coverage
 # instrumentation, so the fuzzer can steer towards their unexplored branches.

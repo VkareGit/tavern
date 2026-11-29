@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
 // The BLTE container every object on a TACT CDN arrives in. Written from

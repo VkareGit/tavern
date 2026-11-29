@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Written from card doc-8 F1, F3, F4, F6, F8 and draft-8; see selftest.h.
 
 #include "selftest.h"

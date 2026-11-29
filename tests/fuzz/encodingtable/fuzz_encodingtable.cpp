@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // libFuzzer harness for the encoding table parser (src/engine/encodingtable.h).
 //
 // Every input is parsed twice:

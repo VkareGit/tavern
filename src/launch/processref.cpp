@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Written for draft DRAFT-51; see processref.h. pidfd_open(2) and
 // pidfd_send_signal(2): https://man7.org/linux/man-pages/man2/pidfd_open.2.html
 // and https://man7.org/linux/man-pages/man2/pidfd_send_signal.2.html;

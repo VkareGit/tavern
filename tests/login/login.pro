@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 include($$TAVERN_ROOT/common.pri)
 # login.pri before game.pri: the login libraries call into the game library,
 # and a static library must come before the ones it uses on the link line.

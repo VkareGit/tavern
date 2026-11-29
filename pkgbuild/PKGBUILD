@@ -32,7 +32,7 @@ pkgver=0.1.0
 pkgrel=1
 pkgdesc='Installs, updates and starts Hearthstone on Linux (unofficial)'
 arch=('x86_64')
-license=('MIT')
+license=('GPL-3.0-or-later')
 # What the binary and the login library link (readelf -d build/tavern and
 # build/libtavern-login.so | grep NEEDED), plus the Wayland platform plugin,
 # which Qt loads at run time. The program itself links no Qt WebEngine;

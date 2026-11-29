@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Compare an install made by Tavern with Blizzard's manifest and the reference.
 
   bin/compare-install GAME_DIR [--only PREFIX ...] [--fixture DIR] [--reference TSV]

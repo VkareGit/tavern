@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // libFuzzer harness for the two Key=Value files of the game that Tavern
 // edits while keeping everything else in them: client.config in the game
 // directory (src/game/clientconfig.h; the user may add lines) and the game's

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // From the omarchy-app template (after Omacut, MIT, David Heinemeier Hansson).
 #include "translator.h"
 

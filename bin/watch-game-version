@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Notice a new Hearthstone build, record it, and check the parsers on every recorded build.
 
     bin/watch-game-version                    ask Blizzard's patch service; record

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Written from card doc-8 ("Karta: uruchomienie gry") F5, card doc-7 fact 6
 // and card doc-4; see clientconfig.h for the layout and the merge rule.
 

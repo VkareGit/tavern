@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
 # The tests of the launch area (src/launch), on their own, until tavern.pro
 # and bin/check build them. One summary line per stage; logs in OUT/logs.
 # Exit status 0 only if every stage that ran passed.

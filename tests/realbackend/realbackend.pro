@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Tests of the real backend (src/app/realbackend.h, task 63): the window's
 # whole journey offline, against the synthetic builds of tests/install served
 # by the local server of tests/net and the fake Unity package of tests/unity,

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Tests of the launch area (src/launch); see tst_launch.cpp.
 include($$TAVERN_ROOT/common.pri)
 include($$TAVERN_ROOT/src/launch/launch.pri)

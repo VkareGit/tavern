@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The encoding table parser, checked against the recorded table and the
 // numbers of behaviour card doc-3 (its "Jak sprawdzić" table, which
 // tools/verify_fixture_formats.py prints: "EN pages=433+285 MD5 OK;

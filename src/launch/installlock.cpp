@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // flock(2) on <parent>/.<name>.tavern/lock; see installlock.h.
 
 #include "installlock.h"

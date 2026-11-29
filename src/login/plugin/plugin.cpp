@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The entry points of libtavern-login.so (../loginbridge.h).
 
 #include "loginbridge.h"

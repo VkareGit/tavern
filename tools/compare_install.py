@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Compare a Linux game tree against the recorded OSX/enUS/Production manifest."""
 import argparse
 from collections import Counter

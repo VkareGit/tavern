@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Written from ECMA-335, 6th edition, partition II, chapters 22, 24 and 25;
 // see managedimports.h. Section numbers below are of that partition.
 

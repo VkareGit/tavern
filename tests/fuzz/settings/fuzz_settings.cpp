@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // libFuzzer harness for Tavern's settings file (src/app/settingsfile.h),
 // $XDG_CONFIG_HOME/tavern/settings.json: a file the user may edit by hand.
 //

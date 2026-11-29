@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The installer (src/install), tasks 25, 26 and 28, offline: two synthetic
 // builds of a tiny fake game (tests/install/syntheticbuild.h) with added,
 // changed, removed, shared, dropped and unselected files, served by the

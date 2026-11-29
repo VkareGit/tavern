@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Tests of the game area: the login token (task 34, card doc-7) and
 // client.config with the game's own home (task 31, card doc-8, doc-4).
 //

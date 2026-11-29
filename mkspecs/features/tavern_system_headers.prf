@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Passes Qt's include directories to the compiler as system headers
 # (-isystem), so warnings inside Qt's own headers are not reported. Without
 # this, -Werror and the stricter warnings the engine uses would fail the build

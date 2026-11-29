@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Reviewed behaviour table for the generated stand-in libraries.
 #
 # stubs/stubgen.py reads this file together with the import listing of the

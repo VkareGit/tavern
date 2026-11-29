@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Tests of the window area: the Backend's decisions, the settings model, the
 // fake backend's scripts, the Omarchy theme and language, the catalogs, and
 // the real QML driven with key and mouse events offscreen. With

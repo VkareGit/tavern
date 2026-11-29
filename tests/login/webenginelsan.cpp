@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // LeakSanitizer and Qt WebEngine, for every test binary that shows a page
 // (tst_login, tst_app, tst_realbackend). bin/check runs the tests under
 // AddressSanitizer with leak detection on, and Chromium inside Qt WebEngine,

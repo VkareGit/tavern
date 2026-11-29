@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // libFuzzer harness for the address the Battle.net login returns to: the
 // token reader (src/game/logincallback.h), the shape recorder
 // (src/login/callbackshape.h) and the login view's address policy

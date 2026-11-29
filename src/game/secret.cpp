@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Written from card doc-7 ("Karta: logowanie Battle.net i token"); see
 // secret.h for why these types look the way they do.
 

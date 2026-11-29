@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # The launch area's sources, in one list; a new module is added here once.
 HEADERS += \
     $$PWD/elfexports.h \

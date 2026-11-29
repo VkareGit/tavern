@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
 // A local HTTP/1.1 server for the download tests, on 127.0.0.1 only, that

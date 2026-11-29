@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # The engine's sources, in one list for the two builds that compile them: the
 # engine library (engine.pro) and the instrumented copy every fuzz harness
 # links (tests/fuzz/engine/engine.pro), which carries the fuzzer's coverage

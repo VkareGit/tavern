@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Included by every program that links the fetch library. It needs the
 # download layer and the engine after it on the link line, so it includes
 # their .pri files itself; a program includes only this one.

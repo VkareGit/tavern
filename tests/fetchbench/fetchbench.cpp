@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Measurements of the content fetcher (src/fetch), for the task 24 report.
 // The local server runs in a forked child process, so what is measured
 // (wall time, the client's peak resident memory from /proc/self/status) is

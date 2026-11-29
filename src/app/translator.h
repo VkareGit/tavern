@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
 // Follows the language picked under Omarchy's Setup > Language, live. From

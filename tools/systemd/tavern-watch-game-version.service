@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Template: bin/watch-game-version once (tools/systemd/README.md has the two
 # commands that install and enable it). @TAVERN_ROOT@ is the checkout.
 [Unit]

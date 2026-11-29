@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Unit tests of stubs/stubgen.py: type mapping, defaults, classification, diff, install."""
 
 import copy

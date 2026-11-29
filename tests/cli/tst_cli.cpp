@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The command line's contract: what each command prints, the exit status, and
 // that errors go to standard error, as text or as JSON.
 

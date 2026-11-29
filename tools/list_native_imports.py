@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """List every native function the game's managed assemblies import (P/Invoke).
 
 Reads the ECMA-335 metadata of each .dll in a directory (by default the game's

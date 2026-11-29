@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Tests of the Unity player installer (src/unity, task 29, card doc-5):
 // every reader against the pieces of the real package in tests/unity/data
 // and against small hand-built inputs (testpackages.h) broken one way at a

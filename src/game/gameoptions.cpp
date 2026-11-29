@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Written from card doc-8 F7 and card doc-9; see gameoptions.h.
 
 #include "gameoptions.h"

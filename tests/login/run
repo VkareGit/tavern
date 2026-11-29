@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Builds and runs the login area's tests (src/login, tests/login) on their
 # own, so they can run before the area is wired into tavern.pro and next to
 # other builds. Nothing is shown on the desktop and no browser is

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # The installer (tasks 25, 26 and 28): installs, updates and verifies a game
 # directory as one transaction, and the two commands that run it, `tavern
 # install` and `tavern verify`. A static library of its own, because it joins

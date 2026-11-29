@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
 // Takes the six player files (playerfiles.h) out of a downloaded Unity

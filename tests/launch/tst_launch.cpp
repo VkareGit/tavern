@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Tests of the launch area (src/launch). Offline and without the game: the
 // "game" here is a shell script, so every behaviour of the process handle
 // (exit codes, signals, stop with and without escalation, the process

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // libFuzzer harness for Tavern's dllmap block in Mono's config
 // (src/unity/monoconfig.h). The config comes out of Unity's package; the
 // block is added by the stand-in installer and taken out again by the

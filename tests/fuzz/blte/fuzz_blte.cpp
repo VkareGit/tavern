@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // libFuzzer harness for the BLTE decoder (src/engine/blte.h).
 //
 // An input that starts with "BLTE" is treated as an object off the wire and

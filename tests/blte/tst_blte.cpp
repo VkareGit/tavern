@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The BLTE decoder, checked against the two recorded BLTE objects and the
 // numbers of behaviour card doc-3 (its "Jak sprawdzić" table, which
 // tools/verify_fixture_formats.py prints), and against small objects built

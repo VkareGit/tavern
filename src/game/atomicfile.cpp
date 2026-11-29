@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Written for tasks 34 and 31 from card doc-7 fact 3 and card doc-8 F5/F7;
 // see atomicfile.h for the steps and why.
 

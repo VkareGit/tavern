@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // tavern: installs, updates and starts Hearthstone on Linux.
 //
 // One program, two faces. `tavern` with no arguments, or `tavern open

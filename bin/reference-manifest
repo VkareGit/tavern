@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Lists every file of the reference install with its size and MD5, sorted by
 # path. The result is the target a fresh install by tavern must reproduce.
 #

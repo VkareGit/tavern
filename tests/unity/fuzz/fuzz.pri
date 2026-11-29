@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Shared by both harnesses.
 include($$TAVERN_ROOT/common.pri)
 

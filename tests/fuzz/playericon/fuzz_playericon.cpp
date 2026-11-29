@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // libFuzzer harness for the reader of the game's icon,
 // Bin/Hearthstone_Data/Resources/PlayerIcon.icns (src/install/playericon.h),
 // a file of Blizzard's install that Tavern cuts the window icon out of after

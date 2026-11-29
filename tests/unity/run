@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
 # The tests of the Unity player installer (src/unity), on their own, until
 # tavern.pro and bin/check build them. Exit status 0 only if every stage that
 # ran passed; one summary line per stage, logs in build/unity/logs/.

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 include($$TAVERN_ROOT/common.pri)
 include($$TAVERN_ROOT/src/fetch/fetch.pri)
 include($$TAVERN_ROOT/tests/fixtures.pri)

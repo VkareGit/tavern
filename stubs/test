@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Tests of the stand-in generator; exit status 0 only if all pass.
 #
 #   stubs/test [--dir DIR]     (default build/stubs-test)

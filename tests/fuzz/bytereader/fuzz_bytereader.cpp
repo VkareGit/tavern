@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // libFuzzer harness for ByteReader.
 //
 // The fuzzer's input is split into a payload (the bytes being "parsed") and a

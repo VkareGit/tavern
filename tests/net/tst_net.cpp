@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The download layer against a scripted local server (testserver.h); nothing
 // here touches the internet. Each test measures what task 22 asks for: how
 // long a hung or cancelled request takes to end, how many times and with

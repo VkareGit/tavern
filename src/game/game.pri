@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Included by every program that links the game area (its tests now, the
 # command line and the window later). Like engine.pri it assumes the program
 # sits two levels below the build root (src/cli, tests/<name>), so separate

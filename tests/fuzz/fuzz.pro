@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # The libFuzzer harnesses, one directory each, and the two instrumented
 # libraries they link. Not part of tavern.pro because they need clang:
 # bin/fuzz builds this project with -spec linux-clang when libFuzzer is

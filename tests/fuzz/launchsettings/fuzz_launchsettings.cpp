@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // libFuzzer harness for the two free-text launch settings: the command
 // prefix and the extra environment lines. Both are typed by the user or
 // read from a settings file someone else may have edited, and each is

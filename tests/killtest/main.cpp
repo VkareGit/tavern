@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // tavern-kill-test (task 27): kills `tavern install` with SIGKILL at random
 // moments and checks that the game directory is always either absent, the
 // complete previous build or the complete new build, and that running the

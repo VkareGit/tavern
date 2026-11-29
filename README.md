@@ -168,3 +168,24 @@ under a new version name, to rehearse a game update without Blizzard.
 backlog board              # in the terminal
 backlog browser            # in the browser, http://127.0.0.1:6420
 ```
+
+## Licence
+
+Tavern is free software under the GNU General Public License, version 3 or
+(at your option) any later version (`GPL-3.0-or-later`); the full text is in
+`LICENSE`. Whoever passes Tavern on, changed or not, passes the source on
+under the same licence. It comes without any warranty.
+
+What Tavern is built on, all compatible with GPL-3.0:
+
+| Part | Licence | Used for |
+| --- | --- | --- |
+| Qt 6 (Base, Declarative, Wayland, WebEngine) | LGPL-3.0 or GPL-3.0; WebEngine includes Chromium under BSD-style licences | the program, the window, the sign-in page |
+| zlib | zlib licence | unpacking what the servers send |
+| OpenSSL (libcrypto) | Apache-2.0 | MD5 sums and the login file's cipher |
+| Illustrations and icon in `design/` | made for Tavern, same licence as the program | the window, the launcher entry |
+
+None of these is copied into this repository; the package depends on the
+system's libraries. The game's files are Blizzard's: Tavern downloads them
+from Blizzard's servers to your computer and none of them is part of Tavern.
+

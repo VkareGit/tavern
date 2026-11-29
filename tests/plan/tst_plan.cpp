@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The install plan and `tavern plan`, checked offline on the recorded build
 // against the reference install: the files the plan puts in the game
 // directory must be exactly the Blizzard part of

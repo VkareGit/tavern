@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* Behaviour test of the generated CoreFoundation stand-in.
  *
  * Built by stubs/test together with the generated src/CoreFoundation.c (with

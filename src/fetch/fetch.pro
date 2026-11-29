@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Fetching a build's objects: the network TactSource, the archive lookup and
 # the parallel content fetcher that streams every object into the store. A
 # static library of its own, because it joins the engine (parsers, store)

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # The engine is a static library; the command line and the tests are thin
 # programs that link it. The window (src/app) is a library too, linked into
 # the same tavern program: `tavern` or `tavern open` opens it.

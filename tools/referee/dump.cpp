@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Test-only adapter. Every format is read by the same library as tavern plan.
 #include "archiveindex.h"
 #include "blte.h"

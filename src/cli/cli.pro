@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # The tavern command: parses nothing itself and hands the arguments to the
 # engine's command line, with the installer's and the launch area's commands
 # added, so every command can be tested without a process. install.pri

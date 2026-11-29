@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // libFuzzer harness for the reader of the native functions the game's
 // managed code imports (src/launch/managedimports.h). It reads every DLL of
 // Bin/Hearthstone_Data/Managed before each start of the game, and those

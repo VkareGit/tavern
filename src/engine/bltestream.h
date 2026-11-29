@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
 // The BLTE decoder of blte.h, as a stream: the object is fed in pieces of

@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
 # The kill test of task 27, one command: kills `tavern install` with SIGKILL
 # at random moments of a first install and of an update, and once more at a
 # random named point of each (TAVERN_CRASH_AT), runs it again until it

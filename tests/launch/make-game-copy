@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Make a game directory the way Tavern will produce it, from the reference install.
 
     tests/launch/make-game-copy DEST [--reference DIR]

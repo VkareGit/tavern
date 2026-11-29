@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Written from card doc-7, facts 3, 4 and 7 and check 5, and draft DRAFT-41
 // (logout acts only on a game directory and a login Tavern saved); see
 // tokenfile.h.

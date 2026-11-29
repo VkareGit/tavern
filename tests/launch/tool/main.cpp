@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // tavern-launch-tool: drives the launch area exactly as the command line
 // will, until src/cli wires it in, plus the steps the evidence needs that
 // belong to other tasks' commands (the install). Used by tests/launch/run.

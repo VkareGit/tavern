@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # The parts of the Unity player installer that need no network: the game
 # file header, the release API answer, the xar, gzip and cpio readers and the
 # extraction into a staging directory. Listed apart so the fuzz harnesses

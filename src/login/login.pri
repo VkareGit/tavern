@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Included by a program that shows the login (the window, tests/login).
 # Include game.pri as well, after this file: the login libraries call into
 # the game library, so they come first on the link line. Like game.pri it

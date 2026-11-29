@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Everything above the engine that reads bytes Tavern did not write itself,
 # once more as a static library with the fuzzer's coverage instrumentation
 # and the sanitizers: the game-file module (src/game), the Unity player's

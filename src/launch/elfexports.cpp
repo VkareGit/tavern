@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Written from the System V ABI ELF chapter and elf(5); see elfexports.h.
 
 #include "elfexports.h"

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // libFuzzer harness for the xar reader (src/unity/xar.h).
 //
 // Every input is read two ways:

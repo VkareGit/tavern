@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Settings every Tavern project shares. Warnings are errors in every build,
 # so a warning can never pile up unnoticed between two runs of bin/check.
 

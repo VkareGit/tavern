@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Tests of the Unity player installer (src/unity). The local HTTP server of
 # the download tests (tests/net/testserver.*) stands in for Unity's API and
 # CDN; it is compiled in from there, not copied.

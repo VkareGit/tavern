@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Written from stubs/stubgen.py's block markers and regular expression; see
 // monoconfig.h.
 

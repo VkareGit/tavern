@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The install manifest parser and its tag filter, checked against the
 // recorded manifest and the numbers of behaviour card doc-3 (its "Jak
 // sprawdzić" table; tools/verify_fixture_formats.py prints "IN tags=82

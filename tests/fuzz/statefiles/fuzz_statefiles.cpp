@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // libFuzzer harness for the records Tavern reads back from a game directory
 // and its side directory before it trusts them:
 //

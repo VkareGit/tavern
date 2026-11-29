@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Serve a recorded build as if it were Blizzard's patch service and CDN.
 
     tools/fake_patch_service.py --fixture fixtures/ngdp/37.0.2.256589.255790-eu \\

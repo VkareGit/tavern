@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Compare version-controlled and non-ignored working files in two Git checkouts. See README.md."""
 import argparse
 import difflib

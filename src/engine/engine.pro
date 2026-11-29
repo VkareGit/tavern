@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # The headless engine: everything Tavern does lives here, so the command line,
 # the tests and the future window all run the same code.
 include($$TAVERN_ROOT/common.pri)

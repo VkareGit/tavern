@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # The game area's sources, in one list; a new module is added here once.
 HEADERS += \
     $$PWD/atomicfile.h \

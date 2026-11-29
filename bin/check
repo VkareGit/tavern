@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
 # The single gate: says whether the tree is in a good state. Exit status 0
 # only if every stage that ran passed. One summary line per stage; the full
 # output of each stage is kept in build/check/logs/<stage>.log.

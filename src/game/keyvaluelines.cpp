@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Key=Value line handling for client.config and options.txt (card doc-8 F5,
 // F7); see keyvaluelines.h.
 

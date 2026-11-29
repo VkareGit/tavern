@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Included by every program that links the installer (the tavern command and
 # the installer's tests). Like the other .pri files it assumes the program
 # sits two levels below the build root (src/cli, tests/<name>). The libraries

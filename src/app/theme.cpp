@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Theme watching follows Omacut (MIT, David Heinemeier Hansson), through the
 // omarchy-app template.
 #include "theme.h"

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Verify a recorded Hearthstone build offline, independently of Tavern's parsers.
 
     tools/verify_fixture_formats.py [BUILD_DIR ...]

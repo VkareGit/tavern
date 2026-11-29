@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The byte reader's contract: correct values in both byte orders, slices that
 // cannot see past their end, and a refusal, never a read, for every request
 // that goes beyond the buffer, including lengths chosen to overflow.

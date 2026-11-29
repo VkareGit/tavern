@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // libFuzzer harness for the install manifest parser and its tag filter
 // (src/engine/installmanifest.h).
 //

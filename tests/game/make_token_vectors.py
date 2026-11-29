@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Write the token test vectors tests/game/tst_game checks against.
 
     python3 -I tests/game/make_token_vectors.py > tests/game/token-vectors.json

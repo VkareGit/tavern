@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Included by every program that links the window area (the tavern program,
 # whose `tavern open` is the window, and the window's tests). Like game.pri it assumes the program
 # sits two levels below the build root (src/cli, tests/<name>), so separate

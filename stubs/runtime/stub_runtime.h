@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* Helpers shared by every generated stand-in library (stubs/stubgen.py).
  *
  * Each library is built with -fvisibility=hidden, so only functions marked

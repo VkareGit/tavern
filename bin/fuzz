@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Build every libFuzzer harness and run them, several at a time.
 
     bin/fuzz                          the short run bin/check makes: every

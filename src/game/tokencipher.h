@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
 // The bytes of <game dir>/token. Written from card doc-7 ("Karta: logowanie

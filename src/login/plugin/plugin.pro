@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # libtavern-login.so: the window's part of the login area (task 35) as a
 # library the tavern program loads only when it opens the window, so the
 # headless commands never load Qt WebEngine (see ../loginbridge.h). It is

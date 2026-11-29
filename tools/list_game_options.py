@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """List Hearthstone's local options without running the game (Python 3).
 
 Read Option descriptions, ClientOption membership, and OptionDataTables' two

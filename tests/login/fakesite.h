@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
 // A fake Battle.net login site for tests/login, on 127.0.0.1 only. Chromium

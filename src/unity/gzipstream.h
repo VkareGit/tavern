@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
 // A streaming gzip decoder: compressed bytes go in piece by piece, the

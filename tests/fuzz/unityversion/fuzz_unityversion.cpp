@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // libFuzzer harness for the Unity version reader (src/unity/unityversion.h):
 // the header of the game's serialized files, which decides which Unity
 // player Tavern downloads before every install and update.

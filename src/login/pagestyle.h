@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
 // What Tavern adds to Battle.net's login page in its own view (task 35): two

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Written from card doc-8 F1, F2, F3, F6, F7 and decision-10; see
 // launchspec.h.
 

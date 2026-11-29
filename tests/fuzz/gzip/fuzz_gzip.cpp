@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // libFuzzer harness for the streaming gzip decoder (src/unity/gzipstream.h)
 // that unpacks the Payload of Unity's player package as it downloads.
 //

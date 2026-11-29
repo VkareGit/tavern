@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # tavern-kill-test (task 27, tests/install/kill-test): kills `tavern install`
 # at random moments against synthetic builds served by the local test
 # server. Not a tst_* binary, so bin/test does not run it on its own; bin/check

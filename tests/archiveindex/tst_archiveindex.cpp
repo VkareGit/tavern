@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The archive index parser, checked against the three recorded indexes and
 // the numbers of behaviour card doc-3 (its "Jak sprawdzić" table;
 // tools/verify_fixture_formats.py prints "INDEX blocks=7 entries=1056

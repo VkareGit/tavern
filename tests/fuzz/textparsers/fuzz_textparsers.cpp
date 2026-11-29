@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // libFuzzer harness for the text formats: the patch-service tables
 // (src/engine/bpsv.h, versionservice.h), the config files (tactconfig.h)
 // and the CDN URL builder (cdnurl.h).

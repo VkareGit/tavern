@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
 // Errors as values for starting the game (tasks 32 and 33; card doc-8,

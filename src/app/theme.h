@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
 // Follows the Omarchy accent live, hands QML a readable colour to put on it,

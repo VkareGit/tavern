@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Builds the Tavern package with makepkg (pkgbuild/PKGBUILD), checks what is
 # in it, and installs it with pacman, so Tavern starts from the app launcher
 # (Super + Space) and as `tavern` in a terminal.

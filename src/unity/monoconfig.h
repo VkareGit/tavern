@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
 // Tavern's dllmap block in Mono's config, the one Unity player file Tavern

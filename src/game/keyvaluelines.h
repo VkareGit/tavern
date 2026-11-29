@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
 // The Key=Value line files the game reads: client.config (card doc-8 F5) and

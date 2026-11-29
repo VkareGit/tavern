@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // libFuzzer harness for the archive index parser (src/engine/archiveindex.h).
 //
 // Every input is parsed twice, each time under the name it would have (the

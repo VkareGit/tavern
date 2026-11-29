@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Builds Tavern (bin/build, same arguments) and runs every Qt Test binary
 # offscreen, then checks that the tavern command itself runs with no display
 # at all.

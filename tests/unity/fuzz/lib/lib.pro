@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # The offline sources of src/unity and the engine's byte reader and MD5,
 # built with the fuzzer's coverage instrumentation and the sanitizers.
 include($$TAVERN_ROOT/common.pri)
