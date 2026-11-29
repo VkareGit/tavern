@@ -5,6 +5,7 @@
 #
 #   1. build     clean build, warnings as errors (g++)
 #   2. test      the Qt Test binaries and the display-less smoke run
+#   +  window    the window's tests and screenshots, from that run
 #   3. sanitize  clean build and the same tests under AddressSanitizer and
 #                UndefinedBehaviorSanitizer (separate build directory)
 #   +  killtest  tests/install/kill-test --rounds 5 (KILL_ROUNDS) against the
@@ -93,6 +94,33 @@ if [ "$built" = 1 ]; then
     fi
 else
     report test SKIP "not run: the build failed"
+fi
+
+# The window (task 63), out of the same run: its two test binaries (the
+# QML on the scripted backend, and the real backend's journey against the
+# local server) and the screenshots they saved, one per state, language and
+# accent, the right-to-left one and the one at scale 2.
+window_line() {
+    logs="$CHECK/build/test-logs"
+    shots="$(find "$CHECK/build/screenshots" -name '*.png' 2>/dev/null | wc -l)"
+    broken="$(cd "$logs" 2>/dev/null && ls tst_app*.failed tst_realbackend*.failed 2>/dev/null | sed 's/\.failed$//' | tr '\n' ' ')"
+    app="$(awk '/^\*+ Start testing of AppTests/ { on = 1 } on && /^Totals:/ { print $2; exit }' "$LOGS/test.log")"
+    real="$(awk '/^\*+ Start testing of RealBackendTests/ { on = 1 } on && /^Totals:/ { print $2; exit }' "$LOGS/test.log")"
+    # What report shows on a failure: the failing jobs' own logs.
+    for name in $broken; do cat "$logs/$name.log"; done >"$LOGS/window.log" 2>&1
+    echo "screenshots: $shots" >>"$LOGS/window.log"
+    if [ -n "$broken" ]; then
+        report window FAIL "failed: $broken"
+    elif [ "$shots" -lt 70 ] || [ -z "$app" ] || [ -z "$real" ]; then
+        report window FAIL "tst_app ${app:-?} and tst_realbackend ${real:-?} passed, $shots screenshots (70 expected)"
+    else
+        report window PASS "tst_app $app passed, tst_realbackend $real passed (the journey offline), $shots screenshots in $CHECK/build/screenshots"
+    fi
+}
+if [ "$built" = 1 ]; then
+    window_line
+else
+    report window SKIP "not run: the build failed"
 fi
 
 # An outside referee: what the engine reads from the recorded build must

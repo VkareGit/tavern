@@ -7,10 +7,13 @@
 // error. Both need a QCoreApplication (they run an event loop).
 //
 //   tavern launch --game-dir DIR [--home DIR] [--prefix "gamescope -f --"]
-//                 [--env NAME=VALUE]... [--keep-graphics] [--check] [--json]
+//                 [--env NAME=VALUE]... [--keep-graphics] [--graphics low|medium|high]
+//                 [--frame-limit N|game] [--vsync on|off] [--check] [--json]
 //       Checks the install (preflight.h, for play: the token is required),
 //       starts the game as launchspec.h describes and waits for it to end;
 //       Ctrl+C or SIGTERM stops it (SIGTERM, then SIGKILL after 10 s).
+//       --graphics, --frame-limit and --vsync are written into the game's
+//       options file before the start (src/game/gameoptions.h).
 //       --check only runs the check. While the game runs the command holds
 //       the game directory's lock (installlock.h, purpose Play), so an
 //       install, a repair or a self-test of the same directory is refused;

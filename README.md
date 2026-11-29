@@ -4,13 +4,33 @@ A launcher that installs, updates and starts Hearthstone on Linux without
 Battle.net and without Wine. Unofficial, not affiliated with Blizzard, local
 use only.
 
-Status: the command-line program does the whole job. `tavern install`
-downloads the game from Blizzard's servers into an empty directory (13 GB,
-checked file by file against Blizzard's manifest), `tavern verify` checks and
-repairs it, `tavern launch` starts it and `tavern selftest` proves a healthy
-start without a window. The window exists but still runs on a scripted
-backend; logging in from Tavern is not there yet. See the board
-(`backlog board`) for where the project stands.
+Status: Tavern installs, checks, updates and starts the game, from the
+command line and from its window. `tavern` (or `tavern open`) opens the
+window; every other command works without a display. Logging in from Tavern is
+still being built: until then the game uses a login token already present in
+the game folder. See the board (`backlog board`) for where the project stands.
+
+## Commands
+
+```sh
+tavern                      # open the window
+tavern status               # what is installed, the newest version, login and game state
+tavern install --game-dir DIR
+tavern verify  --game-dir DIR [--deep]
+tavern launch  --game-dir DIR
+tavern selftest --game-dir DIR   # start the game headless and check a healthy start
+tavern help                 # every command with its options; --json works for all
+```
+
+## Where Tavern keeps things
+
+| What | Default | Option of `tavern open` |
+| --- | --- | --- |
+| Settings | `$XDG_CONFIG_HOME/tavern/settings.json` | `--settings` |
+| Game | `$XDG_DATA_HOME/tavern/hearthstone` | `--game-dir` |
+| The game's own home | `$XDG_DATA_HOME/tavern/game-home` | `--home` |
+| Download store | `$XDG_CACHE_HOME/tavern/store` | `--store` |
+| Stand-in libraries | `stubs/` next to `tavern` | `--stand-ins` |
 
 ## How it will work
 

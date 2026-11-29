@@ -17,6 +17,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 
+#include "gamestatus.h"
 #include "installer.h"
 
 namespace tavern::install {
@@ -357,22 +358,15 @@ int cancelled(const CommandContext &context)
     return 130;
 }
 
+QString errorKindName(ErrorKind kind);
+
 // An error with its kind in the JSON object: the launch area's name when
 // there is one ("game-running", "stand-ins-outdated"), else the engine's.
 int failedWith(const CommandContext &context, const Error &error, const QString &kind)
 {
     QString name = kind;
-    if (name.isEmpty()) {
-        switch (error.kind) {
-        case ErrorKind::Malformed: name = QStringLiteral("malformed"); break;
-        case ErrorKind::Unsupported: name = QStringLiteral("unsupported"); break;
-        case ErrorKind::Mismatch: name = QStringLiteral("mismatch"); break;
-        case ErrorKind::NotFound: name = QStringLiteral("not-found"); break;
-        case ErrorKind::Ambiguous: name = QStringLiteral("ambiguous"); break;
-        case ErrorKind::TooLarge: name = QStringLiteral("too-large"); break;
-        case ErrorKind::Io: name = QStringLiteral("io"); break;
-        }
-    }
+    if (name.isEmpty())
+        name = errorKindName(error.kind);
     return commandFailed(context, error.message, QJsonObject{{QStringLiteral("kind"), name}});
 }
 
@@ -477,6 +471,104 @@ int runVerify(const CommandContext &context)
     return commandSucceeded(context, json, text);
 }
 
+QString errorKindName(ErrorKind kind)
+{
+    switch (kind) {
+    case ErrorKind::Malformed: return QStringLiteral("malformed");
+    case ErrorKind::Unsupported: return QStringLiteral("unsupported");
+    case ErrorKind::Mismatch: return QStringLiteral("mismatch");
+    case ErrorKind::NotFound: return QStringLiteral("not-found");
+    case ErrorKind::Ambiguous: return QStringLiteral("ambiguous");
+    case ErrorKind::TooLarge: return QStringLiteral("too-large");
+    case ErrorKind::Io: return QStringLiteral("io");
+    case ErrorKind::Network: return QStringLiteral("network");
+    }
+    return QStringLiteral("unknown");
+}
+
+int runStatus(const CommandContext &context)
+{
+    constexpr OptionSpec specs[] = {
+        {QLatin1StringView("--game-dir")}, {QLatin1StringView("--region")}, {QLatin1StringView("--locale")},
+        {QLatin1StringView("--patch-url"), true, true}, {QLatin1StringView("--offline"), false},
+    };
+    int status = 0;
+    const auto options = parseOptions(context, QLatin1StringView("status"), specs, status);
+    if (!options)
+        return status;
+    StatusSettings settings;
+    settings.gameDir = options->value(QStringLiteral("--game-dir"));
+    if (settings.gameDir.isEmpty())
+        return commandFailed(context, QStringLiteral("--game-dir is required"));
+    settings.region = options->value(QStringLiteral("--region"));
+    settings.locale = options->value(QStringLiteral("--locale"));
+    settings.offline = options->has(QStringLiteral("--offline"));
+    if (options->has(QStringLiteral("--patch-url"))) {
+        settings.network.patchService.clear();
+        for (const QString &url : options->all(QStringLiteral("--patch-url")))
+            settings.network.patchService.append(QUrl(url));
+    }
+    const GameStatusReport report = checkGameStatus(settings);
+
+    QJsonObject json{{QStringLiteral("gameDir"), report.gameDir},
+                     {QStringLiteral("installed"), report.installed()},
+                     {QStringLiteral("region"), report.region},
+                     {QStringLiteral("locale"), report.locale},
+                     {QStringLiteral("tokenPresent"), report.tokenPresent},
+                     {QStringLiteral("interruptedInstall"), report.interruptedInstall},
+                     {QStringLiteral("updateAvailable"), report.updateAvailable()}};
+    QString text;
+    QTextStream out(&text);
+    out << report.gameDir << ": ";
+    if (report.state) {
+        json.insert(QStringLiteral("version"), report.state->version);
+        json.insert(QStringLiteral("buildId"), double(report.state->buildId));
+        json.insert(QStringLiteral("installedRegion"), report.state->region);
+        json.insert(QStringLiteral("installedLocale"), report.state->locale);
+        out << "Hearthstone " << report.state->version << " (" << report.state->region << ", " << report.state->locale << ")";
+    } else if (!report.stateError.isEmpty()) {
+        json.insert(QStringLiteral("stateError"), report.stateError);
+        out << "the install state cannot be read: " << report.stateError;
+    } else {
+        out << (report.directoryExists ? "not a Tavern install" : "not installed");
+    }
+    out << ", token " << (report.tokenPresent ? "present" : "absent") << '\n';
+    if (report.interruptedInstall)
+        out << "  an interrupted install waits to be resumed\n";
+    if (report.lock) {
+        json.insert(QStringLiteral("lock"), QJsonObject{{QStringLiteral("purpose"), launch::nameOf(report.lock->purpose)},
+                                                        {QStringLiteral("pid"), double(report.lock->pid)},
+                                                        {QStringLiteral("command"), report.lock->command},
+                                                        {QStringLiteral("since"), report.lock->since},
+                                                        {QStringLiteral("gamePid"), double(report.lock->gamePid)}});
+        out << "  locked: " << launch::nameOf(report.lock->purpose) << " by " << report.lock->command << " (pid " << report.lock->pid << ")\n";
+    }
+    if (report.available) {
+        json.insert(QStringLiteral("available"), QJsonObject{{QStringLiteral("version"), report.available->versionsName},
+                                                             {QStringLiteral("buildId"), double(report.available->buildId)},
+                                                             {QStringLiteral("buildConfig"), toHex(report.available->buildConfig)}});
+        out << "  newest for " << report.region << ": " << report.available->versionsName
+            << (report.updateAvailable() ? ", update available" : report.installed() ? ", up to date" : "") << '\n';
+    } else if (report.versionError) {
+        json.insert(QStringLiteral("versionError"), QJsonObject{{QStringLiteral("kind"), errorKindName(report.versionError->kind)},
+                                                                {QStringLiteral("message"), report.versionError->message}});
+        out << "  the newest version is not known: " << report.versionError->message << '\n';
+    } else if (report.updateAvailable()) {
+        out << "  update due: another region or language is asked for\n";
+    }
+    out.flush();
+    return commandSucceeded(context, json, text);
+}
+
+constexpr CommandOption statusOptions[] = {
+    {QLatin1StringView("--game-dir"), QLatin1StringView("DIR"), QLatin1StringView("the game directory (required)")},
+    {QLatin1StringView("--region"), QLatin1StringView("R"), QLatin1StringView("the region to check (default: the installed one, else eu)")},
+    {QLatin1StringView("--locale"), QLatin1StringView("L"), QLatin1StringView("the language wanted (default: the installed one)")},
+    {QLatin1StringView("--offline"), {}, QLatin1StringView("only what is on disk; ask no server")},
+    {QLatin1StringView("--patch-url"), QLatin1StringView("URL"),
+     QLatin1StringView("testing aid: this patch service instead of Blizzard's (repeatable)")},
+};
+
 constexpr CommandOption sharedOptions[] = {
     {QLatin1StringView("--game-dir"), QLatin1StringView("DIR"), QLatin1StringView("the game directory (required)")},
     {QLatin1StringView("--store"), QLatin1StringView("DIR"), QLatin1StringView("the download store (default $XDG_CACHE_HOME/tavern/store)")},
@@ -516,6 +608,8 @@ constexpr auto verifyOptions = joined(sharedOptions, verifyOnly);
 constexpr ExtraCommand commands[] = {
     {QLatin1StringView("install"), QLatin1StringView("Install or update the game"), runInstall, installOptions},
     {QLatin1StringView("verify"), QLatin1StringView("Check an install and repair what is wrong"), runVerify, verifyOptions},
+    {QLatin1StringView("status"), QLatin1StringView("What is installed, and whether Blizzard has a newer version"), runStatus,
+     statusOptions},
 };
 
 } // namespace

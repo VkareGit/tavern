@@ -49,12 +49,12 @@ QStringList FakeBackend::gameLocales()
             "koKR", "plPL", "ptBR", "ruRU", "thTH", "zhCN", "zhTW"};
 }
 
-QString FakeBackend::writeSettings(const SettingsValues &values)
+void FakeBackend::writeSettings(const SettingsValues &values)
 {
-    if (!m_writeFailure.isEmpty())
-        return m_writeFailure;
-    m_written.append(values);
-    return {};
+    // At once, as a disk that never waits would.
+    if (m_writeFailure.isEmpty())
+        m_written.append(values);
+    settingsWritten(m_writeFailure);
 }
 
 namespace {

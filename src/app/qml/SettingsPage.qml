@@ -275,9 +275,11 @@ Item {
                 }
                 SettingRow {
                     label: qsTr("Frame rate limit")
-                    description: qsTr("A lower limit keeps the computer cooler and quieter.")
+                    description: backend.frameRateLimitSupported ? qsTr("A lower limit keeps the computer cooler and quieter.")
+                                                                 : qsTr("Tavern cannot set this for the game yet.")
                     Combo {
                         objectName: "frameRateChoice"
+                        enabled: backend.frameRateLimitSupported
                         implicitWidth: 236
                         model: page.store.frameRateLimits.map(limit => ({ value: limit, text: page.frameRateName(limit) }))
                         textRole: "text"
@@ -289,9 +291,11 @@ Item {
                 }
                 SettingRow {
                     label: qsTr("Vertical sync")
-                    description: qsTr("Wait for the screen to finish a frame. Prevents tearing.")
+                    description: backend.vsyncSupported ? qsTr("Wait for the screen to finish a frame. Prevents tearing.")
+                                                        : qsTr("Tavern cannot set this for the game yet.")
                     Toggle {
                         objectName: "vsyncSwitch"
+                        enabled: backend.vsyncSupported
                         checked: page.store.vsync
                         onToggled: page.store.change(Settings.VSync, checked)
                         Accessible.name: qsTr("Vertical sync")

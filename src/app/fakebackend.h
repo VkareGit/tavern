@@ -86,7 +86,7 @@ protected:
     void logOut() override;
     void play() override;
     void stop() override;
-    QString writeSettings(const SettingsValues &values) override;
+    void writeSettings(const SettingsValues &values) override;
 
 private:
     struct Track {

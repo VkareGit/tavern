@@ -174,13 +174,14 @@ private slots:
                 QVERIFY2(!option.toObject().value(QStringLiteral("description")).toString().isEmpty(), qPrintable(name));
         }
         QCOMPARE(names, (QStringList{QStringLiteral("help"), QStringLiteral("version"), QStringLiteral("plan"), QStringLiteral("store"),
-                                     QStringLiteral("install"), QStringLiteral("verify"), QStringLiteral("launch"), QStringLiteral("selftest")}));
+                                     QStringLiteral("install"), QStringLiteral("verify"), QStringLiteral("status"), QStringLiteral("launch"),
+                                     QStringLiteral("selftest"), QStringLiteral("open")}));
     }
 
     void everyCommandReportsErrorsAsJson_data()
     {
         QTest::addColumn<QStringList>("arguments");
-        for (const char *command : {"plan", "store", "install", "verify", "launch", "selftest"})
+        for (const char *command : {"plan", "store", "install", "verify", "status", "launch", "selftest"})
             QTest::newRow(command) << QStringList{QString::fromLatin1(command), QStringLiteral("--no-such-option"), QStringLiteral("--json")};
         QTest::newRow("version") << QStringList{QStringLiteral("version"), QStringLiteral("now"), QStringLiteral("--json")};
         QTest::newRow("launch without a game") << QStringList{QStringLiteral("launch"), QStringLiteral("--check"), QStringLiteral("--game-dir"),

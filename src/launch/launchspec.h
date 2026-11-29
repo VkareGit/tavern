@@ -22,11 +22,18 @@
 //    user's real home.
 //  * the default-Low graphics rule of src/game (doc-8 F7): on by default,
 //    applied just before the start; a value the user chose stays.
+//  * graphics quality, frame rate limit and vertical sync from Tavern's
+//    settings (src/game/gameoptions.h, card doc-9): written into the
+//    game's options file by prepareLaunch, under the game directory's lock,
+//    only where the setting changed since Tavern last applied it, so a
+//    choice made in the game's own menu stays. When any of them is given,
+//    it replaces the default-Low rule (the graphics entry carries it).
 
 #include <QProcessEnvironment>
 #include <QString>
 #include <QStringList>
 
+#include "gameoptions.h"
 #include "gameprofile.h"
 #include "launchresult.h"
 
@@ -38,6 +45,8 @@ struct LaunchSettings {
     bool defaultLowGraphics = true;
     // Arguments for the game itself (none for normal play, doc-8 F2).
     QStringList gameArguments;
+    // The settings for the game's options file; empty: only the rule above.
+    QList<game::WantedOption> gameOptions;
 };
 
 struct LaunchSpec {
@@ -52,6 +61,7 @@ struct LaunchSpec {
     QStringList prefix;
     QString homeRoot;
     bool defaultLowGraphics = true;
+    QList<game::WantedOption> gameOptions;
     // The game's stdout and stderr go here (appended), under the game home.
     QString outputLog;
     // Where Unity writes Player.log: the -logFile argument if given, else
@@ -73,9 +83,22 @@ const QStringList &managedVariables();
 LaunchResult<LaunchSpec> buildLaunchSpec(const game::GameProfile &profile, const QProcessEnvironment &session,
                                          const LaunchSettings &settings, const QString &outputLog = {});
 
+// What prepareGame changed in the game's options file.
+struct PreparedLaunch {
+    // The default-Low rule wrote graphicsquality=0.
+    bool graphicsSetToLow = false;
+    // The keys the settings wrote or removed ("vsync=0", "-targetframerate").
+    QStringList optionsChanged;
+    // Settings whose key in options.txt is not known (nothing written).
+    QList<game::GameOption> unsupported;
+};
+
 // Creates the game's home (src/game prepareGameHome), the output log's
-// directory, and applies the graphics rule when the spec asks for it.
-// Returns whether the rule changed options.txt.
+// directory, and applies the graphics rule or the game options of the
+// spec. The game must not be running: the caller holds the game
+// directory's lock (tavern launch and the window do).
+LaunchResult<PreparedLaunch> prepareGame(const LaunchSpec &spec);
+// The same; true when options.txt changed.
 LaunchResult<bool> prepareLaunch(const LaunchSpec &spec);
 
 // The default home root: ${XDG_DATA_HOME:-~/.local/share}/tavern/game-home,

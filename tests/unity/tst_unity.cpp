@@ -62,6 +62,7 @@ const char *kindName(ErrorKind kind)
     case ErrorKind::Ambiguous: return "Ambiguous";
     case ErrorKind::TooLarge: return "TooLarge";
     case ErrorKind::Io: return "Io";
+    case ErrorKind::Network: return "Network";
     }
     return "?";
 }

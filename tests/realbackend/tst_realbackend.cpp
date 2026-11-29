@@ -1,0 +1,736 @@
+// The real backend (src/app/realbackend.h), task 63 with tasks 36 and 37,
+// offline: the synthetic builds of tests/install served by the local test
+// server of tests/net with a fake Unity release API and package (tests/unity),
+// whose Linux player is a small shell script standing in for the game. The
+// script records what it was started with (its environment, its arguments,
+// the game's options file) into the game's own home, then runs until it is
+// stopped, or fails at once when FAKE_GAME=fail.
+//
+// Every check is made from outside the backend: the files on disk (MD5s of
+// the installed files, the settings file, the options file the game saw),
+// the server's request log, the process table, and the real window (Main.qml)
+// for the first journey, driven by its buttons.
+
+#include "backend.h"
+#include "gameoptions.h"
+#include "installlock.h"
+#include "installstate.h"
+#include "realbackend.h"
+#include "settingsfile.h"
+#include "syntheticbuild.h"
+#include "testpackages.h"
+#include "testserver.h"
+#include "theme.h"
+#include "translator.h"
+#include "window.h"
+
+#include <QCryptographicHash>
+#include <QDirIterator>
+#include <QGuiApplication>
+#include <QJsonDocument>
+#include <QProcess>
+#include <QQmlComponent>
+#include <QQmlEngine>
+#include <QQuickItem>
+#include <QQuickWindow>
+#include <QRandomGenerator>
+#include <QSignalSpy>
+#include <QTemporaryDir>
+#include <QtTest>
+
+#include <csignal>
+#include <sys/stat.h>
+
+using namespace tavern;
+using namespace tavern::test;
+using tavern::app::Backend;
+using tavern::app::RealBackend;
+using tavern::app::Settings;
+using tavern::app::SettingsValues;
+
+namespace {
+
+constexpr char unityVersion[] = "6000.3.11f1";
+
+QByteArray randomBytes(qsizetype size, quint32 seed)
+{
+    QByteArray data(size, Qt::Uninitialized);
+    QRandomGenerator generator(seed);
+    for (char &byte : data)
+        byte = char(generator.bounded(256));
+    return data;
+}
+
+QByteArray readFile(const QString &path)
+{
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+}
+
+bool writeFile(const QString &path, const QByteArray &bytes)
+{
+    QDir().mkpath(QFileInfo(path).absolutePath());
+    QFile file(path);
+    return file.open(QIODevice::WriteOnly | QIODevice::Truncate) && file.write(bytes) == bytes.size();
+}
+
+QString md5Hex(const QByteArray &bytes)
+{
+    return QString::fromLatin1(QCryptographicHash::hash(bytes, QCryptographicHash::Md5).toHex());
+}
+
+bool processAlive(qint64 pid)
+{
+    return pid > 0 && ::kill(pid_t(pid), 0) == 0;
+}
+
+net::Settings quick()
+{
+    using namespace std::chrono_literals;
+    net::Settings settings;
+    settings.parallel = 4;
+    settings.connectTimeout = 2000ms;
+    settings.stallTimeout = 2000ms;
+    settings.retries = 1;
+    settings.retryDelay = 10ms;
+    settings.maxRetryDelay = 20ms;
+    settings.retryJitter = 0;
+    settings.progressInterval = 0ms;
+    return settings;
+}
+
+// The game: records how it was started, then stays up (or fails at once).
+const QByteArray fakeGame = R"(#!/bin/sh
+out="$HOME/fake-game"
+mkdir -p "$out"
+env | sort > "$out/env"
+printf '%s\n' "$0" "$@" > "$out/args"
+cat "$HOME/Library/Preferences/Blizzard/Hearthstone/options.txt" > "$out/options" 2>/dev/null
+if [ "$FAKE_GAME" = fail ]; then
+    echo "fake game: failing at once"
+    exit 3
+fi
+echo "fake game: running"
+exec sleep 120
+)";
+
+QList<CpioItem> gamePlayerItems()
+{
+    QList<CpioItem> items = playerItems("G");
+    for (CpioItem &item : items) {
+        if (item.name == "./Variations/linux64_player_nondevelopment_mono/LinuxPlayer")
+            item.data = fakeGame;
+        if (item.name == "./Variations/linux64_player_nondevelopment_mono/Data/MonoBleedingEdge/etc/mono/config")
+            item.data = "<?xml version=\"1.0\"?>\n<configuration>\n</configuration>\n";
+    }
+    return items;
+}
+
+const QString &standIns()
+{
+    static const QString dir = [] {
+        const QString found = builtStandIns();
+        if (found.isEmpty())
+            qFatal("no built stand-ins: run bin/build (it makes <build>/stubs) or set TAVERN_STUBS_DIR");
+        return found;
+    }();
+    return dir;
+}
+
+QList<SyntheticFile> firstFiles()
+{
+    const auto covered = coveredImport(standIns());
+    if (!covered)
+        qFatal("the built stand-ins export nothing");
+    return {
+        {"Hearthstone.app/Contents/Resources/Data/globalgamemanagers", serializedFile(unityVersion, 3000)},
+        {"Hearthstone.app/Contents/Resources/Data/Managed/Assembly-CSharp.dll", managedAssembly({*covered}, 20000)},
+        {"Hearthstone.app/Contents/Resources/PlayerIcon.icns", icnsWith(QByteArray("\x89PNG\r\n\x1a\n", 8) + QByteArray(300, 'p'))},
+        {"Data/OSX/cards0.unity3d", randomBytes(400000, 3)},
+        {"Data/OSX/cards1.unity3d", randomBytes(70000, 4)},
+        {"Strings/enUS/GLOBAL.txt", "GLOBAL_OK\tOK\n", {"OSX", "enUS", "Production"}, true},
+    };
+}
+
+QList<SyntheticFile> secondFiles()
+{
+    QList<SyntheticFile> files = firstFiles();
+    files[4].content = randomBytes(90000, 40);
+    files.append({"Data/OSX/new.unity3d", randomBytes(60000, 41)});
+    return files;
+}
+
+// One test's world: the server with both builds ready, a temporary root
+// holding everything a user's Tavern would write.
+struct World {
+    TestServer server;
+    QTemporaryDir root;
+    SyntheticBuild first;
+    SyntheticBuild second;
+
+    World()
+    {
+        if (!server.listen() || !root.isValid())
+            qFatal("no test server or temporary directory");
+        first = makeBuild(firstFiles(), QStringLiteral("1.0.0.100"), 100);
+        second = makeBuild(secondFiles(), QStringLiteral("1.0.1.101"), 101, &first);
+        serveBuild(server, first);
+        const QByteArray package = playerPackage(gamePlayerItems());
+        const QByteArray packagePath =
+            "/download_unity/0123456789ab/MacEditorTargetInstaller/UnitySetup-Linux-Mono-Support-for-Editor-" + QByteArray(unityVersion) + ".pkg";
+        server.route("/unity/editor/release/v1/releases?version=" + QByteArray(unityVersion),
+                     Script{200, apiAnswer(QLatin1String(unityVersion), server.base().toString() + QString::fromLatin1(packagePath),
+                                           package.size(), QCryptographicHash::hash(package, QCryptographicHash::Md5))});
+        server.route(packagePath, Script{200, package});
+    }
+
+    QString game() const { return root.filePath(QStringLiteral("data/tavern/hearthstone")); }
+    QString home() const { return root.filePath(QStringLiteral("data/tavern/game-home")); }
+    QString settingsPath() const { return root.filePath(QStringLiteral("config/tavern/settings.json")); }
+    QString record() const { return home() + QStringLiteral("/fake-game"); }
+
+    RealBackend::Options options() const
+    {
+        RealBackend::Options options;
+        options.settingsPath = settingsPath();
+        options.locations.gameDirectory = game();
+        options.locations.store = root.filePath(QStringLiteral("cache/store"));
+        options.locations.gameHome = home();
+        options.locations.standIns = standIns();
+        options.patchService = {server.base()};
+        options.cdnMirrors = {server.base()};
+        options.unityApi = server.base();
+        options.unityAllowHttp = true;
+        options.network = quick();
+        options.checkNetwork = quick();
+        options.earlyExitMs = 1500;
+        options.stopGrace = std::chrono::milliseconds(2000);
+        options.pollMs = 100;
+        return options;
+    }
+
+    std::unique_ptr<RealBackend> backend() const
+    {
+        auto made = std::make_unique<RealBackend>(options());
+        made->begin();
+        return made;
+    }
+
+    // A saved login: the token file in the game directory (src/game reads
+    // presence from its size alone; the fake game never decrypts it).
+    bool logIn() const { return writeFile(game() + QStringLiteral("/token"), QByteArray(32, 't')); }
+
+    void failPatchService()
+    {
+        server.route("/hsb/versions", Script{.status = 503});
+    }
+};
+
+bool hasKind(const QList<Backend::InstallState> &seen, Backend::InstallState state)
+{
+    return seen.contains(state);
+}
+
+// Waits until the backend is done with its jobs.
+bool settled(RealBackend &backend)
+{
+    QElapsedTimer clock;
+    clock.start();
+    while (clock.elapsed() < 20000) {
+        QTest::qWait(20);
+        if (backend.installState() != Backend::InstallState::Unknown && backend.installState() != Backend::InstallState::Installing &&
+            backend.installState() != Backend::InstallState::Verifying &&
+            (backend.gameState() == Backend::GameState::Stopped || backend.gameState() == Backend::GameState::Running))
+            return true;
+    }
+    return false;
+}
+
+void stopGame(RealBackend &backend)
+{
+    QVERIFY(backend.run(Backend::Action::Stop));
+    QTRY_COMPARE_WITH_TIMEOUT(backend.gameState(), Backend::GameState::Stopped, 10000);
+}
+
+// The real window on a backend, offscreen, reading nothing of the user's.
+struct Window {
+    QTemporaryDir dir;
+    std::unique_ptr<app::Theme> theme;
+    std::unique_ptr<app::Translator> translator;
+    std::unique_ptr<QQmlEngine> engine;
+    std::unique_ptr<QObject> object;
+    QQuickWindow *window = nullptr;
+
+    bool load(Backend &backend)
+    {
+        writeFile(dir.path() + "/language", "en\n");
+        QDir().mkpath(dir.path() + "/current");
+        theme = std::make_unique<app::Theme>(dir.path() + "/current");
+        translator = std::make_unique<app::Translator>(dir.path() + "/language");
+        engine = std::make_unique<QQmlEngine>();
+        app::prepareEngine(*engine, backend, *theme, *translator);
+        QQmlComponent component(engine.get(), QUrl(app::mainQmlUrl));
+        object.reset(component.create());
+        window = qobject_cast<QQuickWindow *>(object.get());
+        if (!window)
+            qWarning().noquote() << component.errorString();
+        return window && QTest::qWaitForWindowExposed(window);
+    }
+    ~Window()
+    {
+        object.reset();
+        engine.reset();
+    }
+    QQuickItem *item(const char *name) const
+    {
+        QList<QQuickItem *> pending{window->contentItem()};
+        while (!pending.isEmpty()) {
+            QQuickItem *next = pending.takeLast();
+            if (next->objectName() == QLatin1String(name))
+                return next;
+            pending.append(next->childItems());
+        }
+        return nullptr;
+    }
+    QString text(const char *name) const
+    {
+        QQuickItem *found = item(name);
+        return found ? found->property("text").toString() : QStringLiteral("<no %1>").arg(QLatin1String(name));
+    }
+    void click(const char *name)
+    {
+        QTest::qWait(30);
+        QQuickItem *target = item(name);
+        QVERIFY2(target, name);
+        const QPointF centre = target->mapToScene(QPointF(target->width() / 2, target->height() / 2));
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, centre.toPoint());
+    }
+};
+
+} // namespace
+
+class RealBackendTests : public QObject {
+    Q_OBJECT
+
+private slots:
+    // The whole way through the real window: install, check the files,
+    // an update appearing, installed before Play, the game started with the
+    // settings, stopped again.
+    void fromInstallToPlayThroughTheWindow()
+    {
+        World world;
+        auto backend = world.backend();
+        Window window;
+        QVERIFY(window.load(*backend));
+        QTRY_COMPARE_WITH_TIMEOUT(backend->installState(), Backend::InstallState::NotInstalled, 10000);
+        // The start-up check asked the patch service (task 36, criterion 1).
+        QTRY_COMPARE_WITH_TIMEOUT(backend->availableVersion(), QString("1.0.0.100"), 10000);
+        QCOMPARE(window.text("headline"), QString("Welcome to Tavern"));
+        QCOMPARE(window.text("primaryButton"), QString("Install"));
+
+        // Install with the window's own button; the progress reaches it.
+        QList<double> fractions;
+        connect(backend.get(), &Backend::progressChanged, this, [&] { fractions.append(backend->fraction()); });
+        window.click("primaryButton");
+        QTRY_COMPARE(backend->installState(), Backend::InstallState::Installing);
+        QTRY_COMPARE_WITH_TIMEOUT(backend->installState(), Backend::InstallState::Installed, 20000);
+        QCOMPARE(backend->errorKind(), Backend::ErrorKind::NoError);
+        QCOMPARE(backend->installedVersion(), QString("1.0.0.100"));
+        QVERIFY2(std::any_of(fractions.begin(), fractions.end(), [](double f) { return f > 0; }), "no progress reached the window");
+        for (const SyntheticFile &file : world.first.files)
+            if (file.path.startsWith("Data/"))
+                QCOMPARE(md5Hex(readFile(world.game() + "/" + QString::fromUtf8(file.path))), md5Hex(file.content));
+        QTRY_COMPARE(window.text("headline"), QString("Log in to play"));
+
+        // A damaged file, found and repaired by "Check files".
+        const QString damaged = world.game() + "/Data/OSX/cards1.unity3d";
+        QByteArray bytes = readFile(damaged);
+        bytes[100] = char(bytes[100] ^ 0x55);
+        QVERIFY(QFile::remove(damaged));
+        QVERIFY(writeFile(damaged, bytes));
+        QVERIFY(backend->run(Backend::Action::Verify));
+        QCOMPARE(backend->installState(), Backend::InstallState::Verifying);
+        QTRY_COMPARE_WITH_TIMEOUT(backend->installState(), Backend::InstallState::Installed, 20000);
+        QCOMPARE(backend->errorKind(), Backend::ErrorKind::NoError);
+        QCOMPARE(md5Hex(readFile(damaged)), md5Hex(world.first.files[4].content));
+
+        // A login saved elsewhere shows up by itself.
+        QVERIFY(world.logIn());
+        QTRY_COMPARE(backend->loginState(), Backend::LoginState::LoggedIn);
+        QTRY_COMPARE(window.text("primaryButton"), QString("Play"));
+
+        // Task 37: the start's settings.
+        Settings &settings = *backend->settings();
+        QVERIFY(settings.change(Settings::Field::CommandPrefix, "env TAVERN_PREFIXED=yes").ok());
+        QVERIFY(settings.change(Settings::Field::Environment, "# the fake game's mode\nFAKE_GAME=run\nEXTRA_ONE=1").ok());
+        QVERIFY(settings.change(Settings::Field::GraphicsQuality, int(SettingsValues::GraphicsQuality::Medium)).ok());
+        QVERIFY(settings.change(Settings::Field::FrameRateLimit, 60).ok());
+        QVERIFY(settings.change(Settings::Field::VSync, false).ok());
+        QTRY_COMPARE(settings.saveCount(), 5);
+
+        // An update appears after the start-up check; Play installs it first
+        // (task 36, criterion 2), then starts the game.
+        serveBuild(world.server, world.second);
+        QList<Backend::InstallState> seen;
+        connect(backend.get(), &Backend::stateChanged, this, [&] { seen.append(backend->installState()); });
+        window.click("primaryButton");
+        QTRY_COMPARE_WITH_TIMEOUT(backend->gameState(), Backend::GameState::Running, 30000);
+        QVERIFY2(hasKind(seen, Backend::InstallState::Installing), "Play did not install the update first");
+        QCOMPARE(backend->installedVersion(), QString("1.0.1.101"));
+        QCOMPARE(md5Hex(readFile(world.game() + "/Data/OSX/new.unity3d")), md5Hex(world.second.files.last().content));
+        QTRY_COMPARE(window.text("headline"), QString("Hearthstone is running"));
+
+        QTRY_VERIFY(QFileInfo::exists(world.record() + "/options"));
+        const QByteArray env = readFile(world.record() + "/env");
+        QVERIFY2(env.contains("\nTAVERN_PREFIXED=yes\n"), env.constData());
+        QVERIFY(env.contains("\nEXTRA_ONE=1\n"));
+        QVERIFY(env.contains("\nFAKE_GAME=run\n"));
+        QVERIFY(env.contains("\nHOME=" + world.home().toUtf8() + "\n"));
+        const QByteArray options = readFile(world.record() + "/options");
+        QVERIFY2(options.contains("graphicsquality=1\n"), options.constData());
+        QVERIFY(options.contains("targetframerate=60\n"));
+        QVERIFY(options.contains("vsync=0\n"));
+        // The game runs under the game directory's lock.
+        const auto holder = launch::currentLockHolder(world.game());
+        QVERIFY(holder);
+        QCOMPARE(holder->purpose, launch::LockPurpose::Play);
+        QCOMPARE(holder->gamePid, backend->gameProcessId());
+
+        window.click("primaryButton");
+        QTRY_COMPARE_WITH_TIMEOUT(backend->gameState(), Backend::GameState::Stopped, 10000);
+        QCOMPARE(backend->errorKind(), Backend::ErrorKind::NoError);
+        QTRY_VERIFY(!launch::currentLockHolder(world.game()));
+    }
+
+    // A server that cannot be reached is a Network error the window offers
+    // to try again; trying again after the network is back installs.
+    void aNetworkFailureIsShownWithRetry()
+    {
+        World world;
+        world.failPatchService();
+        auto backend = world.backend();
+        Window window;
+        QVERIFY(window.load(*backend));
+        QTRY_COMPARE_WITH_TIMEOUT(backend->installState(), Backend::InstallState::NotInstalled, 10000);
+        QVERIFY(settled(*backend));
+        // A failed check at start is not an error the user must dismiss.
+        QCOMPARE(backend->errorKind(), Backend::ErrorKind::NoError);
+        QCOMPARE(backend->availableVersion(), QString());
+
+        QVERIFY(backend->run(Backend::Action::Install));
+        QTRY_COMPARE_WITH_TIMEOUT(backend->errorKind(), Backend::ErrorKind::Network, 20000);
+        QCOMPARE(backend->installState(), Backend::InstallState::NotInstalled);
+        QVERIFY2(backend->errorMessage().contains("versions"), qPrintable(backend->errorMessage()));
+        QTRY_COMPARE(window.text("primaryButton"), QString("Try again"));
+        QVERIFY(window.item("errorPanel")->isVisible());
+        QVERIFY(!QFileInfo::exists(world.game()));
+
+        serveBuild(world.server, world.first);
+        window.click("primaryButton");
+        QTRY_COMPARE_WITH_TIMEOUT(backend->installState(), Backend::InstallState::Installed, 20000);
+        QCOMPARE(backend->errorKind(), Backend::ErrorKind::NoError);
+    }
+
+    // Cancel in the middle of a download: the game directory is as before
+    // (absent), no error is shown, and the next install finishes.
+    void cancelMidInstall()
+    {
+        World world;
+        for (auto it = world.first.archives.cbegin(); it != world.first.archives.cend(); ++it)
+            world.server.route(it.key(), Script{.body = it.value(), .trickleIntervalMs = 10, .trickleBytes = 2048});
+        auto backend = world.backend();
+        QTRY_COMPARE_WITH_TIMEOUT(backend->installState(), Backend::InstallState::NotInstalled, 10000);
+        QVERIFY(backend->run(Backend::Action::Install));
+        QTRY_VERIFY_WITH_TIMEOUT(backend->bytesDone() > 0, 20000);
+        // The window's thread is free while the engine downloads.
+        QElapsedTimer responsive;
+        responsive.start();
+        QTest::qWait(50);
+        QVERIFY(responsive.elapsed() < 1000);
+        QVERIFY(backend->run(Backend::Action::Cancel));
+        QTRY_COMPARE_WITH_TIMEOUT(backend->installState(), Backend::InstallState::NotInstalled, 10000);
+        QCOMPARE(backend->errorKind(), Backend::ErrorKind::NoError);
+        QVERIFY(!QFileInfo::exists(world.game()));
+
+        serveBuild(world.server, world.first);
+        QVERIFY(backend->run(Backend::Action::Install));
+        QTRY_COMPARE_WITH_TIMEOUT(backend->installState(), Backend::InstallState::Installed, 20000);
+    }
+
+    // Settings reach the disk atomically, come back after a restart, keep
+    // keys Tavern does not know, and an unreadable file waits for the user.
+    void settingsPersistAcrossARestart()
+    {
+        World world;
+        QVERIFY(writeFile(world.settingsPath(), R"({"format": 1, "illustration": "table", "fromTheFuture": {"x": 7}})"));
+        {
+            auto backend = world.backend();
+            QTRY_COMPARE(backend->settings()->illustration(), QString("table"));
+            Settings &settings = *backend->settings();
+            QVERIFY(settings.change(Settings::Field::CloseOnLaunch, true).ok());
+            QVERIFY(settings.change(Settings::Field::Environment, "DXVK_HUD=fps").ok());
+            QVERIFY(settings.change(Settings::Field::UpdateBeforePlaying, false).ok());
+            QTRY_COMPARE(settings.saveCount(), 3);
+            QCOMPARE(settings.saveState(), Settings::SaveState::Saved);
+            QTRY_VERIFY(backend->idle() || backend->installState() != Backend::InstallState::Unknown);
+        }
+        const QJsonObject saved = QJsonDocument::fromJson(readFile(world.settingsPath())).object();
+        QCOMPARE(saved.value("closeOnLaunch").toBool(), true);
+        QCOMPARE(saved.value("fromTheFuture").toObject().value("x").toInt(), 7);
+        QCOMPARE(QFileInfo(world.settingsPath()).permissions() & (QFile::ReadOther | QFile::ReadGroup), QFileDevice::Permissions{});
+        {
+            auto backend = world.backend();
+            QTRY_COMPARE(backend->settings()->closeOnLaunch(), true);
+            QCOMPARE(backend->settings()->environment(), QString("DXVK_HUD=fps"));
+            QCOMPARE(backend->settings()->updateBeforePlaying(), false);
+            QCOMPARE(backend->settings()->illustration(), QString("table"));
+        }
+        // A broken file: defaults, and nothing written until the user says.
+        const QByteArray broken = R"({"format": 1, "region": "mars"})";
+        QVERIFY(writeFile(world.settingsPath(), broken));
+        auto backend = world.backend();
+        QTRY_COMPARE(backend->settings()->saveState(), Settings::SaveState::Unreadable);
+        QVERIFY2(backend->settings()->saveError().contains("region"), qPrintable(backend->settings()->saveError()));
+        QVERIFY(backend->settings()->change(Settings::Field::Firelight, false).ok());
+        QTest::qWait(200);
+        QCOMPARE(readFile(world.settingsPath()), broken);
+        // The real write ends later, on the file thread.
+        QVERIFY(!backend->settings()->replaceUnreadable());
+        QTRY_COMPARE(backend->settings()->saveState(), Settings::SaveState::Saved);
+        QCOMPARE(QJsonDocument::fromJson(readFile(world.settingsPath())).object().value("firelight").toBool(true), false);
+    }
+
+    // Task 36, criterion 3: with the patch service gone, Play starts the
+    // installed game; with "update before playing" off nothing is asked.
+    void noNetworkDoesNotKeepTheGameFromStarting()
+    {
+        World world;
+        auto backend = world.backend();
+        QTRY_COMPARE_WITH_TIMEOUT(backend->installState(), Backend::InstallState::NotInstalled, 10000);
+        QVERIFY(backend->run(Backend::Action::Install));
+        QTRY_COMPARE_WITH_TIMEOUT(backend->installState(), Backend::InstallState::Installed, 20000);
+        QVERIFY(world.logIn());
+        QTRY_COMPARE(backend->loginState(), Backend::LoginState::LoggedIn);
+
+        world.failPatchService();
+        const int asked = world.server.hitCount("/hsb/versions");
+        QVERIFY(backend->run(Backend::Action::Play));
+        QTRY_COMPARE_WITH_TIMEOUT(backend->gameState(), Backend::GameState::Running, 20000);
+        QVERIFY(world.server.hitCount("/hsb/versions") > asked);
+        QCOMPARE(backend->errorKind(), Backend::ErrorKind::NoError);
+        stopGame(*backend);
+
+        // Off: a newer build is served, but Play does not look for it.
+        serveBuild(world.server, world.second);
+        QVERIFY(backend->settings()->change(Settings::Field::UpdateBeforePlaying, false).ok());
+        const int before = world.server.hitCount("/hsb/versions");
+        QVERIFY(backend->run(Backend::Action::Play));
+        QTRY_COMPARE_WITH_TIMEOUT(backend->gameState(), Backend::GameState::Running, 20000);
+        QCOMPARE(world.server.hitCount("/hsb/versions"), before);
+        QCOMPARE(backend->installedVersion(), QString("1.0.0.100"));
+        stopGame(*backend);
+    }
+
+    // A start that fails at once is a Launch error with the end of the
+    // game's output; the lock is let go.
+    void aFailedStartShowsTheLogTail()
+    {
+        World world;
+        auto backend = world.backend();
+        QTRY_COMPARE_WITH_TIMEOUT(backend->installState(), Backend::InstallState::NotInstalled, 10000);
+        QVERIFY(backend->run(Backend::Action::Install));
+        QTRY_COMPARE_WITH_TIMEOUT(backend->installState(), Backend::InstallState::Installed, 20000);
+        QVERIFY(world.logIn());
+        QTRY_COMPARE(backend->loginState(), Backend::LoginState::LoggedIn);
+        QVERIFY(backend->settings()->change(Settings::Field::Environment, "FAKE_GAME=fail").ok());
+        QVERIFY(backend->run(Backend::Action::Play));
+        QTRY_COMPARE_WITH_TIMEOUT(backend->errorKind(), Backend::ErrorKind::Launch, 20000);
+        QCOMPARE(backend->gameState(), Backend::GameState::Stopped);
+        QVERIFY2(backend->errorMessage().contains("fake game: failing at once"), qPrintable(backend->errorMessage()));
+        QVERIFY(backend->errorMessage().contains("status 3"));
+        QTRY_VERIFY(!launch::currentLockHolder(world.game()));
+        // Without a token the start is refused before anything runs.
+        backend->dismissError();
+        QVERIFY(backend->run(Backend::Action::LogOut));
+        QTRY_COMPARE(backend->loginState(), Backend::LoginState::LoggedOut);
+        QVERIFY(!QFileInfo::exists(world.game() + "/token"));
+    }
+
+    // Another Tavern installing the folder: Busy, with "Try again".
+    void aHeldLockIsBusy()
+    {
+        World world;
+        auto backend = world.backend();
+        QTRY_COMPARE_WITH_TIMEOUT(backend->installState(), Backend::InstallState::NotInstalled, 10000);
+        auto held = launch::InstallLock::acquire(world.game(), launch::LockPurpose::Install, QStringLiteral("tavern install"));
+        QVERIFY(held);
+        QVERIFY(backend->run(Backend::Action::Install));
+        QTRY_COMPARE_WITH_TIMEOUT(backend->errorKind(), Backend::ErrorKind::Busy, 10000);
+        QVERIFY2(backend->errorMessage().contains("tavern install"), qPrintable(backend->errorMessage()));
+        held.value().release();
+        QVERIFY(backend->run(Backend::Action::Install));
+        QTRY_COMPARE_WITH_TIMEOUT(backend->installState(), Backend::InstallState::Installed, 20000);
+    }
+
+    // Quitting Tavern leaves the game running and the folder locked; the
+    // next Tavern shows it as running and can stop it.
+    void theGameOutlivesTavern()
+    {
+        World world;
+        qint64 pid = 0;
+        {
+            auto backend = world.backend();
+            QTRY_COMPARE_WITH_TIMEOUT(backend->installState(), Backend::InstallState::NotInstalled, 10000);
+            QVERIFY(backend->run(Backend::Action::Install));
+            QTRY_COMPARE_WITH_TIMEOUT(backend->installState(), Backend::InstallState::Installed, 20000);
+            QVERIFY(world.logIn());
+            QTRY_COMPARE(backend->loginState(), Backend::LoginState::LoggedIn);
+            QVERIFY(backend->run(Backend::Action::Play));
+            QTRY_COMPARE_WITH_TIMEOUT(backend->gameState(), Backend::GameState::Running, 20000);
+            pid = backend->gameProcessId();
+            QVERIFY(processAlive(pid));
+        }
+        QVERIFY2(processAlive(pid), "quitting Tavern stopped the game");
+        const auto holder = launch::currentLockHolder(world.game());
+        QVERIFY(holder);
+        QCOMPARE(holder->gamePid, pid);
+
+        auto backend = world.backend();
+        QTRY_COMPARE_WITH_TIMEOUT(backend->gameState(), Backend::GameState::Running, 10000);
+        QCOMPARE(backend->gameProcessId(), pid);
+        QVERIFY(!backend->allows(Backend::Action::Verify));
+        stopGame(*backend);
+        QTRY_VERIFY(!processAlive(pid));
+    }
+
+    // The options file rules of src/game/gameoptions.h: only changed
+    // settings are written, the player's own change in the game stays,
+    // unknown lines and their order stay, "game decides" removes the key.
+    void gameOptionsRespectThePlayersChoice()
+    {
+        QTemporaryDir root;
+        const game::GameDirectories dirs = game::gameDirectoriesUnder(root.path());
+        const QString path = game::optionsFilePath(dirs);
+        QVERIFY(writeFile(path, "# mine\nTargetFrameRate=11\nsoundvolume=0.5\ngraphicsquality=2\n"));
+        using O = game::GameOption;
+        // First start, everything at Tavern's defaults: the quality the file
+        // names stays, nothing else is written.
+        QList<game::WantedOption> wanted{{O::GraphicsQuality, 0, true}, {O::FrameRateLimit, std::nullopt, true}, {O::VSync, 1, true}};
+        auto applied = game::applyGameOptions(dirs, wanted);
+        QVERIFY(applied);
+        QCOMPARE(readFile(path), QByteArray("# mine\nTargetFrameRate=11\nsoundvolume=0.5\ngraphicsquality=2\n"));
+        // Chosen in Tavern: written in place and at the end.
+        wanted = {{O::GraphicsQuality, 1, false}, {O::FrameRateLimit, 144, false}, {O::VSync, 0, false}};
+        QVERIFY(game::applyGameOptions(dirs, wanted));
+        QCOMPARE(readFile(path),
+                 QByteArray("# mine\nTargetFrameRate=11\nsoundvolume=0.5\ngraphicsquality=1\ntargetframerate=144\nvsync=0\n"));
+        // The player changes the quality in the game; Tavern's unchanged
+        // setting leaves it alone.
+        QVERIFY(writeFile(path, "# mine\nTargetFrameRate=11\nsoundvolume=0.5\ngraphicsquality=2\ntargetframerate=144\nvsync=0\n"));
+        QVERIFY(game::applyGameOptions(dirs, wanted));
+        QVERIFY(readFile(path).contains("graphicsquality=2\n"));
+        // "Game decides" removes the key and nothing else.
+        wanted[1] = {O::FrameRateLimit, std::nullopt, true};
+        QVERIFY(game::applyGameOptions(dirs, wanted));
+        QCOMPARE(readFile(path), QByteArray("# mine\nTargetFrameRate=11\nsoundvolume=0.5\ngraphicsquality=2\nvsync=0\n"));
+        // A quality removed from the file comes back (doc-8 F7).
+        QVERIFY(writeFile(path, "soundvolume=0.5\n"));
+        QVERIFY(game::applyGameOptions(dirs, wanted));
+        QVERIFY(readFile(path).contains("graphicsquality=1\n"));
+        QVERIFY(readFile(path).contains("vsync=0\n"));
+    }
+
+    // The login seam: until src/login is wired in, "Log in" says that
+    // logging in is not there yet, and a token saved elsewhere counts.
+    void theLoginPlaceholderSaysSo()
+    {
+        World world;
+        auto backend = world.backend();
+        Window window;
+        QVERIFY(window.load(*backend));
+        QTRY_COMPARE_WITH_TIMEOUT(backend->installState(), Backend::InstallState::NotInstalled, 10000);
+        QVERIFY(!backend->loginAvailable());
+        QVERIFY(backend->run(Backend::Action::LogIn));
+        QTRY_COMPARE(backend->errorKind(), Backend::ErrorKind::Login);
+        QCOMPARE(backend->loginState(), Backend::LoginState::LoggedOut);
+        QTRY_COMPARE(window.text("errorTitle"), QString("Logging in from Tavern is not available yet."));
+        QVERIFY(window.item("loginSlot"));
+        QVERIFY(!window.item("loginSlot")->isVisible());
+        QVERIFY(world.logIn());
+        QTRY_COMPARE(backend->loginState(), Backend::LoginState::LoggedIn);
+    }
+
+    // `tavern status`, the command behind the window's version check.
+    void theStatusCommandSaysWhatTheWindowShows()
+    {
+        World world;
+        const auto status = [&world](const QStringList &extra) {
+            QProcess tavern;
+            tavern.start(QStringLiteral(TAVERN_BINARY), QStringList{"status", "--game-dir", world.game(), "--patch-url",
+                                                                     world.server.base().toString(), "--json"} + extra);
+            // The server answers from this thread's event loop.
+            QElapsedTimer clock;
+            clock.start();
+            while (tavern.state() != QProcess::NotRunning && clock.elapsed() < 20000)
+                QTest::qWait(20);
+            return QJsonDocument::fromJson(tavern.readAllStandardOutput()).object();
+        };
+        QJsonObject report = status({});
+        QCOMPARE(report.value("installed").toBool(true), false);
+        QCOMPARE(report.value("available").toObject().value("version").toString(), QString("1.0.0.100"));
+        {
+            auto backend = world.backend();
+            QTRY_COMPARE_WITH_TIMEOUT(backend->installState(), Backend::InstallState::NotInstalled, 10000);
+            QVERIFY(backend->run(Backend::Action::Install));
+            QTRY_COMPARE_WITH_TIMEOUT(backend->installState(), Backend::InstallState::Installed, 20000);
+        }
+        serveBuild(world.server, world.second);
+        report = status({});
+        QCOMPARE(report.value("version").toString(), QString("1.0.0.100"));
+        QCOMPARE(report.value("updateAvailable").toBool(), true);
+        world.failPatchService();
+        report = status({});
+        QCOMPARE(report.value("updateAvailable").toBool(true), false);
+        QCOMPARE(report.value("versionError").toObject().value("kind").toString(), QString("network"));
+        report = status({"--offline"});
+        QVERIFY(!report.contains("versionError"));
+        QCOMPARE(report.value("installed").toBool(), true);
+    }
+
+    // Default places follow XDG, each overridable.
+    void locationsFollowXdg()
+    {
+        const QByteArray config = qgetenv("XDG_CONFIG_HOME"), data = qgetenv("XDG_DATA_HOME"), cache = qgetenv("XDG_CACHE_HOME");
+        qputenv("XDG_CONFIG_HOME", "/x/config");
+        qputenv("XDG_DATA_HOME", "/x/data");
+        qputenv("XDG_CACHE_HOME", "relative/is/ignored");
+        const app::Locations locations = app::defaultLocations();
+        QCOMPARE(app::defaultSettingsPath(), QString("/x/config/tavern/settings.json"));
+        QCOMPARE(locations.gameDirectory, QString("/x/data/tavern/hearthstone"));
+        QCOMPARE(locations.gameHome, QString("/x/data/tavern/game-home"));
+        QCOMPARE(locations.store, QDir::homePath() + "/.cache/tavern/store");
+        const app::Locations merged = app::mergedLocations(locations, app::Locations{"/games/hs", {}, {}, {}});
+        QCOMPARE(merged.gameDirectory, QString("/games/hs"));
+        QCOMPARE(merged.gameHome, locations.gameHome);
+        qputenv("XDG_CONFIG_HOME", config);
+        qputenv("XDG_DATA_HOME", data);
+        qputenv("XDG_CACHE_HOME", cache);
+    }
+};
+
+int main(int argc, char **argv)
+{
+    // Nothing reaches the desktop this runs from.
+    qputenv("QT_QPA_PLATFORM", "offscreen");
+    qputenv("QT_QUICK_BACKEND", "software");
+    qunsetenv("QT_QPA_PLATFORMTHEME");
+    qunsetenv("QT_STYLE_OVERRIDE");
+    qunsetenv("QT_IM_MODULE");
+    qunsetenv("QT_SCALE_FACTOR");
+    QGuiApplication app(argc, argv);
+    RealBackendTests tests;
+    QTEST_SET_MAIN_SOURCE_PATH
+    return QTest::qExec(&tests, argc, argv);
+}
+
+#include "tst_realbackend.moc"

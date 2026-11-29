@@ -4,11 +4,9 @@
 // the work, the window only shows its state and asks it to act).
 //
 // Backend holds what the window shows and decides which actions make sense
-// in that state; a subclass connects it to whatever does the work. Today that
-// is FakeBackend, driven by a script, for the tests and the screenshots. The
-// real one will run the engine's commands (install, verify, launch, login;
-// tasks 25-35) and translate their progress and results into the setters
-// below, so the QML does not change when it arrives.
+// in that state; a subclass connects it to whatever does the work:
+// RealBackend runs the engine's functions (install, verify, status, launch;
+// tasks 25-36), FakeBackend plays a script for the tests and screenshots.
 //
 // Assumptions about the engine, to be checked when the real backend is
 // written; each is the smallest thing the window needs:
@@ -33,7 +31,11 @@
 //  - Settings (task 39) are read when the backend starts: the backend calls
 //    settings()->load() with what it read, the 15 game locales and, when the
 //    file exists but cannot be read, why. Every accepted change is written
-//    through writeSettings(), which must replace the file atomically.
+//    through writeSettings(), which must replace the file atomically and
+//    may finish later (settingsWritten()).
+//
+// RealBackend (realbackend.h) is the subclass that does the work, through
+// the same functions the commands call; FakeBackend plays scripts.
 //  - Destroying the backend stops any running install or verify the safe way
 //    (as cancel does); whether the game outlives Tavern is the real
 //    backend's decision, the window only asks before quitting.
@@ -43,6 +45,7 @@
 #include <QList>
 #include <QObject>
 #include <QString>
+#include <QUrl>
 #include <QtGlobal>
 
 namespace tavern::app {
@@ -74,6 +77,20 @@ class Backend : public QObject {
     Q_PROPERTY(QString errorMessage READ errorMessage NOTIFY errorChanged)
 
     Q_PROPERTY(tavern::app::Settings *settings READ settings CONSTANT)
+
+    // The login seam (task 35). loginAvailable is false while Tavern has no
+    // way to log in (the placeholder); the window then explains instead of
+    // pretending a login failed. loginComponent is the QML item the window
+    // loads into its login slot while the state is LoggingIn (empty: none),
+    // with loginController as its "controller" property.
+    Q_PROPERTY(bool loginAvailable READ loginAvailable NOTIFY stateChanged)
+    Q_PROPERTY(QUrl loginComponent READ loginComponent NOTIFY stateChanged)
+    Q_PROPERTY(QObject *loginController READ loginController NOTIFY stateChanged)
+
+    // Whether the settings can reach the game: false when the game's
+    // options key for it is not known (src/game/gameoptions.h).
+    Q_PROPERTY(bool frameRateLimitSupported READ frameRateLimitSupported CONSTANT)
+    Q_PROPERTY(bool vsyncSupported READ vsyncSupported CONSTANT)
     // Tavern's own version, for the About block.
     Q_PROPERTY(QString tavernVersion READ tavernVersion CONSTANT)
 
@@ -97,6 +114,7 @@ public:
         Launch,      // the game did not start or ended at once
         Unsupported, // the servers publish something this Tavern cannot install
         Internal,    // anything else; a bug in Tavern
+        Busy,        // another Tavern installs, repairs or runs the game from the folder
     };
     Q_ENUM(ErrorKind)
 
@@ -134,6 +152,11 @@ public:
     QString errorMessage() const { return m_errorMessage; }
     Settings *settings() const { return m_settings; }
     virtual QString tavernVersion() const = 0;
+    virtual bool loginAvailable() const { return true; }
+    virtual QUrl loginComponent() const { return {}; }
+    virtual QObject *loginController() const { return nullptr; }
+    virtual bool frameRateLimitSupported() const { return true; }
+    virtual bool vsyncSupported() const { return true; }
 
     // The one next step towards playing in the current state.
     Action primaryAction() const;
@@ -163,9 +186,12 @@ protected:
     virtual void logOut() = 0;
     virtual void play() = 0;
     virtual void stop() = 0;
-    // Writes the settings; an empty string, or why it failed (in English,
-    // naming the file).
-    virtual QString writeSettings(const SettingsValues &values) = 0;
+    // Starts writing the settings; the subclass calls settingsWritten()
+    // with the result, at once or later.
+    virtual void writeSettings(const SettingsValues &values) = 0;
+    // An empty string, or why the write failed (in English, naming the
+    // file). One call per writeSettings(), in the same order.
+    void settingsWritten(const QString &error);
 
     // What the subclass reports. Each emits only on a real change.
     void setInstallState(InstallState state);

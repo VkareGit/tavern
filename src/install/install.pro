@@ -20,6 +20,7 @@ QMAKE_CXXFLAGS += -Wconversion -Wsign-conversion
 
 HEADERS += \
     $$PWD/filetree.h \
+    $$PWD/gamestatus.h \
     $$PWD/installcommands.h \
     $$PWD/installer.h \
     $$PWD/installstate.h \
@@ -27,6 +28,7 @@ HEADERS += \
 
 SOURCES += \
     $$PWD/filetree.cpp \
+    $$PWD/gamestatus.cpp \
     $$PWD/installcommands.cpp \
     $$PWD/installer.cpp \
     $$PWD/installstate.cpp \

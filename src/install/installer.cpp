@@ -37,6 +37,18 @@ namespace {
 constexpr char launchMarkerPath[] = "Bin/Hearthstone_Data/globalgamemanagers";
 constexpr qint64 maxMarkerBytes = 64 * 1024;
 
+// What a failed download says to the caller: a disk that refused a write
+// is Io, every other way the objects could not be had (the mirrors timed
+// out, refused, broke the transfer or sent the wrong bytes after every
+// retry) is Network, worth another run later.
+ErrorKind fetchFailureKind(const QList<FetchFailure> &failures)
+{
+    for (const FetchFailure &failure : failures)
+        if (failure.kind == net::NetError::FileError)
+            return ErrorKind::Io;
+    return ErrorKind::Network;
+}
+
 struct Paths {
     QString game;
     QString parent;
@@ -866,7 +878,7 @@ InstallOutcome Run::execute()
             if (fetched.cancelled || isCancelled(m_settings.cancel))
                 return failed(makeError(ErrorKind::Io, QStringLiteral("cancelled; the next run resumes")));
             if (!fetched.failures.isEmpty())
-                return failed(makeError(ErrorKind::Mismatch, QStringLiteral("%1 objects could not be downloaded; the first: %2 (%3)")
+                return failed(makeError(fetchFailureKind(fetched.failures), QStringLiteral("%1 objects could not be downloaded; the first: %2 (%3)")
                                                                  .arg(fetched.failures.size())
                                                                  .arg(toHex(fetched.failures.front().contentKey), fetched.failures.front().message)));
             if (!m_need.isEmpty())

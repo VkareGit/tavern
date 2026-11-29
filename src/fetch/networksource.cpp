@@ -17,6 +17,10 @@ Error fromOutcome(const net::Outcome &outcome, const QString &what)
     case net::NetError::TooLarge: kind = ErrorKind::TooLarge; break;
     case net::NetError::FileError: kind = ErrorKind::Io; break;
     case net::NetError::InvalidRequest: kind = ErrorKind::Malformed; break;
+    case net::NetError::Timeout:
+    case net::NetError::Stalled:
+    case net::NetError::Network:
+    case net::NetError::ServerError: kind = ErrorKind::Network; break;
     default: break;
     }
     return makeError(kind, QStringLiteral("%1: %2 (%3)").arg(what, outcome.message, net::nameOf(outcome.error)));

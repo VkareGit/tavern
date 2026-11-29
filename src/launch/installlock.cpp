@@ -284,6 +284,14 @@ void InstallLock::release()
     ::rmdir(QFile::encodeName(m_side).constData());
 }
 
+void InstallLock::leaveForGame()
+{
+    if (m_fd < 0)
+        return;
+    ::close(m_fd);
+    m_fd = -1;
+}
+
 std::optional<LockHolder> currentLockHolder(const QString &gameDir)
 {
     const QString path = lockPathOf(gameDir);

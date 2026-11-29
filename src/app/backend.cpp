@@ -9,7 +9,7 @@ Backend::Backend(QObject *parent)
     : QObject(parent),
       // The writer is only called after construction, when a change comes in,
       // so the virtual call reaches the subclass.
-      m_settings(new Settings([this](const SettingsValues &values) { return writeSettings(values); }, this))
+      m_settings(new Settings([this](const SettingsValues &values) { writeSettings(values); }, this))
 {
 }
 
@@ -158,6 +158,11 @@ void Backend::dismissError()
     m_errorKind = ErrorKind::NoError;
     m_errorMessage.clear();
     emit errorChanged();
+}
+
+void Backend::settingsWritten(const QString &error)
+{
+    m_settings->writeFinished(error);
 }
 
 void Backend::setInstallState(InstallState state)

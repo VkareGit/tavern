@@ -122,6 +122,7 @@ LaunchResult<LaunchSpec> buildLaunchSpec(const game::GameProfile &profile, const
     spec.environment = base.environment;
     spec.homeRoot = directories.home;
     spec.defaultLowGraphics = settings.defaultLowGraphics;
+    spec.gameOptions = settings.gameOptions;
 
     static const QRegularExpression variableName(QStringLiteral("^[A-Za-z_][A-Za-z0-9_]*$"));
     for (const QString &entry : settings.extraEnvironment) {
@@ -169,7 +170,7 @@ LaunchResult<LaunchSpec> buildLaunchSpec(const game::GameProfile &profile, const
     return spec;
 }
 
-LaunchResult<bool> prepareLaunch(const LaunchSpec &spec)
+LaunchResult<PreparedLaunch> prepareGame(const LaunchSpec &spec)
 {
     auto home = game::prepareGameHome(spec.homeRoot);
     if (!home)
@@ -177,12 +178,30 @@ LaunchResult<bool> prepareLaunch(const LaunchSpec &spec)
     const QString logDir = QFileInfo(spec.outputLog).absolutePath();
     if (!QDir().mkpath(logDir))
         return makeLaunchFailure(LaunchError::FileError, QStringLiteral("cannot create %1").arg(logDir));
+    PreparedLaunch prepared;
+    if (!spec.gameOptions.isEmpty()) {
+        auto applied = game::applyGameOptions(home.value(), spec.gameOptions);
+        if (!applied)
+            return makeLaunchFailure(LaunchError::FileError, applied.failure().message);
+        prepared.optionsChanged = applied->changed;
+        prepared.unsupported = applied->unsupported;
+        return prepared;
+    }
     if (!spec.defaultLowGraphics)
-        return false;
+        return prepared;
     auto quality = game::ensureDefaultGraphicsQuality(home.value());
     if (!quality)
         return makeLaunchFailure(LaunchError::FileError, quality.failure().message);
-    return quality.value() == game::GraphicsQualityChange::SetToLow;
+    prepared.graphicsSetToLow = quality.value() == game::GraphicsQualityChange::SetToLow;
+    return prepared;
+}
+
+LaunchResult<bool> prepareLaunch(const LaunchSpec &spec)
+{
+    auto prepared = prepareGame(spec);
+    if (!prepared)
+        return prepared.failure();
+    return prepared->graphicsSetToLow || !prepared->optionsChanged.isEmpty();
 }
 
 QString defaultGameHomeRoot()

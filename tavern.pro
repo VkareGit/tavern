@@ -1,8 +1,9 @@
 # The engine is a static library; the command line and the tests are thin
-# programs that link it, and the window will be one more such program later.
+# programs that link it. The window (src/app) is a library too, linked into
+# the same tavern program: `tavern` or `tavern open` opens it.
 TEMPLATE = subdirs
 
-SUBDIRS = engine net fetch unity game launch install cli tests
+SUBDIRS = engine net fetch unity game launch install app cli tests
 
 engine.subdir = src/engine
 net.subdir = src/net
@@ -17,7 +18,9 @@ launch.subdir = src/launch
 launch.depends = engine net unity game
 install.subdir = src/install
 install.depends = engine net fetch unity game launch
+app.subdir = src/app
+app.depends = engine net fetch unity game launch install
 cli.subdir = src/cli
-cli.depends = engine install launch
+cli.depends = engine install launch app
 tests.subdir = tests
-tests.depends = engine net fetch unity game launch install cli
+tests.depends = engine net fetch unity game launch install app cli

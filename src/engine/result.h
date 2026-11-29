@@ -39,6 +39,10 @@ enum class ErrorKind : quint8 {
     // A local file or directory could not be created, read, written or
     // renamed: the fault is here, not in the data.
     Io,
+    // A server could not be reached, or kept failing after every retry and
+    // mirror (a timeout, a stall, a refused or broken connection, a 5xx):
+    // the data may be fine, the way to it is not. Worth trying again later.
+    Network,
 };
 
 struct Error {

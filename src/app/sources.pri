@@ -3,7 +3,10 @@
 HEADERS += \
     $$PWD/backend.h \
     $$PWD/fakebackend.h \
+    $$PWD/loginprovider.h \
+    $$PWD/realbackend.h \
     $$PWD/settings.h \
+    $$PWD/settingsfile.h \
     $$PWD/theme.h \
     $$PWD/translator.h \
     $$PWD/window.h
@@ -11,7 +14,10 @@ HEADERS += \
 SOURCES += \
     $$PWD/backend.cpp \
     $$PWD/fakebackend.cpp \
+    $$PWD/loginprovider.cpp \
+    $$PWD/realbackend.cpp \
     $$PWD/settings.cpp \
+    $$PWD/settingsfile.cpp \
     $$PWD/theme.cpp \
     $$PWD/translator.cpp \
     $$PWD/window.cpp

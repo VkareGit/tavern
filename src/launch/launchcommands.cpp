@@ -66,6 +66,52 @@ std::optional<Parsed> parse(const QStringList &arguments, const QStringList &val
     return parsed;
 }
 
+// --graphics low|medium|high, --frame-limit N|game, --vsync on|off: the
+// settings for the game's options file (gameoptions.h). Each one given is
+// the user's choice and is written; given any, the graphics entry carries
+// the default-Low rule unless --keep-graphics or --graphics says otherwise.
+std::optional<QList<game::WantedOption>> gameOptionsFrom(const Parsed &parsed, QString *error)
+{
+    QList<game::WantedOption> options;
+    const QString graphics = parsed.values.value(QStringLiteral("--graphics"));
+    const QString frames = parsed.values.value(QStringLiteral("--frame-limit"));
+    const QString vsync = parsed.values.value(QStringLiteral("--vsync"));
+    if (!frames.isEmpty()) {
+        bool ok = false;
+        const int limit = frames.toInt(&ok);
+        if (frames == QLatin1String("game"))
+            options.append({game::GameOption::FrameRateLimit, std::nullopt, false});
+        else if (ok && limit >= 1 && limit <= 1000)
+            options.append({game::GameOption::FrameRateLimit, limit, false});
+        else {
+            *error = QStringLiteral("--frame-limit takes 1 to 1000 frames per second, or 'game'");
+            return std::nullopt;
+        }
+    }
+    if (!vsync.isEmpty()) {
+        if (vsync != QLatin1String("on") && vsync != QLatin1String("off")) {
+            *error = QStringLiteral("--vsync takes on or off");
+            return std::nullopt;
+        }
+        options.append({game::GameOption::VSync, vsync == QLatin1String("on") ? 1 : 0, false});
+    }
+    if (!graphics.isEmpty()) {
+        const QStringList levels{QStringLiteral("low"), QStringLiteral("medium"), QStringLiteral("high")};
+        if (!levels.contains(graphics)) {
+            *error = QStringLiteral("--graphics takes low, medium or high");
+            return std::nullopt;
+        }
+        if (parsed.flags.contains(QStringLiteral("--keep-graphics"))) {
+            *error = QStringLiteral("--graphics and --keep-graphics contradict each other");
+            return std::nullopt;
+        }
+        options.prepend({game::GameOption::GraphicsQuality, int(levels.indexOf(graphics)), false});
+    } else if (!options.isEmpty() && !parsed.flags.contains(QStringLiteral("--keep-graphics"))) {
+        options.prepend({game::GameOption::GraphicsQuality, 0, true});
+    }
+    return options;
+}
+
 int fail(bool json, QTextStream &err, const QString &message, const QJsonObject &extra = {})
 {
     if (json) {
@@ -156,7 +202,9 @@ private:
 int runLaunchCommand(const QStringList &arguments, bool json, QTextStream &out, QTextStream &err)
 {
     QString error;
-    const auto parsed = parse(arguments, {QStringLiteral("--game-dir"), QStringLiteral("--home"), QStringLiteral("--prefix")},
+    const auto parsed = parse(arguments,
+                              {QStringLiteral("--game-dir"), QStringLiteral("--home"), QStringLiteral("--prefix"), QStringLiteral("--graphics"),
+                               QStringLiteral("--frame-limit"), QStringLiteral("--vsync")},
                               {QStringLiteral("--keep-graphics"), QStringLiteral("--check")}, &error);
     if (!parsed)
         return fail(json, err, QStringLiteral("launch: %1").arg(error));
@@ -165,6 +213,10 @@ int runLaunchCommand(const QStringList &arguments, bool json, QTextStream &out, 
     const QString gameDir = absolute(parsed->values.value(QStringLiteral("--game-dir")));
     const QString home = absolute(parsed->values.value(QStringLiteral("--home"), defaultGameHomeRoot()));
     const bool checkOnly = parsed->flags.contains(QStringLiteral("--check"));
+    QString optionError;
+    const auto gameOptions = gameOptionsFrom(*parsed, &optionError);
+    if (!gameOptions)
+        return fail(json, err, QStringLiteral("launch: %1").arg(optionError));
 
     // Held until the game ends, so nothing installs, repairs or self-tests
     // this directory under the running game (installlock.h). --check only
@@ -202,11 +254,12 @@ int runLaunchCommand(const QStringList &arguments, bool json, QTextStream &out, 
     settings.commandPrefix = parsed->values.value(QStringLiteral("--prefix"));
     settings.extraEnvironment = parsed->environment;
     settings.defaultLowGraphics = !parsed->flags.contains(QStringLiteral("--keep-graphics"));
+    settings.gameOptions = *gameOptions;
     auto spec = buildLaunchSpec(profile.value(), QProcessEnvironment::systemEnvironment(), settings);
     if (!spec)
         return fail(json, err, QStringLiteral("launch: [%1] %2").arg(nameOf(spec.failure().kind), spec.failure().message),
                     withKind(result, nameOf(spec.failure().kind)));
-    auto prepared = prepareLaunch(*spec);
+    auto prepared = prepareGame(*spec);
     if (!prepared)
         return fail(json, err, QStringLiteral("launch: %1").arg(prepared.failure().message), withKind(result, nameOf(prepared.failure().kind)));
     result.insert(QStringLiteral("launch"), QJsonObject{{QStringLiteral("program"), spec->program},
@@ -216,7 +269,8 @@ int runLaunchCommand(const QStringList &arguments, bool json, QTextStream &out, 
                                                         {QStringLiteral("user"), user.value().name()},
                                                         {QStringLiteral("output_log"), spec->outputLog},
                                                         {QStringLiteral("player_log"), spec->playerLog},
-                                                        {QStringLiteral("graphics_set_to_low"), *prepared}});
+                                                        {QStringLiteral("graphics_set_to_low"), prepared->graphicsSetToLow},
+                                                        {QStringLiteral("options_changed"), QJsonArray::fromStringList(prepared->optionsChanged)}});
 
     GameProcess process(*spec);
     QEventLoop loop;
@@ -365,6 +419,10 @@ constexpr CommandOption launchOptions[] = {
     {QLatin1StringView("--prefix"), QLatin1StringView("\"CMD --\""), QLatin1StringView("run the game through this, e.g. \"gamescope -f --\"")},
     {QLatin1StringView("--env"), QLatin1StringView("NAME=VALUE"), QLatin1StringView("add to the game's environment (repeatable)")},
     {QLatin1StringView("--keep-graphics"), {}, QLatin1StringView("leave the game's graphics settings as they are")},
+    {QLatin1StringView("--graphics"), QLatin1StringView("Q"), QLatin1StringView("write this graphics quality: low, medium, high")},
+    {QLatin1StringView("--frame-limit"), QLatin1StringView("N"),
+     QLatin1StringView("write this frame rate limit, or 'game' to leave it to the game")},
+    {QLatin1StringView("--vsync"), QLatin1StringView("on|off"), QLatin1StringView("write vertical sync on or off")},
     {QLatin1StringView("--check"), {}, QLatin1StringView("only check that the install can start; start nothing, take no lock")},
 };
 

@@ -13,7 +13,8 @@
 //    "Apply" button. An invalid one changes nothing and comes back as a
 //    SettingsIssue, so the field can say what is wrong.
 //  - A failed write keeps the new value for this session and says so
-//    (saveState Failed); retrySave() tries again.
+//    (saveState Failed); retrySave() tries again. A write may end after
+//    change() returns (writeFinished); until then the state is unchanged.
 //  - When the settings file exists but cannot be read, the backend loads
 //    the defaults with a reason, and nothing is written (saveState
 //    Unreadable) until the user asks for it with replaceUnreadable(), so a
@@ -132,8 +133,10 @@ public:
     enum class SaveState { Saved, Failed, Unreadable };
     Q_ENUM(SaveState)
 
-    // Writes the values; returns an empty string, or why it failed.
-    using Writer = std::function<QString(const SettingsValues &)>;
+    // Starts writing the values. The result comes back through
+    // writeFinished(), at once or later (the real backend writes on a
+    // thread of its own, so a slow disk never stalls the window).
+    using Writer = std::function<void(const SettingsValues &)>;
 
     explicit Settings(Writer writer, QObject *parent = nullptr);
 
@@ -170,8 +173,15 @@ public:
     Q_INVOKABLE tavern::app::SettingsIssue change(tavern::app::Settings::Field field, const QVariant &value);
     // The same check without changing anything, for a field being typed in.
     Q_INVOKABLE tavern::app::SettingsIssue check(tavern::app::Settings::Field field, const QVariant &value) const;
+    // Both start a write; true when it has ended well by the time they
+    // return (always so with a writer that answers at once).
     Q_INVOKABLE bool retrySave();
     Q_INVOKABLE bool replaceUnreadable();
+
+    // The end of a write the Writer started: an empty string, or why it
+    // failed (in English, naming the file). Writes end in the order they
+    // were started; the last one to end decides the save state.
+    void writeFinished(const QString &error);
 
     // The language's own name ("Deutsch", "English (United Kingdom)"), from
     // Qt's locale data, so no language name is written into the app.
@@ -201,6 +211,8 @@ private:
     SaveState m_saveState = SaveState::Saved;
     QString m_saveError;
     int m_saveCount = 0;
+    // replaceUnreadable() started a write that has not ended yet.
+    bool m_replacing = false;
     SettingsIssue m_commandPrefixIssue;
     SettingsIssue m_environmentIssue;
 };

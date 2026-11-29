@@ -101,6 +101,13 @@ public:
 
     void release();
 
+    // For a Tavern that quits while the game it started keeps running (the
+    // window's "close Tavern when the game starts"): closes the lock without
+    // removing its file, so the record with the game's process keeps the
+    // directory locked until that game ends (see above). Does nothing when
+    // the lock is not held.
+    void leaveForGame();
+
 private:
     InstallLock() = default;
     LaunchStatus writeRecord();

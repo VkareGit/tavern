@@ -208,9 +208,11 @@ ApplicationWindow {
         case Backend.DiskFull: return qsTr("There is not enough free disk space.")
         case Backend.FileAccess: return qsTr("Tavern could not read or write a file.")
         case Backend.Damaged: return qsTr("Some game files are damaged.")
-        case Backend.Login: return qsTr("Battle.net did not accept the login.")
+        case Backend.Login: return backend.loginAvailable ? qsTr("Battle.net did not accept the login.")
+                                                          : qsTr("Logging in from Tavern is not available yet.")
         case Backend.Launch: return qsTr("Hearthstone did not start.")
         case Backend.Unsupported: return qsTr("This game version is not supported yet.")
+        case Backend.Busy: return qsTr("Another Tavern is using the game folder.")
         }
         return qsTr("Something went wrong inside Tavern.")
     }
@@ -221,9 +223,11 @@ ApplicationWindow {
         case Backend.DiskFull: return qsTr("Free up space on the disk that holds the game, then try again.")
         case Backend.FileAccess: return qsTr("Check that the folder named in the details exists and that you may write to it, then try again.")
         case Backend.Damaged: return qsTr("Check the files: Tavern downloads the damaged ones again.")
-        case Backend.Login: return qsTr("Log in again.")
+        case Backend.Login: return backend.loginAvailable ? qsTr("Log in again.")
+                                                          : qsTr("Until it is, Tavern installs, updates and checks the game, and uses a login already saved in the game folder.")
         case Backend.Launch: return qsTr("Try again. If it keeps failing, look at the command before the game in the settings, or check the files.")
         case Backend.Unsupported: return qsTr("Your installed game was not changed. A newer Tavern is needed for this version.")
+        case Backend.Busy: return qsTr("Wait until it has finished, or close it, then try again.")
         }
         return qsTr("Try again. If it happens again, keep the details for a bug report.")
     }
@@ -231,7 +235,7 @@ ApplicationWindow {
     // A failure whose remedy is simply doing the same again: the main button
     // then says so, and stays the one place to act.
     readonly property bool retryOffered: backend.errorKind !== Backend.NoError
-        && [Backend.Network, Backend.DiskFull, Backend.FileAccess, Backend.Launch, Backend.Internal].indexOf(backend.errorKind) >= 0
+        && [Backend.Network, Backend.DiskFull, Backend.FileAccess, Backend.Launch, Backend.Internal, Backend.Busy].indexOf(backend.errorKind) >= 0
         && [Backend.Install, Backend.Update, Backend.Play].indexOf(primary) >= 0
 
     // The fix the error card offers itself, when it is not the main button.
@@ -555,6 +559,25 @@ ApplicationWindow {
                     timeLeft: win.progressTimeLeft()
                     firstLine: win.progressFirstLine()
                     secondLine: win.progressSecondLine()
+                }
+
+                // The login slot (task 35): while logging in, the backend's
+                // login component (src/login's LoginView.qml) is loaded
+                // here with the backend's login controller as its
+                // "controller". Empty until the login is wired in
+                // (src/app/loginprovider.h says how).
+                Loader {
+                    id: loginSlot
+                    objectName: "loginSlot"
+                    Layout.fillWidth: true
+                    Layout.topMargin: 22
+                    active: backend.loginState === Backend.LoggingIn && backend.loginComponent.toString() !== ""
+                    visible: active && status === Loader.Ready
+                    source: active ? backend.loginComponent : ""
+                    onLoaded: {
+                        if (item && item.hasOwnProperty("controller"))
+                            item.controller = backend.loginController
+                    }
                 }
 
                 ErrorPanel {

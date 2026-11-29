@@ -70,6 +70,7 @@ void Settings::load(const SettingsValues &values, const QStringList &gameLocales
     }
     setIssue(Field::CommandPrefix, {});
     setIssue(Field::Environment, {});
+    m_replacing = false;
     setSaveState(unreadableReason.isEmpty() ? SaveState::Saved : SaveState::Unreadable, unreadableReason);
     if (valuesDiffer)
         emit changed();
@@ -253,7 +254,7 @@ SettingsIssue Settings::change(Field field, const QVariant &value)
     emit changed();
     // An unreadable file is left alone until the user chooses to replace it;
     // the change still applies for this session.
-    if (m_saveState != SaveState::Unreadable)
+    if (m_saveState != SaveState::Unreadable || m_replacing)
         write();
     return problem;
 }
@@ -270,6 +271,9 @@ bool Settings::replaceUnreadable()
 {
     if (m_saveState != SaveState::Unreadable)
         return false;
+    // From here on every change is written: the user chose to replace the
+    // file. The state stays Unreadable until this write ends.
+    m_replacing = true;
     write();
     return m_saveState == SaveState::Saved;
 }
@@ -291,7 +295,16 @@ QString Settings::localeName(const QString &code) const
 
 void Settings::write()
 {
-    const QString error = m_writer ? m_writer(m_values) : QString("no place to save settings");
+    if (!m_writer) {
+        writeFinished("no place to save settings");
+        return;
+    }
+    m_writer(m_values);
+}
+
+void Settings::writeFinished(const QString &error)
+{
+    m_replacing = false;
     if (error.isEmpty()) {
         ++m_saveCount;
         m_saveState = SaveState::Saved;

@@ -6,6 +6,7 @@
 #   bin/test
 #   bin/test --clean --dir build/x ARGS
 #   TAVERN_TEST_JOBS=1 bin/test     the binaries one after another
+#   TAVERN_TEST_ONLY="tst_app" bin/test   only the named binaries
 set -eu
 
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
@@ -41,32 +42,103 @@ if [ -z "${TAVERN_IMPORTS_JSON:-}" ] && [ -d "$REF_MANAGED" ] &&
 fi
 
 binaries="$(find "$DIR/tests" -type f -name 'tst_*' -perm -u+x | sort)"
+# TAVERN_TEST_ONLY="tst_app tst_realbackend" runs only those binaries.
+if [ -n "${TAVERN_TEST_ONLY:-}" ]; then
+    binaries="$(for binary in $binaries; do case " $TAVERN_TEST_ONLY " in *" $(basename "$binary") "*) echo "$binary" ;; esac; done)"
+fi
 if [ -z "$binaries" ]; then
     echo "bin/test: no test binaries under $DIR/tests" >&2
     exit 1
 fi
 
 # Every binary at once (TAVERN_TEST_JOBS at a time, default one per core):
-# each has its own temporary directories and server ports, and the slowest
-# (the installer's and the download layer's, about 7 s each) set the time,
-# not the sum. Each one's output goes to a log of its own and is printed in
-# name order afterwards, so the report reads as if they ran one by one.
+# each has its own temporary directories and server ports, so the slowest
+# job sets the time, not the sum. The window's binaries (SPLIT) are split
+# further, one process per test function and, for the functions in
+# SPLIT_ROWS, per data row: run whole, tst_app alone took about 115 s, 80 of
+# them in layoutOfEveryState's six rows, almost all of it waiting for
+# animations to settle (measured: 13 s per row, 4 s of it CPU). Each job's
+# output goes to a log of its own and is printed in name order afterwards,
+# a split binary's as one report with one Totals line, so the report reads
+# as if they ran one by one.
 JOBS="${TAVERN_TEST_JOBS:-$(nproc)}"
 LOGDIR="$DIR/test-logs"
-rm -rf -- "$LOGDIR"
+SPLIT="tst_app tst_realbackend"
+SPLIT_ROWS="tst_app:layoutOfEveryState"
+rm -rf -- "$LOGDIR" "$DIR/screenshots"
 mkdir -p "$LOGDIR"
-printf '%s\n' $binaries | xargs -P "$JOBS" -I '{}' sh -c \
-    'name="$(basename "$1")"; "$1" >"$2/$name.log" 2>&1 || : >"$2/$name.failed"' run-one '{}' "$LOGDIR"
+# The window tests save one image per state, language and accent here, and
+# one more at scale 2 (the job with TAVERN_APP_SCALE=2).
+export TAVERN_APP_SCREENSHOTS="$DIR/screenshots"
+
+# One line per job: binary, log name, test function (or function:row), and
+# an environment assignment for env(1).
+JOBLIST="$LOGDIR/jobs"
+: >"$JOBLIST"
+for binary in $binaries; do
+    name="$(basename "$binary")"
+    case " $SPLIT " in
+        *" $name "*)
+            "$binary" -functions >"$LOGDIR/$name.functions" 2>/dev/null || { printf '%s\t%s\t\t\n' "$binary" "$name" >>"$JOBLIST"; continue; }
+            "$binary" -datatags >"$LOGDIR/$name.datatags" 2>/dev/null || :
+            sed 's/()$//' "$LOGDIR/$name.functions" | while IFS= read -r function; do
+                case " $SPLIT_ROWS " in
+                    *" $name:$function "*)
+                        awk -v f="$function" '$2 == f { sub(/^[^ ]+ [^ ]+ /, ""); print }' "$LOGDIR/$name.datatags" |
+                            while IFS= read -r row; do
+                                printf '%s\t%s\t%s\t\n' "$binary" "$name.$function.$(printf '%s' "$row" | tr -c 'A-Za-z0-9\n' '_')" \
+                                    "$function:$row" >>"$JOBLIST"
+                            done ;;
+                    *) printf '%s\t%s\t%s\t\n' "$binary" "$name.$function" "$function" >>"$JOBLIST" ;;
+                esac
+            done
+            if [ "$name" = tst_app ]; then
+                printf '%s\t%s\t%s\t%s\n' "$binary" "$name.zscale2" sharpAtScaleTwo TAVERN_APP_SCALE=2 >>"$JOBLIST"
+            fi ;;
+        *) printf '%s\t%s\t\t\n' "$binary" "$name" >>"$JOBLIST" ;;
+    esac
+done
+
+tr '\n' '\0' <"$JOBLIST" | xargs -0 -P "$JOBS" -I '{}' sh -c '
+    line="$1" dir="$2"
+    IFS="$(printf "\t")"
+    set -f
+    set -- $line
+    binary="$1" log="$2" function="${3:-}" assignment="${4:-}"
+    if [ -n "$assignment" ]; then
+        env "$assignment" "$binary" "$function" >"$dir/$log.log" 2>&1 || : >"$dir/$log.failed"
+    elif [ -n "$function" ]; then
+        "$binary" "$function" >"$dir/$log.log" 2>&1 || : >"$dir/$log.failed"
+    else
+        "$binary" >"$dir/$log.log" 2>&1 || : >"$dir/$log.failed"
+    fi' run-one '{}' "$LOGDIR"
 
 count=0
 failed=""
 for binary in $binaries; do
     count=$((count + 1))
     name="$(basename "$binary")"
-    cat "$LOGDIR/$name.log"
-    if [ -e "$LOGDIR/$name.failed" ] || [ ! -e "$LOGDIR/$name.log" ]; then
-        failed="$failed $name"
-    fi
+    logs="$(cut -f2 "$JOBLIST" | grep -x -e "$name" -e "$name\..*" | sort)"
+    jobs=0
+    for log in $logs; do
+        jobs=$((jobs + 1))
+        if [ "$jobs" = 1 ] || [ "$log" = "$name" ]; then
+            grep -v '^Totals:' "$LOGDIR/$log.log" 2>/dev/null || :
+        else
+            # Only the test lines; the header and initTestCase/cleanupTestCase
+            # of every job but the first would repeat.
+            grep -E '^(PASS|FAIL|XFAIL|XPASS|SKIP|BPASS|BFAIL|QWARN|QFATAL|QDEBUG|QINFO|   )' "$LOGDIR/$log.log" 2>/dev/null |
+                grep -vE '::(initTestCase|cleanupTestCase)\(\)' || :
+        fi
+        if [ -e "$LOGDIR/$log.failed" ] || [ ! -e "$LOGDIR/$log.log" ]; then
+            case " $failed " in *" $name "*) ;; *) failed="$failed $name" ;; esac
+        fi
+    done
+    # One Totals line per binary: initTestCase and cleanupTestCase counted
+    # once, as in a whole run.
+    cat $(for log in $logs; do printf '%s ' "$LOGDIR/$log.log"; done) 2>/dev/null |
+        awk -v jobs="$jobs" '/^Totals:/ { p += $2; f += $4; s += $6; b += $8; ms += $10 }
+            END { if (jobs > 1) p -= 2 * (jobs - 1); if (NR > 0 && (p + f + s) > 0) printf "Totals: %d passed, %d failed, %d skipped, %d blacklisted, %dms\n", p, f, s, b, ms }'
 done
 
 # The tavern command must not need a display: run it with every display
@@ -83,11 +155,37 @@ esac
 if smoke no-such-command >/dev/null 2>&1; then
     smoke_failed="${smoke_failed:-"an unknown command exited with 0"}"
 fi
+# The window is the one face that needs a display: without one, `tavern`
+# alone says so and exits at once instead of aborting inside Qt.
+if [ -z "$smoke_failed" ]; then
+    message="$(smoke 2>&1 >/dev/null)" && smoke_failed="tavern without arguments exited with 0 without a display"
+    case "$message" in
+        *"no display"*) ;;
+        *) smoke_failed="${smoke_failed:-"tavern without a display said '$message'"}" ;;
+    esac
+fi
 if [ -z "$smoke_failed" ]; then
     echo "PASS   : tavern --version without a display: $version"
 else
     echo "FAIL!  : tavern without a display: $smoke_failed"
     failed="$failed cli-smoke"
+fi
+
+# `tavern open` on the offscreen platform (never a real display) with every
+# place it could write in a temporary directory and a patch service that
+# refuses connections: the window must load and stay up, and write nothing.
+open_dir="$(mktemp -d "${TMPDIR:-/tmp}/tavern-open.XXXXXX")"
+status=0
+env -u DISPLAY -u WAYLAND_DISPLAY -u QT_QPA_PLATFORMTHEME -u QT_STYLE_OVERRIDE QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
+    timeout 3 "$DIR/tavern" open --game-dir "$open_dir/game" --store "$open_dir/store" --home "$open_dir/home" \
+    --settings "$open_dir/settings.json" --patch-url http://127.0.0.1:9 >"$LOGDIR/tavern-open.log" 2>&1 || status=$?
+written="$(find "$open_dir" -mindepth 1 | head -n 1)"
+rm -rf -- "$open_dir"
+if [ "$status" = 124 ] && [ -z "$written" ]; then
+    echo "PASS   : tavern open stays up offscreen and writes nothing unasked"
+else
+    echo "FAIL!  : tavern open offscreen: status $status (124 = still up), wrote '${written:-nothing}'; see $LOGDIR/tavern-open.log"
+    failed="$failed open-smoke"
 fi
 
 if [ -n "$failed" ]; then

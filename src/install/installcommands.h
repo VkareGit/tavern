@@ -9,6 +9,11 @@
 //                  [--stand-ins DIR] [--parallel N] [--dry-run] [--json]
 //   tavern verify  --game-dir DIR [--deep] [--no-repair] [--store DIR]
 //                  [--stand-ins DIR] [--json]
+//   tavern status  --game-dir DIR [--region R] [--locale L] [--offline] [--json]
+//       What is installed (from the install state, no network), the token,
+//       the lock, and the build the patch service names now (gamestatus.h).
+//       Always status 0 when the arguments are right: a failed version check
+//       is part of the report ("versionError"), not a failure.
 //
 // Testing aids, not for everyday use: --only PREFIX (repeatable; install
 // only the files whose path in the game directory starts with it),

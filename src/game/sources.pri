@@ -3,6 +3,7 @@ HEADERS += \
     $$PWD/atomicfile.h \
     $$PWD/clientconfig.h \
     $$PWD/gamehome.h \
+    $$PWD/gameoptions.h \
     $$PWD/gameprofile.h \
     $$PWD/gameresult.h \
     $$PWD/keyvaluelines.h \
@@ -15,6 +16,7 @@ SOURCES += \
     $$PWD/atomicfile.cpp \
     $$PWD/clientconfig.cpp \
     $$PWD/gamehome.cpp \
+    $$PWD/gameoptions.cpp \
     $$PWD/gameprofile.cpp \
     $$PWD/keyvaluelines.cpp \
     $$PWD/logincallback.cpp \
