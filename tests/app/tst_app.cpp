@@ -1683,6 +1683,133 @@ private slots:
         QCOMPARE(fixture.backend.writtenSettings().last().region, QString("kr"));
     }
 
+    // The first run (task 70): the page stands where the main page does,
+    // nothing else can be done, and its buttons (and Enter) are the way on.
+    void theFirstRunAsksForTheFolderFirst()
+    {
+        Fixture fixture;
+        const QJsonObject ready{{"firstRun", true}, {"candidate", "~/.local/share/tavern"}, {"neededBytes", 13244402431.0},
+                                {"downloadBytes", 802629559.0}, {"freeBytes", 312400000000.0}};
+        QCOMPARE(fixture.backend.apply({{"set", QJsonObject{{"install", "NotInstalled"}}}, {"folder", ready}}), QString());
+        QVERIFY(fixture.load());
+        fixture.settle();
+        QVERIFY(fixture.shown("firstRunPage"));
+        QVERIFY(!fixture.shown("mainPage"));
+        QVERIFY(fixture.backend.allowedActions().isEmpty());
+        QCOMPARE(fixture.backend.primaryAction(), Backend::Action::None);
+        // The keys of the main page do nothing; the settings do not open.
+        fixture.key(Qt::Key_I);
+        fixture.key(Qt::Key_Comma, Qt::ControlModifier);
+        fixture.settle();
+        QVERIFY(!fixture.shown("settingsPage"));
+        QVERIFY(fixture.backend.calls().isEmpty());
+        // What it says: the folder, the room it needs and the room there is.
+        QCOMPARE(fixture.text("folderCardPath"), QString("~/.local/share/tavern"));
+        QVERIFY2(fixture.text("folderCardSpace").contains("14"), qPrintable(fixture.text("folderCardSpace")));
+        QVERIFY2(fixture.text("folderCardSpace").contains("312"), qPrintable(fixture.text("folderCardSpace")));
+        QVERIFY(fixture.focused("firstRunButton"));
+        fixture.key(Qt::Key_Return);
+        QCOMPARE(fixture.backend.calls(), QStringList{"chooseFolder"});
+        // A refusal: the button cannot be pressed, and Enter does nothing.
+        QJsonObject refused = ready;
+        refused.insert("candidate", "~/Documents");
+        refused.insert("finding", "Foreign");
+        QCOMPARE(fixture.backend.apply({{"folder", refused}}), QString());
+        fixture.settle();
+        QVERIFY(fixture.shown("folderCheck"));
+        QVERIFY(!fixture.item("firstRunButton")->isEnabled());
+        fixture.key(Qt::Key_Return);
+        fixture.click("firstRunButton");
+        QCOMPARE(fixture.backend.calls(), QStringList{"chooseFolder"});
+        // A link to elsewhere offers the real place, which is looked at.
+        refused.insert("finding", "ThroughLink");
+        refused.insert("real", "/mnt/games/Tavern");
+        QCOMPARE(fixture.backend.apply({{"folder", refused}}), QString());
+        fixture.settle();
+        QVERIFY(fixture.text("folderCheckSentence").contains("/mnt/games/Tavern"));
+        fixture.click("useRealPathButton");
+        QCOMPARE(fixture.backend.calls(), (QStringList{"chooseFolder", "checkFolder"}));
+        // A warning is the person's to accept: the button says so.
+        QJsonObject tight = ready;
+        tight.insert("warning", "LittleRoom");
+        tight.insert("freeBytes", 13600000000.0);
+        QCOMPARE(fixture.backend.apply({{"folder", tight}}), QString());
+        fixture.settle();
+        QCOMPARE(fixture.text("firstRunButton"), fixture.tr("Continue anyway"));
+        fixture.click("firstRunButton");
+        QCOMPARE(fixture.backend.calls().last(), QString("chooseFolder"));
+        // Chosen: the main page comes.
+        QCOMPARE(fixture.backend.apply({{"folder", QJsonObject{}}}), QString());
+        fixture.settle();
+        QVERIFY(fixture.shown("mainPage"));
+        QVERIFY(!fixture.shown("firstRunPage"));
+        QVERIFY(fixture.backend.allows(Backend::Action::Install));
+    }
+
+    void anEarlierInstallIsOfferedToKeep()
+    {
+        Fixture fixture;
+        const QJsonObject found{{"firstRun", true}, {"candidate", "~/.local/share/tavern"}, {"holdsGame", true}, {"found", true},
+                                {"foundFolder", "~/.local/share/tavern"}, {"foundVersion", "37.0.2.256589"}, {"foundLogin", true},
+                                {"freeBytes", 312400000000.0}};
+        QCOMPARE(fixture.backend.apply({{"folder", found}}), QString());
+        QVERIFY(fixture.load());
+        fixture.settle();
+        QCOMPARE(fixture.text("firstRunHeadline"), fixture.tr("Hearthstone is already here"));
+        QVERIFY(fixture.shown("foundCard"));
+        QVERIFY(!fixture.shown("folderCard"));
+        QCOMPARE(fixture.text("firstRunButton"), fixture.tr("Keep using it"));
+        QVERIFY(fixture.shown("chooseOtherButton"));
+        fixture.key(Qt::Key_Return);
+        QCOMPARE(fixture.backend.calls(), QStringList{"keepFound"});
+        // A move from the first run shows its progress, and a copy can be
+        // stopped.
+        QJsonObject moving = found;
+        moving.insert("moving", true);
+        moving.insert("moveCopies", true);
+        moving.insert("moveStage", "Copying");
+        moving.insert("moveDone", 5320000000.0);
+        moving.insert("moveTotal", 13290000000.0);
+        QCOMPARE(fixture.backend.apply({{"folder", moving}}), QString());
+        fixture.settle();
+        QVERIFY(fixture.shown("firstRunProgress"));
+        QVERIFY(!fixture.shown("firstRunButton"));
+        QVERIFY(fixture.backend.quitNeedsConfirmation());
+        fixture.click("firstRunCancel");
+        QCOMPARE(fixture.backend.calls().last(), QString("cancelMove"));
+    }
+
+    void theFolderMovesFromTheSettings()
+    {
+        Fixture fixture;
+        QCOMPARE(fixture.backend.apply({{"set", QJsonObject{{"install", "Installed"}, {"login", "LoggedIn"}}}}), QString());
+        QVERIFY(fixture.load());
+        fixture.key(Qt::Key_Comma, Qt::ControlModifier);
+        QTRY_VERIFY(fixture.shown("settingsPage"));
+        reveal(fixture, "folderSection");
+        QCOMPARE(fixture.text("currentFolder"), QString("~/.local/share/tavern"));
+        QVERIFY(fixture.item("moveFolderButton")->isEnabled());
+        QVERIFY(!fixture.shown("moveNotNow"));
+        // A target looked at: "Move here" starts the move.
+        QCOMPARE(fixture.backend.apply({{"folder", QJsonObject{{"purpose", "Move"}, {"candidate", "/run/media/user/Games/Tavern"},
+                                                               {"neededBytes", 13290000000.0}, {"freeBytes", 980000000000.0}}}}),
+                 QString());
+        fixture.settle();
+        reveal(fixture, "moveHereButton");
+        QVERIFY(fixture.text("moveSpace").contains("13"));
+        fixture.click("moveHereButton");
+        QCOMPARE(fixture.backend.calls(), QStringList{"moveFolder"});
+        // Not while the game runs.
+        QCOMPARE(fixture.backend.apply({{"set", QJsonObject{{"game", "Running"}}}}), QString());
+        fixture.settle();
+        reveal(fixture, "folderSection");
+        QVERIFY(!fixture.item("moveFolderButton")->isEnabled());
+        QVERIFY(fixture.shown("moveNotNow"));
+        QVERIFY(!fixture.item("moveHereButton")->isEnabled());
+        fixture.click("moveHereButton");
+        QCOMPARE(fixture.backend.calls(), QStringList{"moveFolder"});
+    }
+
     void closeOnLaunchQuitsWhenTheGameIsUp()
     {
         Fixture fixture;
@@ -1791,9 +1918,13 @@ private slots:
         QTest::newRow("en light") << "en" << "#c6d0f5" << "en-light" << false << true;
         QTest::newRow("pl default") << "pl" << QString() << "pl-default" << false << true;
         QTest::newRow("pl light") << "pl" << "#c6d0f5" << "pl-light" << false << true;
-        // Checked, not saved: a dark accent, and the longest language at the
-        // smallest size the window allows.
-        QTest::newRow("en dark") << "en" << "#7a1020" << "en-dark" << false << false;
+        // Checked, not saved: the longest language at the smallest size the
+        // window allows.
+        // A dark accent, saved too (task 70): the window's ground is always
+        // dark, so the accent is what the desktop's theme changes, from the
+        // light one above to this one.
+        QTest::newRow("en dark") << "en" << "#7a1020" << "en-dark" << false << true;
+        QTest::newRow("pl dark") << "pl" << "#7a1020" << "pl-dark" << false << true;
         QTest::newRow("pl smallest") << "pl" << QString() << "pl-smallest" << true
                                      << qEnvironmentVariableIsSet("TAVERN_APP_SMALLEST_SHOTS");
     }
@@ -1806,7 +1937,7 @@ private slots:
         QFETCH(bool, smallest);
         QFETCH(bool, save);
         const QJsonArray states = readJson(sourceRoot + "/tests/app/states.json").value("states").toArray();
-        QCOMPARE(states.size(), 28);
+        QCOMPARE(states.size(), 52);
 
         Fixture fixture(language, accent);
         QVERIFY(fixture.load());
@@ -1831,7 +1962,9 @@ private slots:
             for (const char *key : {"bytesDone", "bytesTotal", "filesDone", "filesTotal", "bytesPerSecond"})
                 if (!set.contains(key))
                     set.insert(key, 0);
-            QJsonObject step{{"set", set}};
+            // The folder's whole state every time: a chosen folder unless the
+            // state says otherwise (task 70).
+            QJsonObject step{{"set", set}, {"folder", state.value("folder").toObject()}};
             if (state.contains("error"))
                 step.insert("error", state.value("error"));
             if (state.contains("settings"))
@@ -1937,6 +2070,17 @@ private slots:
                 QTRY_VERIFY(!fixture.shown("loginPage"));
                 QTRY_VERIFY(fixture.shown("primaryButton"));
                 QCOMPARE(fixture.backend.errorKind(), Backend::ErrorKind::NoError);
+            } else if (fixture.backend.folder()->firstRun()) {
+                // The first run stands in the main page's place; nothing
+                // else can be done, and the one button to go on has the
+                // focus when it can be pressed.
+                QVERIFY2(fixture.shown("firstRunPage"), qPrintable(where));
+                QVERIFY2(!fixture.shown("primaryButton"), qPrintable(where));
+                QVERIFY2(fixture.backend.allowedActions().isEmpty(), qPrintable(where));
+                QVERIFY2(fixture.shown("illustration"), qPrintable(where + ": the picture is gone"));
+                QQuickItem *button = fixture.item("firstRunButton");
+                if (button->isVisible() && button->isEnabled())
+                    QVERIFY2(button->hasActiveFocus(), qPrintable(where + ": the first run's button has no focus"));
             } else if (!settingsPage) {
                 // Every action the state allows has a visible button.
                 for (const int action : fixture.backend.allowedActions()) {

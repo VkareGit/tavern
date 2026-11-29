@@ -4,6 +4,7 @@
 HEADERS += \
     $$PWD/backend.h \
     $$PWD/fakebackend.h \
+    $$PWD/folderstate.h \
     $$PWD/loginlibrary.h \
     $$PWD/loginprovider.h \
     $$PWD/realbackend.h \
@@ -17,6 +18,7 @@ HEADERS += \
 SOURCES += \
     $$PWD/backend.cpp \
     $$PWD/fakebackend.cpp \
+    $$PWD/folderstate.cpp \
     $$PWD/loginlibrary.cpp \
     $$PWD/loginprovider.cpp \
     $$PWD/realbackend.cpp \

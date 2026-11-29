@@ -573,8 +573,12 @@ int runStatus(const CommandContext &context)
     return commandSucceeded(context, json, text);
 }
 
+// --folder and --settings are taken out before the command runs
+// (src/locations/foldercommands.h); they are listed for help.
 constexpr CommandOption statusOptions[] = {
-    {QLatin1StringView("--game-dir"), QLatin1StringView("DIR"), QLatin1StringView("the game directory (required)")},
+    {QLatin1StringView("--game-dir"), QLatin1StringView("DIR"), QLatin1StringView("the game directory (default: the Tavern folder's)")},
+    {QLatin1StringView("--folder"), QLatin1StringView("DIR"), QLatin1StringView("this Tavern folder instead of the chosen one")},
+    {QLatin1StringView("--settings"), QLatin1StringView("FILE"), QLatin1StringView("the settings file that names the Tavern folder")},
     {QLatin1StringView("--region"), QLatin1StringView("R"), QLatin1StringView("the region to check (default: the installed one, else eu)")},
     {QLatin1StringView("--locale"), QLatin1StringView("L"), QLatin1StringView("the language wanted (default: the installed one)")},
     {QLatin1StringView("--offline"), {}, QLatin1StringView("only what is on disk; ask no server")},
@@ -583,8 +587,10 @@ constexpr CommandOption statusOptions[] = {
 };
 
 constexpr CommandOption sharedOptions[] = {
-    {QLatin1StringView("--game-dir"), QLatin1StringView("DIR"), QLatin1StringView("the game directory (required)")},
-    {QLatin1StringView("--store"), QLatin1StringView("DIR"), QLatin1StringView("the download store (default $XDG_CACHE_HOME/tavern/store)")},
+    {QLatin1StringView("--game-dir"), QLatin1StringView("DIR"), QLatin1StringView("the game directory (default: the Tavern folder's)")},
+    {QLatin1StringView("--store"), QLatin1StringView("DIR"), QLatin1StringView("the download store (default: the Tavern folder's)")},
+    {QLatin1StringView("--folder"), QLatin1StringView("DIR"), QLatin1StringView("this Tavern folder instead of the chosen one")},
+    {QLatin1StringView("--settings"), QLatin1StringView("FILE"), QLatin1StringView("the settings file that names the Tavern folder")},
     {QLatin1StringView("--region"), QLatin1StringView("R"), QLatin1StringView("eu (default), us, kr or cn")},
     {QLatin1StringView("--locale"), QLatin1StringView("L"), QLatin1StringView("the game's language (default enUS)")},
     {QLatin1StringView("--stand-ins"), QLatin1StringView("DIR"),

@@ -29,6 +29,20 @@
 //            "values" and "unreadable" load settings as the backend's start
 //            would (over the current values); "failWrites" simulates a full
 //            or read-only disk.
+//   "folder": {"firstRun": true, "current": "~/...", "proposed": "~/...",
+//              "purpose": "Choose", "candidate": "~/...", "real": "...",
+//              "checking": false, "finding": "NoRoom", "warning": "LittleRoom",
+//              "freeBytes": n, "neededBytes": n, "downloadBytes": n,
+//              "holdsGame": false, "found": true, "foundFolder": "~/...",
+//              "foundVersion": "...", "foundLogin": true, "moving": true,
+//              "moveCopies": true, "moveStage": "Copying", "moveDone": n,
+//              "moveTotal": n, "failure": "io", "failureDetail": "...",
+//              "moved": false}
+//            the Tavern folder's whole state (folderstate.h), every field not
+//            given at its default (a chosen folder, nothing looked at)
+//
+// The folder's requests run the handlers "checkFolder", "chooseFolder",
+// "keepFound", "moveFolder" and "cancelMove".
 //
 // Settings live in memory: a write succeeds unless failWrites is set, and
 // writtenSettings() lists every write, in order.
@@ -99,6 +113,11 @@ protected:
     void play() override;
     void stop() override;
     void writeSettings(const SettingsValues &values) override;
+    void checkFolder(const QString &path, FolderState::Purpose purpose) override;
+    void chooseFolder(const QString &path) override;
+    void keepEarlierInstall() override;
+    void moveFolder(const QString &path) override;
+    void cancelFolderMove() override;
 
 private:
     struct Track {
@@ -111,6 +130,7 @@ private:
     static QString checkSet(const QJsonObject &set);
     static QString checkSettings(const QJsonObject &settings);
     void applySettings(const QJsonObject &settings);
+    void applyFolder(const QJsonObject &fields);
     void call(const QString &handler);
     void startTrack(const QString &name);
     void stopTrack(const QString &name);

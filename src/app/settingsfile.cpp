@@ -2,10 +2,7 @@
 #include "settingsfile.h"
 
 #include "atomicfile.h"
-#include "launchspec.h"
-#include "objectstore.h"
 
-#include <QCoreApplication>
 #include <QDir>
 #include <QFileInfo>
 #include <QJsonDocument>
@@ -99,24 +96,9 @@ QString oneOf(const QString &value, const QStringList &choices)
 
 QString defaultSettingsPath()
 {
+    // The same as src/locations/places.h defaultSettingsPath; this file is
+    // also built into the fuzzing harness, which has no locations area.
     return xdgBase("XDG_CONFIG_HOME", ".config") + QStringLiteral("/tavern/settings.json");
-}
-
-Locations defaultLocations()
-{
-    Locations locations;
-    locations.gameDirectory = xdgBase("XDG_DATA_HOME", ".local/share") + QStringLiteral("/tavern/hearthstone");
-    locations.store = defaultStoreRoot();
-    locations.gameHome = launch::defaultGameHomeRoot();
-    locations.standIns = QCoreApplication::applicationDirPath() + QStringLiteral("/stubs");
-    return locations;
-}
-
-Locations mergedLocations(const Locations &base, const Locations &over)
-{
-    const auto pick = [](const QString &a, const QString &b) { return b.isEmpty() ? a : b; };
-    return Locations{pick(base.gameDirectory, over.gameDirectory), pick(base.store, over.store), pick(base.gameHome, over.gameHome),
-                     pick(base.standIns, over.standIns)};
 }
 
 SettingsFile parseSettings(const QByteArray &bytes, const QStringList &gameLocales, const QString &path)
@@ -294,10 +276,15 @@ QJsonObject settingsObject(const SettingsValues &values, const QJsonObject &raw)
 
 QString writeSettingsFile(const QString &path, const SettingsValues &values, const QJsonObject &raw)
 {
+    return writeSettingsObject(path, settingsObject(values, raw));
+}
+
+QString writeSettingsObject(const QString &path, const QJsonObject &object)
+{
     const QString directory = QFileInfo(path).absolutePath();
     if (!QDir().mkpath(directory))
         return QStringLiteral("cannot create %1").arg(directory);
-    const QByteArray bytes = QJsonDocument(settingsObject(values, raw)).toJson(QJsonDocument::Indented);
+    const QByteArray bytes = QJsonDocument(object).toJson(QJsonDocument::Indented);
     auto written = game::writeFileAtomically(
         path, std::span(reinterpret_cast<const unsigned char *>(bytes.constData()), std::size_t(bytes.size())), 0600);
     return written ? QString() : written.failure().message;

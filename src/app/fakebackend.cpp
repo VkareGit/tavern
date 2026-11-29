@@ -13,7 +13,13 @@ namespace tavern::app {
 namespace {
 
 const QStringList handlerNames{"start", "install", "verify", "cancelInstall", "logIn",
-                               "cancelLogIn", "logOut", "play", "stop"};
+                               "cancelLogIn", "logOut", "play", "stop", "checkFolder", "chooseFolder",
+                               "keepFound", "moveFolder", "cancelMove"};
+
+const QStringList folderTextKeys{"current", "proposed", "candidate", "candidatePath", "real", "foundFolder", "foundVersion",
+                                 "failure", "failureDetail"};
+const QStringList folderFlagKeys{"firstRun", "custom", "holdsGame", "found", "foundLogin", "moving", "moveCopies", "moved"};
+const QStringList folderCountKeys{"freeBytes", "neededBytes", "downloadBytes", "moveDone", "moveTotal"};
 
 template <typename Enum>
 bool parseEnum(const QJsonValue &value, Enum *out)
@@ -42,6 +48,7 @@ bool isCount(const QJsonValue &value)
 FakeBackend::FakeBackend(QObject *parent) : Backend(parent)
 {
     settings()->load({}, gameLocales());
+    applyFolder({});
 }
 
 QStringList FakeBackend::gameLocales()
@@ -208,6 +215,32 @@ QString FakeBackend::checkStep(const QJsonValue &value)
                 return "\"settings\" is not an object";
             if (const QString problem = checkSettings(field.toObject()); !problem.isEmpty())
                 return problem;
+        } else if (key == "folder") {
+            if (!field.isObject())
+                return "\"folder\" is not an object";
+            const QJsonObject folder = field.toObject();
+            for (auto f = folder.begin(); f != folder.end(); ++f) {
+                const QString &name = f.key();
+                bool ok = false;
+                if (folderTextKeys.contains(name))
+                    ok = f.value().isString();
+                else if (folderFlagKeys.contains(name))
+                    ok = f.value().isBool();
+                else if (folderCountKeys.contains(name))
+                    ok = isCount(f.value());
+                else if (name == "purpose")
+                    ok = parseEnum<FolderState::Purpose>(f.value(), nullptr);
+                else if (name == "finding" || name == "warning")
+                    ok = parseEnum<FolderState::Finding>(f.value(), nullptr);
+                else if (name == "checking")
+                    ok = f.value().isBool();
+                else if (name == "moveStage")
+                    ok = parseEnum<FolderState::MoveStage>(f.value(), nullptr);
+                else
+                    return QString("unknown field \"%1\" in folder").arg(name);
+                if (!ok)
+                    return QString("bad value for folder field \"%1\"").arg(name);
+            }
         } else if (key == "stop") {
             if (!field.isArray())
                 return "\"stop\" is not a list";
@@ -366,8 +399,57 @@ void FakeBackend::runNext(const QString &name)
     schedule(*track);
 }
 
+void FakeBackend::applyFolder(const QJsonObject &fields)
+{
+    // The whole folder state, over its defaults: a chosen folder, nothing
+    // looked at, no move.
+    FolderState &state = *folder();
+    const auto text = [&fields](const char *key, const QString &fallback = {}) {
+        return fields.contains(key) ? fields.value(key).toString() : fallback;
+    };
+    const auto flag = [&fields](const char *key) { return fields.value(key).toBool(); };
+    state.setWhere(FolderState::Where{flag("firstRun"), flag("custom"), text("current", "~/.local/share/tavern"),
+                                      text("proposed", "~/.local/share/tavern")});
+    state.setFound(FolderState::Found{flag("found"), text("foundFolder"), text("foundVersion"), flag("foundLogin")});
+    FolderState::Purpose purpose = FolderState::Purpose::Choose;
+    parseEnum<FolderState::Purpose>(fields.value("purpose"), &purpose);
+    if (fields.contains("candidate")) {
+        if (flag("checking")) {
+            state.setChecking(text("candidate"), text("candidatePath", text("candidate")), purpose);
+        } else {
+            FolderState::Check check;
+            check.candidate = text("candidate");
+            check.candidatePath = text("candidatePath", check.candidate);
+            check.realPath = text("real");
+            parseEnum<FolderState::Finding>(fields.value("finding"), &check.finding);
+            parseEnum<FolderState::Finding>(fields.value("warning"), &check.warning);
+            check.freeBytes = fields.contains("freeBytes") ? fields.value("freeBytes").toDouble() : -1;
+            check.neededBytes = fields.value("neededBytes").toDouble();
+            check.downloadBytes = fields.value("downloadBytes").toDouble();
+            check.holdsGame = flag("holdsGame");
+            state.setCheck(check, purpose);
+        }
+    } else {
+        state.forget();
+    }
+    state.setMoving(flag("moving"), flag("moveCopies"));
+    FolderState::MoveStage stage = FolderState::MoveStage::Preparing;
+    parseEnum<FolderState::MoveStage>(fields.value("moveStage"), &stage);
+    state.setMoveProgress(stage, fields.value("moveDone").toDouble(), fields.value("moveTotal").toDouble());
+    state.setFailure(text("failure"), text("failureDetail"));
+    state.setMoved(flag("moved"));
+}
+
+void FakeBackend::checkFolder(const QString &, FolderState::Purpose) { call("checkFolder"); }
+void FakeBackend::chooseFolder(const QString &) { call("chooseFolder"); }
+void FakeBackend::keepEarlierInstall() { call("keepFound"); }
+void FakeBackend::moveFolder(const QString &) { call("moveFolder"); }
+void FakeBackend::cancelFolderMove() { call("cancelMove"); }
+
 void FakeBackend::execute(const QJsonObject &step, Track *track)
 {
+    if (step.contains("folder"))
+        applyFolder(step.value("folder").toObject());
     if (step.contains("settings"))
         applySettings(step.value("settings").toObject());
     if (step.contains("set"))

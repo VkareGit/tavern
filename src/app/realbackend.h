@@ -12,6 +12,8 @@
 //   Play               launch::InstallLock, checkLaunchable, buildLaunchSpec,
 //                      prepareGame, GameProcess     (tavern launch)
 //   Log out            game::removeTokenFile
+//   first run, folder  locations::resolve, checkFolder, chooseFolder,
+//                      moveFolder        (tavern folder)
 //
 // Threads. The window's thread never waits on the network or the disk:
 //  - the engine thread runs one long job at a time (the status check, an
@@ -55,6 +57,15 @@
 // quality, frame rate limit and vsync come from the settings (launchspec.h,
 // src/game/gameoptions.h).
 //
+// The Tavern folder (task 70): the places come from src/locations/resolver.h
+// when the settings are read (an interrupted move is put right there, on
+// the file thread). With no folder chosen the window shows its first-run
+// page and nothing else starts: no status check, no poll, until a folder is
+// chosen or an earlier install is kept. Checking a folder runs on the file
+// thread; choosing one, keeping an earlier install and a move run on the
+// engine thread as operations (a move can take minutes across disks, and is
+// cancelled the way an install is).
+//
 // Quitting Tavern does not stop a running game: the lock is left in place
 // with the game's process recorded (InstallLock::leaveForGame), so the
 // folder stays protected until the game ends, and the next Tavern shows the
@@ -74,6 +85,7 @@
 #include "launchspec.h"
 #include "loginprovider.h"
 #include "request.h"
+#include "resolver.h"
 #include "settingsfile.h"
 #include "versionservice.h"
 
@@ -116,6 +128,8 @@ public:
         QString settingsPath;
         // Each field given wins over the settings file and the default.
         Locations locations;
+        // --folder: this Tavern folder for this run (not saved).
+        QString folder;
         // Testing aids, as the install command's --patch-url, --cdn-url and
         // --unity-api: a local server instead of Blizzard's and Unity's.
         QList<QUrl> patchService;
@@ -176,6 +190,11 @@ protected:
     void play() override;
     void stop() override;
     void writeSettings(const SettingsValues &values) override;
+    void checkFolder(const QString &path, FolderState::Purpose purpose) override;
+    void chooseFolder(const QString &path) override;
+    void keepEarlierInstall() override;
+    void moveFolder(const QString &path) override;
+    void cancelFolderMove() override;
 
 private:
     struct EngineSetup;
@@ -203,7 +222,15 @@ private:
     // taken just before it on whichever thread makes it.
     quint64 observe() { return ++m_observation; }
 
-    void settingsRead(const SettingsFile &file);
+public:
+    // What the resolver answered, carried between threads.
+    struct Where;
+
+private:
+    locations::Overrides overrides() const;
+    void settingsRead(const SettingsFile &file, const Where &where);
+    void applyWhere(const Where &where);
+    void runFolderJob(const QString &chosen, bool keepFound, const QString &moveTo);
     void startStatus(bool online, bool forPlay);
     void applyDisk(const install::GameStatusReport &report, quint64 seen, bool operationEnded = false);
     void applyServer(const VersionAnswer &answer, quint64 asked, const QString &region, const QString &locale);
@@ -226,6 +253,11 @@ private:
     Locations m_locations;
     QJsonObject m_settingsRaw;
     bool m_settingsLoaded = false;
+    // Where everything is, from the resolver; the folder chosen.
+    locations::Layout m_layout;
+    locations::FoundInstall m_found;
+    bool m_located = false;
+    quint64 m_folderCheck = 0;
     bool m_started = false;
     bool m_closing = false;
 

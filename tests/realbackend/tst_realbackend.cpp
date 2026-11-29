@@ -18,7 +18,11 @@
 #include "installlock.h"
 #include "installstate.h"
 #include "loginlibrary.h"
+#include "foldermove.h"
+#include "places.h"
 #include "realbackend.h"
+#include "resolver.h"
+#include "space.h"
 #include "settingsfile.h"
 #include "syntheticbuild.h"
 #include "testpackages.h"
@@ -399,6 +403,41 @@ struct Window {
         QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, centre.toPoint());
     }
 };
+
+} // namespace
+
+namespace {
+
+// A fake user for one test: HOME and XDG in the world's temporary root,
+// nothing named explicitly but the settings file and the stand-ins.
+struct FakeHome {
+    QHash<QByteArray, QByteArray> saved;
+    explicit FakeHome(const QString &root)
+    {
+        for (const char *name : {"HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"})
+            saved.insert(name, qgetenv(name));
+        QDir().mkpath(root + "/home");
+        qputenv("HOME", QFile::encodeName(root + "/home"));
+        qputenv("XDG_CONFIG_HOME", QFile::encodeName(root + "/home/.config"));
+        qputenv("XDG_DATA_HOME", QFile::encodeName(root + "/home/.local/share"));
+        qputenv("XDG_CACHE_HOME", QFile::encodeName(root + "/home/.cache"));
+        qputenv("XDG_STATE_HOME", QFile::encodeName(root + "/home/.local/state"));
+    }
+    ~FakeHome()
+    {
+        for (auto it = saved.cbegin(); it != saved.cend(); ++it)
+            it.value().isNull() ? qunsetenv(it.key().constData()) : qputenv(it.key().constData(), it.value());
+    }
+};
+
+RealBackend::Options folderOptions(const World &world)
+{
+    RealBackend::Options options = world.options();
+    options.locations = {};
+    options.locations.standIns = standIns();
+    options.settingsPath.clear();
+    return options;
+}
 
 } // namespace
 
@@ -1189,21 +1228,160 @@ private slots:
         QCOMPARE(report.value("installed").toBool(), true);
     }
 
-    // Default places follow XDG, each overridable.
+    // ---- the Tavern folder through the real backend (task 70) -------------------
+
+    void theFirstRunComesBeforeAnythingElse()
+    {
+        World world;
+        const FakeHome home(world.root.path());
+        const QString folder = locations::defaultFolder();
+        auto backend = std::make_unique<RealBackend>(folderOptions(world));
+        backend->begin();
+        app::FolderState &state = *backend->folder();
+        QTRY_VERIFY(state.firstRun());
+        // The proposal is checked at once, and nothing else starts: no
+        // status check, no request to the patch service.
+        QTRY_COMPARE_WITH_TIMEOUT(state.checkState(), app::FolderState::CheckState::Ready, 10000);
+        QCOMPARE(state.candidatePath(), folder);
+        QCOMPARE(state.candidate(), QString("~/.local/share/tavern"));
+        QVERIFY(state.freeBytes() > 0);
+        QCOMPARE(qint64(state.neededBytes()), locations::gameBytes);
+        QTest::qWait(300);
+        QCOMPARE(backend->installState(), Backend::InstallState::Unknown);
+        QVERIFY(backend->allowedActions().isEmpty());
+        QCOMPARE(world.server.hitCount("/hsb/versions"), 0);
+        QVERIFY(!QFileInfo::exists(folder));
+        // A refused folder, then the proposal again, chosen.
+        QVERIFY(writeFile(world.root.filePath("home/Documents/letter.txt"), "mine"));
+        state.consider(world.root.filePath("home/Documents"), app::FolderState::Purpose::Choose);
+        QTRY_COMPARE(state.checkState(), app::FolderState::CheckState::Refused);
+        QCOMPARE(state.finding(), app::FolderState::Finding::Foreign);
+        state.choose();
+        QTest::qWait(200);
+        QVERIFY(state.firstRun());
+        state.consider(folder, app::FolderState::Purpose::Choose);
+        QTRY_COMPARE(state.checkState(), app::FolderState::CheckState::Ready);
+        state.choose();
+        QTRY_VERIFY_WITH_TIMEOUT(!state.firstRun(), 10000);
+        QCOMPARE(backend->locations().gameDirectory, folder + "/hearthstone");
+        QCOMPARE(backend->locations().store, folder + "/store");
+        QCOMPARE(backend->locations().gameHome, folder + "/game-home");
+        QTRY_COMPARE_WITH_TIMEOUT(backend->installState(), Backend::InstallState::NotInstalled, 10000);
+        QVERIFY(backend->run(Backend::Action::Install));
+        QTRY_COMPARE_WITH_TIMEOUT(backend->installState(), Backend::InstallState::Installed, 20000);
+        QVERIFY(QFileInfo(folder + "/hearthstone/.tavern/install.json").isFile());
+        // A setting written later keeps the folder in the file.
+        QVERIFY(backend->settings()->change(Settings::Field::VSync, false).ok());
+        QTRY_COMPARE(backend->settings()->saveCount(), 1);
+        const QJsonObject file = QJsonDocument::fromJson(readFile(locations::defaultSettingsPath())).object();
+        QCOMPARE(file.value("tavernFolder").toString(), folder);
+        QCOMPARE(file.value("vsync").toBool(true), false);
+        backend.reset();
+        // The next start asks nothing.
+        auto again = std::make_unique<RealBackend>(folderOptions(world));
+        again->begin();
+        QTRY_COMPARE_WITH_TIMEOUT(again->installState(), Backend::InstallState::Installed, 10000);
+        QVERIFY(!again->folder()->firstRun());
+    }
+
+    void anEarlierInstallIsKeptThroughTheWindow()
+    {
+        World world;
+        const FakeHome home(world.root.path());
+        const locations::Places legacy = locations::legacyPlaces();
+        {
+            // An install as Tavern made it before the folder: game and home
+            // in the data directory, the store in the cache.
+            RealBackend::Options options = folderOptions(world);
+            options.locations = app::Locations{legacy.gameDirectory, legacy.store, legacy.gameHome, standIns()};
+            options.settingsPath = world.root.filePath("before.json");
+            auto before = std::make_unique<RealBackend>(std::move(options));
+            before->begin();
+            QTRY_COMPARE_WITH_TIMEOUT(before->installState(), Backend::InstallState::NotInstalled, 10000);
+            QVERIFY(before->run(Backend::Action::Install));
+            QTRY_COMPARE_WITH_TIMEOUT(before->installState(), Backend::InstallState::Installed, 20000);
+        }
+        const int fetched = world.server.hitCount("/hsb/versions");
+        const QString game = md5Hex(readFile(legacy.gameDirectory + "/Data/OSX/cards0.unity3d"));
+        auto backend = std::make_unique<RealBackend>(folderOptions(world));
+        backend->begin();
+        app::FolderState &state = *backend->folder();
+        QTRY_VERIFY(state.firstRun());
+        QVERIFY(state.found());
+        QCOMPARE(state.foundVersion(), QString("1.0.0.100"));
+        QCOMPARE(state.foundFolder(), QString("~/.local/share/tavern"));
+        state.keepFound();
+        QTRY_VERIFY_WITH_TIMEOUT(!state.firstRun(), 10000);
+        QTRY_COMPARE_WITH_TIMEOUT(backend->installState(), Backend::InstallState::Installed, 10000);
+        QCOMPARE(backend->installedVersion(), QString("1.0.0.100"));
+        // Nothing was downloaded again: the game is the same file, and only
+        // the version check asked the server.
+        QCOMPARE(md5Hex(readFile(locations::defaultFolder() + "/hearthstone/Data/OSX/cards0.unity3d")), game);
+        QVERIFY(QFileInfo(locations::defaultFolder() + "/store/tavern-store.json").isFile());
+        QVERIFY(!QFileInfo::exists(legacy.store));
+        QVERIFY(world.server.hitCount("/hsb/versions") > fetched);
+    }
+
+    void theFolderMovesThroughTheWindow()
+    {
+        World world;
+        const FakeHome home(world.root.path());
+        QTemporaryDir shm(QStringLiteral("/dev/shm/tavern-window-move-XXXXXX"));
+        QVERIFY(shm.isValid());
+        const QString first = shm.path() + "/Tavern";
+        const QString second = world.root.filePath("disk/Tavern");
+        QVERIFY(locations::chooseFolder(locations::defaultSettingsPath(), first, true).ok);
+        auto backend = std::make_unique<RealBackend>(folderOptions(world));
+        backend->begin();
+        QTRY_COMPARE_WITH_TIMEOUT(backend->installState(), Backend::InstallState::NotInstalled, 10000);
+        QVERIFY(backend->run(Backend::Action::Install));
+        QTRY_COMPARE_WITH_TIMEOUT(backend->installState(), Backend::InstallState::Installed, 20000);
+        const QString game = md5Hex(readFile(first + "/hearthstone/Data/OSX/cards0.unity3d"));
+        app::FolderState &state = *backend->folder();
+        QCOMPARE(state.current(), first);
+        QVERIFY(state.moveAllowed());
+        state.consider(second, app::FolderState::Purpose::Move);
+        QTRY_COMPARE(state.checkState(), app::FolderState::CheckState::Ready);
+        // Across file systems: the whole folder is copied.
+        QVERIFY(state.neededBytes() > 400000);
+        QList<app::FolderState::MoveStage> stages;
+        connect(&state, &app::FolderState::changed, this, [&] {
+            if (state.moving() && (stages.isEmpty() || stages.last() != state.moveStage()))
+                stages.append(state.moveStage());
+        });
+        state.move();
+        QVERIFY(state.moving());
+        QVERIFY(backend->allowedActions().isEmpty());
+        QTRY_VERIFY_WITH_TIMEOUT(state.moved(), 20000);
+        QVERIFY(!state.moving());
+        QVERIFY2(stages.contains(app::FolderState::MoveStage::Copying), "no copying was shown");
+        QCOMPARE(backend->locations().gameDirectory, second + "/hearthstone");
+        QCOMPARE(md5Hex(readFile(second + "/hearthstone/Data/OSX/cards0.unity3d")), game);
+        QVERIFY(!QFileInfo::exists(first));
+        QTRY_COMPARE_WITH_TIMEOUT(backend->installState(), Backend::InstallState::Installed, 10000);
+        QCOMPARE(state.current(), locations::shownPath(second));
+    }
+
+    // Default places follow XDG (task 70: one Tavern folder, proposed in
+    // $XDG_DATA_HOME/tavern), each overridable by an option.
     void locationsFollowXdg()
     {
         const QByteArray config = qgetenv("XDG_CONFIG_HOME"), data = qgetenv("XDG_DATA_HOME"), cache = qgetenv("XDG_CACHE_HOME");
         qputenv("XDG_CONFIG_HOME", "/x/config");
         qputenv("XDG_DATA_HOME", "/x/data");
         qputenv("XDG_CACHE_HOME", "relative/is/ignored");
-        const app::Locations locations = app::defaultLocations();
         QCOMPARE(app::defaultSettingsPath(), QString("/x/config/tavern/settings.json"));
-        QCOMPARE(locations.gameDirectory, QString("/x/data/tavern/hearthstone"));
-        QCOMPARE(locations.gameHome, QString("/x/data/tavern/game-home"));
-        QCOMPARE(locations.store, QDir::homePath() + "/.cache/tavern/store");
-        const app::Locations merged = app::mergedLocations(locations, app::Locations{"/games/hs", {}, {}, {}});
-        QCOMPARE(merged.gameDirectory, QString("/games/hs"));
-        QCOMPARE(merged.gameHome, locations.gameHome);
+        QCOMPARE(locations::defaultSettingsPath(), QString("/x/config/tavern/settings.json"));
+        QCOMPARE(locations::defaultFolder(), QString("/x/data/tavern"));
+        const locations::Places legacy = locations::legacyPlaces();
+        QCOMPARE(legacy.gameDirectory, QString("/x/data/tavern/hearthstone"));
+        QCOMPARE(legacy.gameHome, QString("/x/data/tavern/game-home"));
+        QCOMPARE(legacy.store, QDir::cleanPath(QDir::homePath() + "/.cache/tavern/store"));
+        const locations::Layout given =
+            locations::resolve(locations::Overrides{"/x/config/s.json", "/games/tavern", "/games/hs", {}, {}, {}});
+        QCOMPARE(given.places.gameDirectory, QString("/games/hs"));
+        QCOMPARE(given.places.gameHome, QString("/games/tavern/game-home"));
+        QCOMPARE(given.places.store, QString("/games/tavern/store"));
         qputenv("XDG_CONFIG_HOME", config);
         qputenv("XDG_DATA_HOME", data);
         qputenv("XDG_CACHE_HOME", cache);

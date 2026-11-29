@@ -4,7 +4,7 @@
 # the same tavern program: `tavern` or `tavern open` opens it.
 TEMPLATE = subdirs
 
-SUBDIRS = engine net fetch unity game launch install logincallback login loginplugin app cli tests
+SUBDIRS = engine net fetch unity game launch install locations logincallback login loginplugin app cli tests
 
 engine.subdir = src/engine
 net.subdir = src/net
@@ -19,6 +19,10 @@ launch.subdir = src/launch
 launch.depends = engine net unity game
 install.subdir = src/install
 install.depends = engine net fetch unity game launch
+# The Tavern folder (task 70): where everything is, choosing the folder and
+# moving it; the window and every command ask it.
+locations.subdir = src/locations
+locations.depends = engine net fetch unity game launch install
 # The Battle.net login (task 35): the command line's part without Qt
 # WebEngine (the browser's callback), the window's part on Qt WebEngine, and
 # that part as libtavern-login.so, which the window loads at start and the
@@ -30,9 +34,9 @@ login.depends = game logincallback
 loginplugin.subdir = src/login/plugin
 loginplugin.depends = game logincallback login
 app.subdir = src/app
-app.depends = engine net fetch unity game launch install
+app.depends = engine net fetch unity game launch install locations
 cli.subdir = src/cli
 # loginplugin: not linked, but built with the program, which loads it.
-cli.depends = engine install launch app logincallback loginplugin
+cli.depends = engine install locations launch app logincallback loginplugin
 tests.subdir = tests
-tests.depends = engine net fetch unity game launch install logincallback login loginplugin app cli
+tests.depends = engine net fetch unity game launch install locations logincallback login loginplugin app cli

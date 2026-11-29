@@ -27,7 +27,8 @@ Item {
         chevronDown: "M6.5 9.5l5.5 5.5 5.5-5.5",
         chevronUp: "M6.5 14.5L12 9l5.5 5.5",
         check: "M5 12.5l4.5 4.5L19 7.5",
-        warning: "M12 4.5L2.8 19.5h18.4zM12 10v4.2M12 16.9v.1"
+        warning: "M12 4.5L2.8 19.5h18.4zM12 10v4.2M12 16.9v.1",
+        folder: "M3.5 7.5a2 2 0 0 1 2-2h3.8l2 2.3h7.2a2 2 0 0 1 2 2v7.7a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"
     })
     readonly property var fills: ({
         play: "M8 5.2v13.6a1 1 0 0 0 1.5.86l11-6.8a1 1 0 0 0 0-1.72l-11-6.8A1 1 0 0 0 8 5.2z",

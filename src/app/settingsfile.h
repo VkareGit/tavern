@@ -1,26 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
-// Where Tavern keeps things for a real user, and its settings file (task
-// 39, task 63). Defaults follow the XDG base directory specification
-// (https://specifications.freedesktop.org/basedir-spec/latest/):
-//
-//   settings file   $XDG_CONFIG_HOME/tavern/settings.json   (~/.config/...)
-//   game directory  $XDG_DATA_HOME/tavern/hearthstone       (~/.local/share/...;
-//                   the installer's side directory .hearthstone.tavern sits
-//                   next to it)
-//   game home       $XDG_DATA_HOME/tavern/game-home         (decision 10;
-//                   launch::defaultGameHomeRoot)
-//   download store  $XDG_CACHE_HOME/tavern/store            (~/.cache/...;
-//                   tavern::defaultStoreRoot; holds only metadata between
-//                   installs, so it is a cache)
-//   stand-ins       stubs/ next to the tavern program (as tavern install)
-//
-// A variable that is unset or not an absolute path counts as unset, as the
-// specification says. Each location can be changed in the settings file's
-// "locations" object (not shown in the window) and by an option of
-// `tavern open` (--game-dir, --store, --home, --stand-ins, --settings),
-// the option winning over the file.
+// The window's settings file (task 39, task 63). Where it is and where
+// everything else is (the Tavern folder, task 70) is the locations area's
+// answer (src/locations/resolver.h): the file lives at
+// $XDG_CONFIG_HOME/tavern/settings.json unless `tavern open --settings`
+// names another, and the keys that say where things are ("tavernFolder",
+// the older "locations", and a move's journal) belong to that area; every
+// write here keeps them as they are on disk (savedlocations.h).
 //
 // The file, one JSON object:
 //
@@ -31,6 +18,7 @@
 //    "firelight": true, "screenMode": "game", "windowSize": "",
 //    "game": {"soundVolume": 40, "streamerMode": 1, ...},
 //    "loginPageStyle": true,
+//    "tavernFolder": "...",
 //    "locations": {"gameDirectory": "...", "store": "...", "gameHome": "...",
 //                  "standIns": "..."}}
 //
@@ -57,11 +45,8 @@ struct Locations {
     QString standIns;
 };
 
+// $XDG_CONFIG_HOME/tavern/settings.json, as src/locations/places.h says.
 QString defaultSettingsPath();
-// Every field filled with its default.
-Locations defaultLocations();
-// `over` wins wherever it names a path.
-Locations mergedLocations(const Locations &base, const Locations &over);
 
 inline constexpr int settingsFormat = 1;
 inline constexpr qint64 maxSettingsBytes = 1024 * 1024;
@@ -84,7 +69,10 @@ SettingsFile readSettingsFile(const QString &path, const QStringList &gameLocale
 // locations kept).
 QJsonObject settingsObject(const SettingsValues &values, const QJsonObject &raw);
 // Writes it atomically (src/game/atomicfile.h, mode 0600), creating the
-// directory; an empty string, or why it failed, naming the file.
+// directory; an empty string, or why it failed, naming the file. The real
+// backend writes through writeSettingsObject under the settings lock, with
+// the location keys as they are on disk (src/locations/savedlocations.h).
 QString writeSettingsFile(const QString &path, const SettingsValues &values, const QJsonObject &raw);
+QString writeSettingsObject(const QString &path, const QJsonObject &object);
 
 } // namespace tavern::app

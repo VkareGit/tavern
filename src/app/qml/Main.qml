@@ -2,6 +2,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Controls.Material
+import QtQuick.Dialogs
 import QtQuick.Layouts
 import Tavern
 
@@ -10,7 +11,8 @@ import Tavern
 // buttons first, keyboard second). Every decision (which action comes next,
 // which are allowed, whether quitting needs a question) is the backend's;
 // this file only says the state in words and binds the keys. Settings open
-// as a second page of the same window.
+// as a second page of the same window; before the Tavern folder is chosen
+// (task 70) the first-run page stands where the main page does.
 ApplicationWindow {
     id: win
     objectName: "mainWindow"
@@ -29,6 +31,9 @@ ApplicationWindow {
     Material.roundedScale: Material.MediumScale
 
     property bool settingsOpen: false
+    // No Tavern folder yet (task 70): the first-run page instead of the
+    // main page, and no action but choosing one.
+    readonly property bool firstRun: backend.folder.firstRun
     // The login page (task 35): while the backend logs in through a real
     // login component, it takes the window, with the picture dimmed behind.
     readonly property bool loginOpen: backend.loginState === Backend.LoggingIn
@@ -36,7 +41,7 @@ ApplicationWindow {
     readonly property bool popupOpen: shortcutOverlay.opened || quitDialog.opened
     // The action keys work only where their buttons are, on the main page;
     // on the login page every key belongs to Blizzard's form.
-    readonly property bool actionKeys: !popupOpen && !settingsOpen && !loginOpen
+    readonly property bool actionKeys: !popupOpen && !settingsOpen && !loginOpen && !firstRun
     readonly property int primary: backend.primaryAction
     readonly property var store: backend.settings
     property bool quitConfirmed: false
@@ -230,7 +235,7 @@ ApplicationWindow {
         case Backend.FileAccess: return qsTr("Check that the folder named in the details exists and that you may write to it, then try again.")
         case Backend.Damaged: return qsTr("Check the files: Tavern downloads the damaged ones again.")
         case Backend.Login: return backend.loginAvailable ? qsTr("Log in again.")
-                                                          : qsTr("Its login part could not be loaded (the details say why). Tavern still installs, updates and checks the game, and uses a login already saved in the game folder.")
+                                                          : qsTr("Its login part could not be loaded (the details say why). Tavern still installs, updates and checks the game, and uses a login already saved beside the game.")
         case Backend.Launch: return qsTr("Try again. If it keeps failing, look at the command before the game in the settings, or check the files.")
         case Backend.Unsupported: return qsTr("Your installed game was not changed. A newer Tavern is needed for this version.")
         case Backend.Busy: return qsTr("Wait until it has finished, or close it, then try again.")
@@ -297,6 +302,8 @@ ApplicationWindow {
     ]
 
     function quitBody() {
+        if (backend.folder.moving)
+            return qsTr("Tavern is moving the game's folder. Quitting stops the move; everything stays in the old folder.")
         if (backend.gameState === Backend.Starting || backend.gameState === Backend.Running)
             return qsTr("Hearthstone is still running.")
         if (backend.installState === Backend.Verifying)
@@ -360,12 +367,25 @@ ApplicationWindow {
         const item = win.activeFocusItem
         if (item && item.isActionButton === true && item.visible && item.enabled)
             item.clicked()
+        else if (win.firstRun && !quitDialog.opened)
+            firstRunPage.goOn()
         else if (!quitDialog.opened)
             backend.run(win.primary)
     }
 
+    // The system's folder picker, for the first run and for a move.
+    function pickFolder(purpose) {
+        folderDialog.purpose = purpose
+        const path = backend.folder.candidatePath !== "" ? backend.folder.candidatePath : ""
+        if (path !== "")
+            folderDialog.currentFolder = "file://" + encodeURI(path.substring(0, Math.max(1, path.lastIndexOf("/"))))
+        folderDialog.open()
+    }
+
     function focusPrimary() {
-        if (!settingsOpen && !loginOpen && primaryButton.visible && primaryButton.enabled)
+        if (firstRun && !settingsOpen)
+            firstRunPage.focusPrimary()
+        else if (!settingsOpen && !loginOpen && primaryButton.visible && primaryButton.enabled)
             primaryButton.forceActiveFocus(Qt.OtherFocusReason)
     }
 
@@ -389,7 +409,7 @@ ApplicationWindow {
     Shortcut { sequence: "V"; context: Qt.ApplicationShortcut; enabled: win.actionKeys; onActivated: backend.run(Backend.Verify) }
     Shortcut { sequence: "L"; context: Qt.ApplicationShortcut; enabled: win.actionKeys; onActivated: backend.run(Backend.LogIn) }
     Shortcut { sequence: "Shift+L"; context: Qt.ApplicationShortcut; enabled: win.actionKeys; onActivated: backend.run(Backend.LogOut) }
-    Shortcut { sequences: ["Ctrl+,"]; context: Qt.ApplicationShortcut; enabled: !win.popupOpen && !win.loginOpen
+    Shortcut { sequences: ["Ctrl+,"]; context: Qt.ApplicationShortcut; enabled: !win.popupOpen && !win.loginOpen && !win.firstRun
                onActivated: win.settingsOpen ? win.closeSettings() : win.openSettings() }
     Shortcut { sequence: "Esc"; context: Qt.ApplicationShortcut
                enabled: !win.popupOpen && !win.loginOpen && (win.settingsOpen || backend.errorKind !== Backend.NoError)
@@ -428,7 +448,7 @@ ApplicationWindow {
             // In right-to-left languages the picture sits on the left, so it
             // is flipped to keep its dark side toward the words.
             mirrored: root.LayoutMirroring.enabled
-            dimmed: win.gameUp || win.installBusy
+            dimmed: win.gameUp || win.installBusy || backend.folder.moving
             flicker: win.store.firelight && !win.gameUp && !win.settingsOpen && !win.loginOpen
             // Behind the login page the picture stays, faint, so the page
             // reads as part of the same room.
@@ -459,11 +479,11 @@ ApplicationWindow {
             id: mainPage
             objectName: "mainPage"
             anchors.fill: parent
-            opacity: win.settingsOpen || win.loginOpen ? 0 : 1
+            opacity: win.settingsOpen || win.loginOpen || win.firstRun ? 0 : 1
             // Visible from the moment it is chosen, so it can take the focus
             // while it fades in.
-            visible: !(win.settingsOpen || win.loginOpen) || opacity > 0
-            enabled: !win.settingsOpen && !win.loginOpen
+            visible: !(win.settingsOpen || win.loginOpen || win.firstRun) || opacity > 0
+            enabled: !win.settingsOpen && !win.loginOpen && !win.firstRun
             Behavior on opacity { NumberAnimation { duration: 180 } }
 
             RowLayout {
@@ -645,6 +665,19 @@ ApplicationWindow {
             }
         }
 
+        // ---- The first run (task 70): where the Tavern folder goes, in
+        // the main page's place and over the same picture.
+
+        FirstRunPage {
+            id: firstRunPage
+            anchors.fill: parent
+            opacity: win.firstRun ? 1 : 0
+            visible: opacity > 0
+            enabled: win.firstRun
+            Behavior on opacity { NumberAnimation { duration: 180 } }
+            onPickFolder: win.pickFolder(FolderState.Choose)
+        }
+
         // ---- The login page (task 35): the backend's login component
         // (src/login LoginView.qml) with the backend's login controller as
         // its "controller", in the window's colours. It slides in a little
@@ -698,6 +731,7 @@ ApplicationWindow {
             enabled: win.settingsOpen
             Behavior on opacity { NumberAnimation { duration: 180 } }
             onBack: win.closeSettings()
+            onPickFolder: win.pickFolder(FolderState.Move)
             Connections {
                 target: win
                 function onActiveFocusItemChanged() { settingsPage.reveal(win.activeFocusItem) }
@@ -709,6 +743,14 @@ ApplicationWindow {
         id: shortcutOverlay
         entries: win.shortcutEntries
         onClosed: Qt.callLater(win.focusPrimary)
+    }
+
+    FolderDialog {
+        id: folderDialog
+        objectName: "folderDialog"
+        property int purpose: FolderState.Choose
+        title: purpose === FolderState.Move ? qsTr("Move the Tavern folder to") : qsTr("Choose the Tavern folder")
+        onAccepted: backend.folder.considerUrl(selectedFolder, purpose)
     }
 
     QuitDialog {

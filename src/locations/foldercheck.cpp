@@ -1,0 +1,286 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "foldercheck.h"
+
+#include <QDir>
+#include <QDirIterator>
+#include <QFile>
+#include <QFileInfo>
+#include <QRandomGenerator>
+
+#include <cerrno>
+#include <cstdio>
+#include <cstring>
+
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <sys/statvfs.h>
+#include <unistd.h>
+
+#include "space.h"
+
+namespace tavern::locations {
+
+namespace {
+
+QByteArray native(const QString &path)
+{
+    return QFile::encodeName(path);
+}
+
+QString systemText(int error)
+{
+    return QString::fromLocal8Bit(std::strerror(error));
+}
+
+// The nearest existing folder at or above `path`.
+QString existingAncestor(const QString &path)
+{
+    QString at = path;
+    while (at != QLatin1String("/")) {
+        struct stat status{};
+        if (::lstat(native(at).constData(), &status) == 0)
+            return at;
+        at = QFileInfo(at).absolutePath();
+    }
+    return at;
+}
+
+// `path` with the links of its existing part resolved, the rest appended.
+QString realPathOf(const QString &path)
+{
+    const QString existing = existingAncestor(path);
+    const QString canonical = QFileInfo(existing).canonicalFilePath();
+    if (canonical.isEmpty())
+        return path;
+    const QString rest = path.mid(existing.size());
+    return QDir::cleanPath(canonical + rest);
+}
+
+bool sameDevice(const QString &a, const QString &b)
+{
+    struct stat first{}, second{};
+    return ::stat(native(a).constData(), &first) == 0 && ::stat(native(b).constData(), &second) == 0 && first.st_dev == second.st_dev;
+}
+
+} // namespace
+
+// The probe (see the header), made in `where` and removed again.
+ProbeResult probeFileSystem(const QString &where)
+{
+    ProbeResult result;
+    const QString name = QStringLiteral(".tavern-probe-%1").arg(QRandomGenerator::system()->generate64(), 16, 16, QLatin1Char('0'));
+    const QString root = where + QLatin1Char('/') + name;
+    const QByteArray rootPath = native(root);
+    if (::mkdir(rootPath.constData(), 0700) != 0) {
+        result.refusal = Finding::NotWritable;
+        result.detail = QStringLiteral("mkdir %1: %2").arg(root, systemText(errno));
+        return result;
+    }
+    const QByteArray file = rootPath + "/file", link = rootPath + "/link", symlink = rootPath + "/symlink";
+    const QByteArray left = rootPath + "/left", right = rootPath + "/right";
+    const int fd = ::open(file.constData(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    if (fd < 0 || ::write(fd, "tavern\n", 7) != 7) {
+        result.refusal = Finding::NotWritable;
+        result.detail = QStringLiteral("write %1/file: %2").arg(root, systemText(errno));
+    }
+    if (fd >= 0)
+        ::close(fd);
+    if (result.refusal == Finding::None && ::link(file.constData(), link.constData()) != 0) {
+        result.refusal = Finding::NoHardLinks;
+        result.detail = QStringLiteral("link %1/file: %2").arg(root, systemText(errno));
+    }
+    if (result.refusal == Finding::None && ::symlink("file", symlink.constData()) != 0) {
+        result.refusal = Finding::NoSymlinks;
+        result.detail = QStringLiteral("symlink in %1: %2").arg(root, systemText(errno));
+    }
+    if (result.refusal == Finding::None && ::mkdir(left.constData(), 0700) == 0 && ::mkdir(right.constData(), 0700) == 0)
+        result.exchange = ::renameat2(AT_FDCWD, left.constData(), AT_FDCWD, right.constData(), RENAME_EXCHANGE) == 0;
+    for (const QByteArray &entry : {file, link, symlink})
+        ::unlink(entry.constData());
+    ::rmdir(left.constData());
+    ::rmdir(right.constData());
+    if (::rmdir(rootPath.constData()) != 0 && result.refusal == Finding::None) {
+        result.refusal = Finding::NotWritable;
+        result.detail = QStringLiteral("rmdir %1: %2").arg(root, systemText(errno));
+    }
+    return result;
+}
+
+qint64 freeBytesAt(const QString &path)
+{
+    struct statvfs info{};
+    if (::statvfs(native(path).constData(), &info) != 0)
+        return -1;
+    return qint64(info.f_bavail) * qint64(info.f_frsize);
+}
+
+namespace {
+
+QString sideOf(const QString &gameDirectory)
+{
+    const QFileInfo info(gameDirectory);
+    return info.absolutePath() + QStringLiteral("/.") + info.fileName() + QStringLiteral(".tavern");
+}
+
+} // namespace
+
+QString nameOf(Finding finding)
+{
+    switch (finding) {
+    case Finding::None: return QStringLiteral("none");
+    case Finding::NotAbsolute: return QStringLiteral("not-absolute");
+    case Finding::Root: return QStringLiteral("root");
+    case Finding::Home: return QStringLiteral("home");
+    case Finding::ContainsHome: return QStringLiteral("contains-home");
+    case Finding::ThroughLink: return QStringLiteral("through-link");
+    case Finding::InsideGame: return QStringLiteral("inside-game");
+    case Finding::InsideStore: return QStringLiteral("inside-store");
+    case Finding::SameAsCurrent: return QStringLiteral("same-as-current");
+    case Finding::InsideCurrent: return QStringLiteral("inside-current");
+    case Finding::ContainsCurrent: return QStringLiteral("contains-current");
+    case Finding::NotADirectory: return QStringLiteral("not-a-directory");
+    case Finding::Foreign: return QStringLiteral("foreign");
+    case Finding::NotEmpty: return QStringLiteral("not-empty");
+    case Finding::NotWritable: return QStringLiteral("not-writable");
+    case Finding::NoHardLinks: return QStringLiteral("no-hard-links");
+    case Finding::NoSymlinks: return QStringLiteral("no-symlinks");
+    case Finding::NoRoom: return QStringLiteral("no-room");
+    case Finding::LittleRoom: return QStringLiteral("little-room");
+    }
+    return QStringLiteral("unknown");
+}
+
+QString sentenceOf(Finding finding, const QString &shown, const QString &real)
+{
+    switch (finding) {
+    case Finding::None: return {};
+    case Finding::NotAbsolute: return QStringLiteral("give the folder as a full path, starting at /");
+    case Finding::Root: return QStringLiteral("/ is the top of the whole system; choose a folder of your own");
+    case Finding::Home: return QStringLiteral("%1 is your home folder itself; choose a folder inside it, such as %1/Games/Tavern").arg(shown);
+    case Finding::ContainsHome: return QStringLiteral("%1 holds your home folder; choose a folder inside your home instead").arg(shown);
+    case Finding::ThroughLink:
+        return QStringLiteral("%1 leads through a link to %2; choose %2 itself if that is where the game should go").arg(shown, real);
+    case Finding::InsideGame: return QStringLiteral("%1 lies inside the game's own files; choose a folder outside them").arg(shown);
+    case Finding::InsideStore: return QStringLiteral("%1 lies inside Tavern's download store; choose a folder outside it").arg(shown);
+    case Finding::SameAsCurrent: return QStringLiteral("Tavern already keeps everything in %1").arg(shown);
+    case Finding::InsideCurrent: return QStringLiteral("%1 lies inside the Tavern folder itself; choose a folder outside it").arg(shown);
+    case Finding::ContainsCurrent:
+        return QStringLiteral("%1 holds the Tavern folder; choose an empty folder or a new one").arg(shown);
+    case Finding::NotADirectory: return QStringLiteral("%1 is a file, not a folder").arg(shown);
+    case Finding::Foreign:
+        return QStringLiteral("%1 already holds other files; choose an empty folder or a new one, so nothing of yours gets mixed in").arg(shown);
+    case Finding::NotEmpty: return QStringLiteral("%1 is not empty; choose an empty folder or a new one").arg(shown);
+    case Finding::NotWritable: return QStringLiteral("Tavern may not write in %1").arg(shown);
+    case Finding::NoHardLinks:
+        return QStringLiteral("the disk of %1 cannot link files, which Tavern needs to update the game; choose a folder on another disk").arg(shown);
+    case Finding::NoSymlinks:
+        return QStringLiteral("the disk of %1 cannot hold links, which the game needs for its login; choose a folder on another disk").arg(shown);
+    case Finding::NoRoom: return QStringLiteral("there is not enough free space for the game in %1").arg(shown);
+    case Finding::LittleRoom:
+        return QStringLiteral("the game fits in %1, but the download needs a little more room for a while").arg(shown);
+    }
+    return {};
+}
+
+qint64 treeBytes(const QString &path)
+{
+    qint64 total = 0;
+    QDirIterator it(path, QDir::Files | QDir::Hidden | QDir::System | QDir::NoSymLinks, QDirIterator::Subdirectories);
+    while (it.hasNext()) {
+        it.next();
+        const QFileInfo info = it.fileInfo();
+        if (!info.isSymLink())
+            total += info.size();
+    }
+    return total;
+}
+
+FolderCheck checkFolder(const QString &path, const CheckContext &context)
+{
+    FolderCheck check;
+    const bool moving = context.purpose == CheckContext::Purpose::Move;
+    if (!path.startsWith(QLatin1Char('/')) && !path.startsWith(QLatin1Char('~'))) {
+        check.asked = path;
+        check.refusal = Finding::NotAbsolute;
+        return check;
+    }
+    check.asked = absolutePath(path);
+    check.real = realPathOf(check.asked);
+    const QString home = QDir::cleanPath(QDir::homePath());
+    const QString realHome = realPathOf(home);
+    const auto refuse = [&check](Finding finding) {
+        check.refusal = finding;
+        return check;
+    };
+    if (check.asked == QLatin1String("/") || check.real == QLatin1String("/"))
+        return refuse(Finding::Root);
+    if (check.asked == home || check.real == realHome)
+        return refuse(Finding::Home);
+    if (isSameOrBelow(home, check.asked) || isSameOrBelow(realHome, check.real))
+        return refuse(Finding::ContainsHome);
+    // The home directory itself may be reached through a link (/home ->
+    // /var/home): a folder inside it is not "elsewhere".
+    QString expected = check.asked;
+    if (isSameOrBelow(check.asked, home))
+        expected = QDir::cleanPath(realHome + check.asked.mid(home.size()));
+    if (check.real != expected && check.real != check.asked)
+        return refuse(Finding::ThroughLink);
+
+    for (const Places &places : context.protectedPlaces) {
+        for (const QString &game : {places.gameDirectory, places.gameDirectory.isEmpty() ? QString() : sideOf(places.gameDirectory),
+                                    places.gameHome})
+            if (!game.isEmpty() && (isSameOrBelow(check.asked, game) || isSameOrBelow(check.real, realPathOf(game))))
+                return refuse(Finding::InsideGame);
+        if (!places.store.isEmpty() && (isSameOrBelow(check.asked, places.store) || isSameOrBelow(check.real, realPathOf(places.store))))
+            return refuse(Finding::InsideStore);
+    }
+    if (moving && !context.currentFolder.isEmpty()) {
+        const QString current = realPathOf(context.currentFolder);
+        if (check.real == current)
+            return refuse(Finding::SameAsCurrent);
+        if (isSameOrBelow(check.real, current))
+            return refuse(Finding::InsideCurrent);
+        if (isSameOrBelow(current, check.real))
+            return refuse(Finding::ContainsCurrent);
+    }
+
+    const FolderContents contents = lookInto(check.asked);
+    check.exists = contents.exists;
+    if (contents.exists && !contents.directory)
+        return refuse(Finding::NotADirectory);
+    check.tavernFolder = contents.tavern();
+    check.holdsGame = contents.installState;
+    if (contents.exists && !contents.empty) {
+        if (moving)
+            return refuse(Finding::NotEmpty);
+        // Only Tavern's own names (an earlier install's game home, a side
+        // directory an install left) are not someone else's files.
+        if (!contents.tavern() && !contents.foreign.isEmpty())
+            return refuse(Finding::Foreign);
+    }
+
+    const QString where = contents.exists ? check.asked : existingAncestor(check.asked);
+    const ProbeResult probed = context.probe ? context.probe(where) : probeFileSystem(where);
+    check.exchangeSupported = probed.exchange;
+    check.detail = probed.detail;
+    if (probed.refusal != Finding::None)
+        return refuse(probed.refusal);
+
+    check.freeBytes = context.freeSpace ? context.freeSpace(where) : freeBytesAt(where);
+    if (moving) {
+        check.sameFileSystem = !context.currentFolder.isEmpty() && sameDevice(context.currentFolder, where)
+                               // An empty folder that is a mount point is another file system.
+                               && (!contents.exists || sameDevice(context.currentFolder, check.asked));
+        check.neededBytes = check.sameFileSystem ? 0 : treeBytes(context.currentFolder);
+    } else {
+        check.neededBytes = check.holdsGame ? 0 : gameBytes;
+        check.downloadBytes = check.holdsGame ? 0 : downloadBytes;
+    }
+    if (check.freeBytes >= 0 && check.freeBytes < check.neededBytes)
+        return refuse(Finding::NoRoom);
+    if (check.freeBytes >= 0 && check.freeBytes < check.neededBytes + check.downloadBytes)
+        check.warning = Finding::LittleRoom;
+    return check;
+}
+
+} // namespace tavern::locations

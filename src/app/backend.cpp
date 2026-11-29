@@ -10,8 +10,40 @@ Backend::Backend(QObject *parent)
     : QObject(parent),
       // The writer is only called after construction, when a change comes in,
       // so the virtual call reaches the subclass.
-      m_settings(new Settings([this](const SettingsValues &values) { writeSettings(values); }, this))
+      m_settings(new Settings([this](const SettingsValues &values) { writeSettings(values); }, this)),
+      m_folder(new FolderState(this))
 {
+    // Virtual calls, made only after construction.
+    m_folder->setActions(FolderState::Actions{
+        [this](const QString &path, FolderState::Purpose purpose) { checkFolder(path, purpose); },
+        [this](const QString &path) { chooseFolder(path); },
+        [this] { keepEarlierInstall(); },
+        [this](const QString &path) {
+            if (m_folder->moveAllowed())
+                moveFolder(path);
+        },
+        [this] { cancelFolderMove(); },
+    });
+    // The first run and a move decide which actions are allowed.
+    connect(m_folder, &FolderState::changed, this, [this] {
+        const bool blocked = m_folder->firstRun() || m_folder->moving();
+        if (blocked != m_folderBlocked) {
+            m_folderBlocked = blocked;
+            emit stateChanged();
+        }
+    });
+}
+
+void Backend::checkFolder(const QString &, FolderState::Purpose) {}
+void Backend::chooseFolder(const QString &) {}
+void Backend::keepEarlierInstall() {}
+void Backend::moveFolder(const QString &) {}
+void Backend::cancelFolderMove() {}
+
+void Backend::updateMoveAllowed()
+{
+    m_folder->setMoveAllowed(!installBusy() && m_game == GameState::Stopped && m_login != LoginState::LoggingIn
+                             && m_install != InstallState::Unknown);
 }
 
 Backend::~Backend() = default;
@@ -42,6 +74,8 @@ bool Backend::installBusy() const
 
 Backend::Action Backend::primaryAction() const
 {
+    if (m_folderBlocked)
+        return Action::None;
     // A running game comes first: nothing else may touch its files.
     if (m_game == GameState::Starting || m_game == GameState::Running)
         return Action::Stop;
@@ -74,6 +108,8 @@ Backend::Action Backend::primaryAction() const
 
 bool Backend::allows(Action action) const
 {
+    if (m_folderBlocked)
+        return false;
     const bool stopped = m_game == GameState::Stopped;
     switch (action) {
     case Action::None:
@@ -110,7 +146,7 @@ QList<int> Backend::allowedActions() const
 
 bool Backend::quitNeedsConfirmation() const
 {
-    return installBusy() || m_game == GameState::Starting || m_game == GameState::Running;
+    return m_folder->moving() || installBusy() || m_game == GameState::Starting || m_game == GameState::Running;
 }
 
 bool Backend::run(Action action)
@@ -171,6 +207,7 @@ void Backend::setInstallState(InstallState state)
     if (state == m_install)
         return;
     m_install = state;
+    updateMoveAllowed();
     emit stateChanged();
 }
 
@@ -179,6 +216,7 @@ void Backend::setLoginState(LoginState state)
     if (state == m_login)
         return;
     m_login = state;
+    updateMoveAllowed();
     emit stateChanged();
 }
 
@@ -187,6 +225,7 @@ void Backend::setGameState(GameState state)
     if (state == m_game)
         return;
     m_game = state;
+    updateMoveAllowed();
     emit stateChanged();
 }
 

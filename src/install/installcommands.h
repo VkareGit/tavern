@@ -6,11 +6,16 @@
 // because they link the download layer, the Unity player installer and the
 // game files; src/cli/main.cpp hands them to runCommandLine.
 //
-//   tavern install --game-dir DIR [--store DIR] [--region eu] [--locale enUS]
+//   tavern install [--game-dir DIR] [--store DIR] [--region eu] [--locale enUS]
 //                  [--stand-ins DIR] [--parallel N] [--dry-run] [--json]
-//   tavern verify  --game-dir DIR [--deep] [--no-repair] [--store DIR]
+//   tavern verify  [--game-dir DIR] [--deep] [--no-repair] [--store DIR]
 //                  [--stand-ins DIR] [--json]
-//   tavern status  --game-dir DIR [--region R] [--locale L] [--offline] [--json]
+//   tavern status  [--game-dir DIR] [--region R] [--locale L] [--offline] [--json]
+//
+// The program fills in --game-dir and --store from the Tavern folder when
+// they are not given, and refuses when no folder is chosen yet (task 70,
+// src/locations/foldercommands.h), so here they always arrive; called
+// without the program's step, a missing --game-dir is still an error.
 //       What is installed (from the install state, no network), the token,
 //       the lock, and the build the patch service names now (gamestatus.h).
 //       Always status 0 when the arguments are right: a failed version check

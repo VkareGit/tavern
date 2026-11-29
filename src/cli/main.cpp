@@ -15,6 +15,12 @@
 // its QGuiApplication, so no other command loads Qt WebEngine. The command
 // line's part (`tavern login --callback URI`, the system browser's way back)
 // is linked in and needs no web engine and no display.
+//
+// Where things are (task 70) is one answer for every command: before a
+// command that needs a place runs, src/locations fills in the places it
+// was not given from the Tavern folder (foldercommands.h prepareArguments),
+// or refuses when no folder is chosen yet; `tavern folder` shows, chooses
+// and moves the folder.
 
 #include <QCoreApplication>
 #include <QDir>
@@ -27,6 +33,7 @@
 
 #include "callbackchannel.h"
 #include "commandline.h"
+#include "foldercommands.h"
 #include "installcommands.h"
 #include "launchcommands.h"
 #include "loginlibrary.h"
@@ -42,10 +49,11 @@
 namespace {
 
 constexpr tavern::CommandOption openOptions[] = {
-    {QLatin1StringView("--game-dir"), QLatin1StringView("DIR"),
-     QLatin1StringView("the game directory (default $XDG_DATA_HOME/tavern/hearthstone, or the settings file's)")},
-    {QLatin1StringView("--store"), QLatin1StringView("DIR"), QLatin1StringView("the download store (default $XDG_CACHE_HOME/tavern/store)")},
-    {QLatin1StringView("--home"), QLatin1StringView("DIR"), QLatin1StringView("the game's own home (default $XDG_DATA_HOME/tavern/game-home)")},
+    {QLatin1StringView("--folder"), QLatin1StringView("DIR"),
+     QLatin1StringView("this Tavern folder for this run (default: the one chosen on the first run, 'tavern folder')")},
+    {QLatin1StringView("--game-dir"), QLatin1StringView("DIR"), QLatin1StringView("the game directory (default: in the Tavern folder)")},
+    {QLatin1StringView("--store"), QLatin1StringView("DIR"), QLatin1StringView("the download store (default: in the Tavern folder)")},
+    {QLatin1StringView("--home"), QLatin1StringView("DIR"), QLatin1StringView("the game's own home (default: in the Tavern folder)")},
     {QLatin1StringView("--stand-ins"), QLatin1StringView("DIR"), QLatin1StringView("the built stand-ins (default: stubs/ next to tavern)")},
     {QLatin1StringView("--settings"), QLatin1StringView("FILE"),
      QLatin1StringView("the settings file (default $XDG_CONFIG_HOME/tavern/settings.json)")},
@@ -105,7 +113,10 @@ int runLogin(const tavern::CommandContext &context)
 }
 
 constexpr tavern::CommandOption logoutOptions[] = {
-    {QLatin1StringView("--game-dir"), QLatin1StringView("DIR"), QLatin1StringView("the game directory whose saved login is removed")},
+    {QLatin1StringView("--game-dir"), QLatin1StringView("DIR"),
+     QLatin1StringView("the game directory whose saved login is removed (default: the Tavern folder's)")},
+    {QLatin1StringView("--folder"), QLatin1StringView("DIR"), QLatin1StringView("this Tavern folder instead of the chosen one")},
+    {QLatin1StringView("--settings"), QLatin1StringView("FILE"), QLatin1StringView("the settings file that names the Tavern folder")},
 };
 
 int runLogout(const tavern::CommandContext &context)
@@ -168,7 +179,9 @@ std::optional<tavern::app::RealBackend::Options> openOptionsFrom(int argc, char 
             return std::nullopt;
         }
         const QString value = QString::fromLocal8Bit(argv[++i]);
-        if (name == QLatin1String("--game-dir"))
+        if (name == QLatin1String("--folder"))
+            options.folder = absolute(value);
+        else if (name == QLatin1String("--game-dir"))
             options.locations.gameDirectory = absolute(value);
         else if (name == QLatin1String("--store"))
             options.locations.store = absolute(value);
@@ -259,10 +272,17 @@ int main(int argc, char *argv[])
 
     QTextStream out(stdout);
     QTextStream err(stderr);
+    // The places the command needs and was not given, from the Tavern
+    // folder; or why it cannot run.
+    const tavern::locations::PreparedArguments prepared = tavern::locations::prepareArguments(arguments);
+    if (!prepared.error.isEmpty()) {
+        const tavern::CommandContext context{arguments, arguments.contains(QLatin1String("--json")), out, err};
+        return tavern::commandFailed(context, prepared.error, QJsonObject{{QStringLiteral("kind"), prepared.kind}});
+    }
     std::vector<tavern::ExtraCommand> commands;
     for (const auto &list : {tavern::install::installCommands(), tavern::launch::launchCommands(),
-                             std::span<const tavern::ExtraCommand>(loginCommands),
+                             tavern::locations::folderCommands(), std::span<const tavern::ExtraCommand>(loginCommands),
                              std::span<const tavern::ExtraCommand>(openCommand)})
         commands.insert(commands.end(), list.begin(), list.end());
-    return tavern::runCommandLine(arguments, out, err, commands);
+    return tavern::runCommandLine(prepared.arguments, out, err, commands);
 }

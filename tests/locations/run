@@ -1,0 +1,55 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Builds Tavern and runs only the Tavern folder's tests (src/locations,
+# tests/locations, task 70) the way bin/test runs them, then the same under
+# AddressSanitizer and UndefinedBehaviorSanitizer. The tests start the
+# tavern program built beside them, under a fake HOME in a temporary
+# directory, and move folders between /dev/shm and /tmp (two file systems).
+# Exit status 0 only if both runs pass.
+#
+#   tests/locations/run [--dir DIR] [--no-sanitize]   (default build/locations; must be under build/)
+set -u
+
+ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
+DIR="$ROOT/build/locations"
+SANITIZE=1
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --dir) DIR="$2"; shift 2 ;;
+        --no-sanitize) SANITIZE=0; shift ;;
+        *) echo "tests/locations/run: unknown argument $1" >&2; exit 2 ;;
+    esac
+done
+case "$DIR" in
+    /*) ;;
+    *) DIR="$PWD/$DIR" ;;
+esac
+case "$DIR/" in
+    "$ROOT/build/"*) ;;
+    *) echo "tests/locations/run: the build directory must be under $ROOT/build, got $DIR" >&2; exit 2 ;;
+esac
+mkdir -p "$DIR"
+
+# Nothing here opens a window; no test may reach the desktop either.
+unset DISPLAY WAYLAND_DISPLAY
+export QT_QPA_PLATFORM=offscreen
+export TAVERN_TEST_ONLY="tst_locations"
+failed=""
+
+echo "== 1. build and test"
+"$ROOT/bin/test" --dir "$DIR/normal" >"$DIR/normal.log" 2>&1 || failed="$failed test"
+grep -E '^(FAIL|Totals|bin/test)' "$DIR/normal.log"
+
+if [ "$SANITIZE" = 1 ]; then
+    echo "== 2. test with ASan and UBSan"
+    export ASAN_OPTIONS="detect_leaks=1:abort_on_error=1:strict_string_checks=1:detect_stack_use_after_return=1"
+    export UBSAN_OPTIONS="print_stacktrace=1:halt_on_error=1"
+    "$ROOT/bin/test" --dir "$DIR/sanitize" CONFIG+=tavern_sanitize >"$DIR/sanitize.log" 2>&1 || failed="$failed sanitize"
+    grep -E '^(FAIL|Totals|bin/test)|Sanitizer|runtime error' "$DIR/sanitize.log"
+fi
+
+if [ -n "$failed" ]; then
+    echo "tests/locations/run: FAILED:$failed (logs in $DIR)"
+    exit 1
+fi
+echo "tests/locations/run: passed"

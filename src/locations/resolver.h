@@ -1,0 +1,101 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+
+// The one answer to "where is everything" (task 70), for the window and
+// every command without one. In this order, the first that applies wins,
+// place by place:
+//
+//   1. an explicit option: --game-dir, --home, --store (and --settings for
+//      the settings file); the tests and test installs rely on these;
+//   2. --folder DIR: that Tavern folder, for this one run (not saved);
+//   3. the settings file's "tavernFolder";
+//   4. the settings file's "locations" (the shape before task 70): when it
+//      names a game directory "hearthstone" whose home and store are, or
+//      by the old defaults would have been, the folder's own (the store may
+//      still be the old one in $XDG_CACHE_HOME), its parent is taken as the
+//      Tavern folder; otherwise the three places are kept as they are, as
+//      "custom locations", each one the file does not name taking the old
+//      XDG default;
+//   5. nothing: the folder is not chosen yet. The window then asks
+//      (first run) and a command that needs a place refuses and says how
+//      to choose; it never falls back to a default on its own.
+//
+// Before answering, an interrupted move (foldermove.h) or store adoption
+// recorded in the settings file is finished or undone, so whatever a kill
+// left is put right by the next start of any Tavern.
+
+#include "places.h"
+#include "savedlocations.h"
+
+#include <QString>
+
+#include <optional>
+
+namespace tavern::locations {
+
+struct Overrides {
+    QString settingsPath;
+    QString folder;
+    QString gameDirectory;
+    QString gameHome;
+    QString store;
+    QString standIns;
+};
+
+// Which places a caller needs; the settings file is read only when one of
+// them is not given explicitly.
+enum Need : quint8 { NeedGame = 1, NeedHome = 2, NeedStore = 4, NeedAll = 7 };
+
+enum class Source : quint8 {
+    // Every needed place was given explicitly.
+    Explicit,
+    // --folder, or the settings file's folder (also one derived from the
+    // old shape).
+    Folder,
+    // The old shape, kept as three places.
+    Custom,
+    // Nothing chosen yet.
+    NotChosen,
+    // The settings file cannot be read.
+    Unreadable,
+    // A move of the folder is running in another Tavern.
+    Moving,
+};
+
+struct Layout {
+    QString settingsPath;
+    Source source = Source::NotChosen;
+    // The Tavern folder (Source::Folder), else empty.
+    QString folder;
+    // The old shape fitted the folder layout: written as "tavernFolder" the
+    // next time the settings are written (adoptOldShape does it).
+    bool derivedFromOldShape = false;
+    Places places;
+    QString standIns;
+    // Why the settings file cannot be used (Source::Unreadable), or what
+    // the recovery of an interrupted move could not do.
+    QString problem;
+    bool chosen() const { return source == Source::Explicit || source == Source::Folder || source == Source::Custom; }
+};
+
+Layout resolve(const Overrides &overrides, quint8 needs = NeedAll);
+
+// What a first run finds in the places Tavern used before the folder
+// existed (legacyPlaces), or in the places an old-shape settings file names
+// when they cannot be a folder.
+struct FoundInstall {
+    bool any() const { return game || home || store || token; }
+    QString folder;
+    Places places;
+    bool game = false;
+    bool home = false;
+    bool store = false;
+    bool token = false;
+    QString version;
+};
+FoundInstall findEarlierInstall();
+
+// The sentence a command prints when it needs a place and none is chosen.
+QString notChosenMessage(const FoundInstall &found);
+
+} // namespace tavern::locations

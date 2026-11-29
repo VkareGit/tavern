@@ -11,6 +11,6 @@ LIBS += -L$$TAVERN_APP_DIR -ltavernapp
 PRE_TARGETDEPS += $$TAVERN_APP_DIR/libtavernapp.a
 QT += gui qml quick quickcontrols2
 
-# The real backend calls the installer and everything below it, which
-# follows on the link line.
-include($$TAVERN_ROOT/src/install/install.pri)
+# The real backend asks the Tavern folder area where everything is
+# (task 70); it, the installer and everything below follow on the link line.
+include($$TAVERN_ROOT/src/locations/locations.pri)

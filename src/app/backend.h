@@ -37,10 +37,16 @@
 //
 // RealBackend (realbackend.h) is the subclass that does the work, through
 // the same functions the commands call; FakeBackend plays scripts.
+//  - The Tavern folder (task 70) is known when the backend starts, or chosen
+//    on the first run before anything else; until then, and while it is
+//    being moved, no action is allowed (the window shows the first-run page
+//    or the move's progress). A move is allowed only while nothing else
+//    runs.
 //  - Destroying the backend stops any running install or verify the safe way
 //    (as cancel does); whether the game outlives Tavern is the real
 //    backend's decision, the window only asks before quitting.
 
+#include "folderstate.h"
 #include "settings.h"
 
 #include <QList>
@@ -78,6 +84,10 @@ class Backend : public QObject {
     Q_PROPERTY(QString errorMessage READ errorMessage NOTIFY errorChanged)
 
     Q_PROPERTY(tavern::app::Settings *settings READ settings CONSTANT)
+    // The Tavern folder (task 70): the first-run page and the settings
+    // page's "Game folder" section. While no folder is chosen, or while it
+    // moves, no action is allowed.
+    Q_PROPERTY(tavern::app::FolderState *folder READ folder CONSTANT)
 
     // The login seam (task 35). loginAvailable is false while Tavern has no
     // way to log in (the placeholder); the window then explains instead of
@@ -152,6 +162,7 @@ public:
     ErrorKind errorKind() const { return m_errorKind; }
     QString errorMessage() const { return m_errorMessage; }
     Settings *settings() const { return m_settings; }
+    FolderState *folder() const { return m_folder; }
     virtual QString tavernVersion() const = 0;
     virtual bool loginAvailable() const { return true; }
     virtual QUrl loginComponent() const { return {}; }
@@ -194,6 +205,14 @@ protected:
     // file). One call per writeSettings(), in the same order.
     void settingsWritten(const QString &error);
 
+    // The Tavern folder's requests (folderstate.h), called only when the
+    // state allows them; the subclass reports back through folder().
+    virtual void checkFolder(const QString &path, FolderState::Purpose purpose);
+    virtual void chooseFolder(const QString &path);
+    virtual void keepEarlierInstall();
+    virtual void moveFolder(const QString &path);
+    virtual void cancelFolderMove();
+
     // What the subclass reports. Each emits only on a real change.
     void setInstallState(InstallState state);
     void setLoginState(LoginState state);
@@ -204,6 +223,7 @@ protected:
 
 private:
     bool installBusy() const;
+    void updateMoveAllowed();
 
     InstallState m_install = InstallState::Unknown;
     LoginState m_login = LoginState::LoggedOut;
@@ -214,6 +234,8 @@ private:
     ErrorKind m_errorKind = ErrorKind::NoError;
     QString m_errorMessage;
     Settings *m_settings = nullptr;
+    FolderState *m_folder = nullptr;
+    bool m_folderBlocked = false;
 };
 
 } // namespace tavern::app

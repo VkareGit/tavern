@@ -5,11 +5,15 @@
 #include "canceltoken.h"
 #include "clientconfig.h"
 #include "fetch.h"
+#include "foldercheck.h"
+#include "foldermove.h"
 #include "gameoptions.h"
 #include "gamestatus.h"
 #include "installer.h"
 #include "preflight.h"
+#include "places.h"
 #include "processref.h"
+#include "savedlocations.h"
 #include "tokenfile.h"
 #include "version.h"
 
@@ -360,8 +364,9 @@ RealBackend::RealBackend(Options options, QObject *parent)
     m_login->setParent(nullptr);
     connect(m_login.get(), &LoginProvider::finished, this, &RealBackend::loginFinished);
 
-    m_settingsPath = m_options.settingsPath.isEmpty() ? defaultSettingsPath() : m_options.settingsPath;
-    m_locations = mergedLocations(defaultLocations(), m_options.locations);
+    m_settingsPath = m_options.settingsPath.isEmpty() ? locations::defaultSettingsPath() : m_options.settingsPath;
+    // Until the settings are read, only what the options name.
+    m_locations = m_options.locations;
 
     m_engineThread.setObjectName(QStringLiteral("tavern-engine"));
     m_fileThread.setObjectName(QStringLiteral("tavern-files"));
@@ -560,6 +565,49 @@ RealBackend::EngineSetup RealBackend::setup() const
 
 // ---- start ----------------------------------------------------------------------
 
+// Where everything is, read on the file thread or the engine thread: the
+// resolver (which puts an interrupted move right first), an older
+// settings file whose places make one folder written as that folder, and
+// what an earlier install left when nothing is chosen.
+struct RealBackend::Where {
+    locations::Layout layout;
+    locations::FoundInstall found;
+    // The older shape could not be written as a folder.
+    QString problem;
+};
+
+namespace {
+
+RealBackend::Where locate(const locations::Overrides &overrides)
+{
+    RealBackend::Where where;
+    where.layout = locations::resolve(overrides, locations::NeedAll);
+    if (where.layout.derivedFromOldShape) {
+        const locations::ChoiceOutcome kept = locations::chooseFolder(where.layout.settingsPath, where.layout.folder, true);
+        if (kept.ok)
+            where.layout = locations::resolve(overrides, locations::NeedAll);
+        else
+            where.problem = kept.error;
+    }
+    if (!where.layout.chosen())
+        where.found = locations::findEarlierInstall();
+    return where;
+}
+
+FolderState::Finding windowFinding(locations::Finding finding)
+{
+    static_assert(int(locations::Finding::LittleRoom) == int(FolderState::Finding::LittleRoom));
+    return FolderState::Finding(int(finding));
+}
+
+} // namespace
+
+locations::Overrides RealBackend::overrides() const
+{
+    return locations::Overrides{m_settingsPath, m_options.folder, m_options.locations.gameDirectory, m_options.locations.gameHome,
+                                m_options.locations.store, m_options.locations.standIns};
+}
+
 void RealBackend::begin()
 {
     if (m_started)
@@ -567,16 +615,16 @@ void RealBackend::begin()
     m_started = true;
     const QString path = m_settingsPath;
     const QStringList locales = game::knownLocales();
-    postFile([this, path, locales] {
+    const locations::Overrides given = overrides();
+    postFile([this, path, locales, given] {
         const SettingsFile file = readSettingsFile(path, locales);
-        toWindow([this, file] { settingsRead(file); });
+        const Where where = locate(given);
+        toWindow([this, file, where] { settingsRead(file, where); });
     });
 }
 
-void RealBackend::settingsRead(const SettingsFile &file)
+void RealBackend::settingsRead(const SettingsFile &file, const Where &where)
 {
-    // Options win over the file, the file over the defaults.
-    m_locations = mergedLocations(mergedLocations(defaultLocations(), file.locations), m_options.locations);
     m_settingsRaw = file.raw;
     settings()->load(file.values, game::knownLocales(), file.unreadable);
     m_settingsLoaded = true;
@@ -591,14 +639,56 @@ void RealBackend::settingsRead(const SettingsFile &file)
         locale = now.gameLocale;
         m_available.reset();
         m_availableSeen = observe();
+        if (!m_located)
+            return;
         if (m_engineJobs.load() == 0 && installState() != InstallState::Installing && installState() != InstallState::Verifying &&
             gameState() == GameState::Stopped)
             startStatus(true, false);
         else
             refreshInstallState(false);
     });
+    applyWhere(where);
+}
+
+void RealBackend::applyWhere(const Where &where)
+{
+    const bool wasLocated = m_located;
+    m_layout = where.layout;
+    m_found = where.found;
+    m_located = m_layout.chosen();
+    using locations::Source;
+    if (m_located) {
+        m_locations.gameDirectory = m_layout.places.gameDirectory;
+        m_locations.gameHome = m_layout.places.gameHome;
+        m_locations.store = m_layout.places.store;
+        m_locations.standIns = m_layout.standIns;
+    }
+    FolderState::Where shown;
+    shown.firstRun = !m_located;
+    shown.custom = m_layout.source == Source::Custom || m_layout.source == Source::Explicit;
+    shown.current = m_layout.source == Source::Folder ? locations::shownPath(m_layout.folder)
+                    : m_located                      ? locations::shownPath(m_layout.places.gameDirectory)
+                                                     : QString();
+    shown.proposed = locations::shownPath(locations::defaultFolder());
+    folder()->setWhere(shown);
+    folder()->setFound(FolderState::Found{m_found.game || m_found.token, locations::shownPath(m_found.folder), m_found.version,
+                                          m_found.token});
+    if (!where.problem.isEmpty())
+        qInfo().noquote() << "folder:" << where.problem;
+    if (!m_layout.problem.isEmpty())
+        qInfo().noquote() << "folder:" << m_layout.problem;
+    if (!m_located) {
+        if (m_layout.source == Source::Unreadable || m_layout.source == Source::Moving)
+            folder()->setFailure(m_layout.source == Source::Moving ? QStringLiteral("moving") : QStringLiteral("settings"), m_layout.problem);
+        // The first run proposes the default folder (which is also where an
+        // earlier install would be), checked at once.
+        if (folder()->candidatePath().isEmpty())
+            checkFolder(locations::defaultFolder(), FolderState::Purpose::Choose);
+        return;
+    }
     startStatus(true, false);
-    m_poll.start();
+    if (!wasLocated)
+        m_poll.start();
 }
 
 void RealBackend::startStatus(bool online, bool forPlay)
@@ -964,7 +1054,7 @@ void RealBackend::stop()
 
 void RealBackend::poll()
 {
-    if (m_pollInFlight || !m_settingsLoaded)
+    if (m_pollInFlight || !m_settingsLoaded || !m_located)
         return;
     m_pollInFlight = true;
     const QString gameDir = m_locations.gameDirectory;
@@ -1112,8 +1202,143 @@ void RealBackend::writeSettings(const SettingsValues &values)
     m_settingsRaw = settingsObject(values, raw);
     const QString path = m_settingsPath;
     postFile([this, path, values, raw] {
-        const QString error = writeSettingsFile(path, values, raw);
+        // Under the settings lock, with the keys that say where things are
+        // as they are on disk (a move or another Tavern may have changed
+        // them since this one read the file).
+        QString error;
+        if (const auto lock = locations::SettingsLock::take(path, &error)) {
+            QJsonObject object = settingsObject(values, raw);
+            locations::carryLocationKeys(path, object);
+            error = writeSettingsObject(path, object);
+        }
         toWindow([this, error] { settingsWritten(error); });
+    });
+}
+
+// ---- the Tavern folder ------------------------------------------------------------
+
+void RealBackend::checkFolder(const QString &path, FolderState::Purpose purpose)
+{
+    const QString asked = locations::absolutePath(path);
+    folder()->setChecking(locations::shownPath(asked), asked, purpose);
+    const locations::Layout layout = m_layout;
+    const quint64 number = ++m_folderCheck;
+    postFile([this, asked, purpose, layout, number] {
+        locations::CheckContext context;
+        context.purpose = purpose == FolderState::Purpose::Move ? locations::CheckContext::Purpose::Move
+                                                                : locations::CheckContext::Purpose::Choose;
+        context.currentFolder = layout.source == locations::Source::Folder ? layout.folder : QString();
+        context.protectedPlaces = locations::protectedPlacesFor(layout);
+        const locations::FolderCheck check = locations::checkFolder(asked, context);
+        toWindow([this, check, purpose, number] {
+            // A later look replaces an earlier one still on its way.
+            if (number != m_folderCheck)
+                return;
+            FolderState::Check shown;
+            shown.candidate = locations::shownPath(check.asked);
+            shown.candidatePath = check.asked;
+            shown.realPath = check.real == check.asked ? QString() : locations::shownPath(check.real);
+            shown.finding = windowFinding(check.refusal);
+            shown.warning = windowFinding(check.warning);
+            shown.freeBytes = double(check.freeBytes);
+            shown.neededBytes = double(check.neededBytes);
+            shown.downloadBytes = double(check.downloadBytes);
+            shown.holdsGame = check.holdsGame;
+            folder()->setCheck(shown, purpose);
+        });
+    });
+}
+
+void RealBackend::chooseFolder(const QString &path)
+{
+    // Another folder than an earlier install's: that install is kept first
+    // and then moved there, so nothing is downloaded again.
+    const QString asked = locations::absolutePath(path);
+    if ((m_found.game || m_found.token) && asked != m_found.folder)
+        runFolderJob(m_found.folder, true, asked);
+    else
+        runFolderJob(asked, false, {});
+}
+
+void RealBackend::keepEarlierInstall()
+{
+    runFolderJob(m_found.folder, true, {});
+}
+
+void RealBackend::moveFolder(const QString &path)
+{
+    runFolderJob({}, false, locations::absolutePath(path));
+}
+
+void RealBackend::cancelFolderMove()
+{
+    cancelEngine();
+}
+
+void RealBackend::runFolderJob(const QString &chosen, bool keepFound, const QString &moveTo)
+{
+    Q_UNUSED(keepFound);
+    folder()->setMoved(false);
+    folder()->setMoving(true, false);
+    const QString settingsPath = m_settingsPath;
+    const locations::Overrides given = overrides();
+    postEngine([this, chosen, moveTo, settingsPath, given](const CancelToken &token) {
+        QString kind, error;
+        bool moved = false;
+        if (!chosen.isEmpty()) {
+            const locations::ChoiceOutcome outcome = locations::chooseFolder(settingsPath, chosen, true);
+            if (!outcome.ok) {
+                kind = outcome.kind;
+                error = outcome.error;
+            } else if (!outcome.error.isEmpty()) {
+                qInfo().noquote() << "folder:" << outcome.error;
+            }
+        }
+        if (error.isEmpty() && !moveTo.isEmpty()) {
+            locations::MoveRequest request;
+            request.settingsPath = settingsPath;
+            request.to = moveTo;
+            request.command = QStringLiteral("tavern (window)");
+            request.cancel = &token;
+            QElapsedTimer clock;
+            clock.start();
+            qint64 last = -1000;
+            request.onProgress = [this, &clock, &last](const locations::MoveProgress &progress) {
+                const qint64 now = clock.elapsed();
+                const bool stageEnd = progress.bytesTotal > 0 && progress.bytesDone >= progress.bytesTotal;
+                if (now - last < 200 && !stageEnd && progress.stage != locations::MoveProgress::Stage::Removing)
+                    return;
+                last = now;
+                const auto stage = FolderState::MoveStage(int(progress.stage));
+                const bool copies = progress.stage == locations::MoveProgress::Stage::Copying
+                                 || progress.stage == locations::MoveProgress::Stage::Comparing;
+                toWindow([this, stage, copies, done = double(progress.bytesDone), total = double(progress.bytesTotal)] {
+                    if (copies && !folder()->moveCopies())
+                        folder()->setMoving(true, true);
+                    folder()->setMoveProgress(stage, done, total);
+                });
+            };
+            const locations::MoveOutcome outcome = locations::moveFolder(request);
+            if (outcome.cancelled) {
+                kind = QStringLiteral("cancelled");
+            } else if (!outcome.ok) {
+                kind = outcome.kind;
+                error = outcome.error;
+            } else {
+                moved = true;
+                if (!outcome.error.isEmpty())
+                    qInfo().noquote() << "folder:" << outcome.error;
+            }
+        }
+        const Where where = locate(given);
+        toWindow([this, kind, error, moved, where] {
+            folder()->setMoving(false, false);
+            if (!kind.isEmpty() && kind != QLatin1String("cancelled"))
+                folder()->setFailure(kind, error);
+            if (moved)
+                folder()->setMoved(true);
+            applyWhere(where);
+        });
     });
 }
 

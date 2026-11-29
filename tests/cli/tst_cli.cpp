@@ -50,7 +50,22 @@ QJsonObject parseObject(const QString &text)
 class CommandLineTests : public QObject {
     Q_OBJECT
 
+    // Every tavern command these tests start runs under a fake HOME and
+    // fake XDG directories (task 70: commands read the settings file that
+    // names the Tavern folder), so nothing of the user's is read.
+    QTemporaryDir m_home;
+
 private slots:
+    void initTestCase()
+    {
+        QVERIFY(m_home.isValid());
+        qputenv("HOME", QFile::encodeName(m_home.path()));
+        qputenv("XDG_CONFIG_HOME", QFile::encodeName(m_home.filePath(QStringLiteral(".config"))));
+        qputenv("XDG_DATA_HOME", QFile::encodeName(m_home.filePath(QStringLiteral(".local/share"))));
+        qputenv("XDG_CACHE_HOME", QFile::encodeName(m_home.filePath(QStringLiteral(".cache"))));
+        qputenv("XDG_STATE_HOME", QFile::encodeName(m_home.filePath(QStringLiteral(".local/state"))));
+    }
+
     void versionPrintsTheVersion_data()
     {
         QTest::addColumn<QStringList>("arguments");
@@ -182,7 +197,7 @@ private slots:
         }
         QCOMPARE(names, (QStringList{QStringLiteral("help"), QStringLiteral("version"), QStringLiteral("plan"), QStringLiteral("store"),
                                      QStringLiteral("install"), QStringLiteral("verify"), QStringLiteral("status"), QStringLiteral("launch"),
-                                     QStringLiteral("selftest"), QStringLiteral("login"), QStringLiteral("logout"),
+                                     QStringLiteral("selftest"), QStringLiteral("folder"), QStringLiteral("login"), QStringLiteral("logout"),
                                      QStringLiteral("open")}));
     }
 
@@ -232,11 +247,16 @@ private slots:
     void everyCommandReportsErrorsAsJson_data()
     {
         QTest::addColumn<QStringList>("arguments");
-        for (const char *command : {"plan", "store", "install", "verify", "status", "launch", "selftest"})
+        for (const char *command : {"plan", "store", "install", "verify", "status", "launch", "selftest", "folder"})
             QTest::newRow(command) << QStringList{QString::fromLatin1(command), QStringLiteral("--no-such-option"), QStringLiteral("--json")};
         QTest::newRow("version") << QStringList{QStringLiteral("version"), QStringLiteral("now"), QStringLiteral("--json")};
         QTest::newRow("launch without a game") << QStringList{QStringLiteral("launch"), QStringLiteral("--check"), QStringLiteral("--game-dir"),
-                                                              QStringLiteral("/nonexistent/hs"), QStringLiteral("--json")};
+                                                              QStringLiteral("/nonexistent/hs"), QStringLiteral("--home"),
+                                                              QStringLiteral("/nonexistent/home"), QStringLiteral("--json")};
+        // Task 70: no Tavern folder chosen yet, and no place named.
+        QTest::newRow("status before a folder is chosen") << QStringList{QStringLiteral("status"), QStringLiteral("--json")};
+        QTest::newRow("a folder that cannot be one") << QStringList{QStringLiteral("folder"), QStringLiteral("--set"), QStringLiteral("/"),
+                                                                    QStringLiteral("--json")};
     }
 
     void everyCommandReportsErrorsAsJson()

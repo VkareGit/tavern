@@ -15,6 +15,22 @@ Item {
     id: page
     objectName: "settingsPage"
     signal back()
+    // The system's folder picker, for a move of the Tavern folder.
+    signal pickFolder()
+    readonly property var folder: backend.folder
+
+    function size(bytes) {
+        return translator.language, Qt.locale().formattedDataSize(bytes, 1, Locale.DataSizeSIFormat)
+    }
+    function moveSpaceLine() {
+        if (folder.checkState === FolderState.Checking)
+            return qsTr("Looking at the folder…")
+        if (folder.neededBytes <= 0)
+            return qsTr("On the same disk: the move takes a moment.")
+        if (folder.freeBytes < 0)
+            return qsTr("Copies about %1").arg(size(folder.neededBytes))
+        return qsTr("Copies about %1 · %2 free there").arg(size(folder.neededBytes)).arg(size(folder.freeBytes))
+    }
 
     readonly property var store: backend.settings
     // What the text fields show while they are being typed in, before they
@@ -295,6 +311,165 @@ Item {
                         color: Ink.text
                         font.pixelSize: 13
                         wrapMode: Text.Wrap
+                    }
+                }
+            }
+
+            // ---- Where the game is (task 70)
+
+            SettingsSection {
+                objectName: "folderSection"
+                Layout.fillWidth: true
+                title: qsTr("Game folder")
+
+                SettingRow {
+                    divider: false
+                    stacked: true
+                    label: page.folder.custom ? qsTr("Separate places") : qsTr("Tavern folder")
+                    description: page.folder.custom
+                                 ? qsTr("Tavern uses the places its settings file names, so it has no one folder to move.")
+                                 : qsTr("The game, its own settings, your saved login and the download store are kept here, together.")
+                    ColumnLayout {
+                        width: parent.width
+                        spacing: 12
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 10
+                            Icon {
+                                name: "folder"
+                                width: 20
+                                height: 20
+                                color: theme.accentInk
+                            }
+                            Label {
+                                objectName: "currentFolder"
+                                Layout.fillWidth: true
+                                horizontalAlignment: Text.AlignLeft
+                                text: page.folder.current
+                                color: Ink.text
+                                font.pixelSize: 14
+                                font.weight: Font.Medium
+                                wrapMode: Text.WrapAnywhere
+                            }
+                            ActionButton {
+                                objectName: "moveFolderButton"
+                                visible: !page.folder.custom && !page.folder.moving
+                                enabled: page.folder.moveAllowed
+                                text: qsTr("Move…")
+                                iconName: "folder"
+                                onClicked: page.pickFolder()
+                            }
+                        }
+                        Label {
+                            objectName: "moveNotNow"
+                            Layout.fillWidth: true
+                            horizontalAlignment: Text.AlignLeft
+                            visible: !page.folder.custom && !page.folder.moving && !page.folder.moveAllowed
+                            text: qsTr("The folder can be moved while the game is closed and nothing is being installed or checked.")
+                            color: Ink.faint
+                            font.pixelSize: 12
+                            wrapMode: Text.Wrap
+                        }
+
+                        // A place looked at for the move.
+                        ColumnLayout {
+                            objectName: "moveTarget"
+                            Layout.fillWidth: true
+                            spacing: 10
+                            visible: page.folder.purpose === FolderState.Move && page.folder.candidate !== "" && !page.folder.moving
+                            Label {
+                                Layout.fillWidth: true
+                                horizontalAlignment: Text.AlignLeft
+                                text: qsTr("Move to %1").arg(page.folder.candidate)
+                                color: Ink.text
+                                font.pixelSize: 14
+                                wrapMode: Text.WrapAnywhere
+                            }
+                            Label {
+                                objectName: "moveSpace"
+                                Layout.fillWidth: true
+                                horizontalAlignment: Text.AlignLeft
+                                visible: page.folder.checkState !== FolderState.Refused
+                                text: page.moveSpaceLine()
+                                color: Ink.muted
+                                font.pixelSize: 12
+                                wrapMode: Text.Wrap
+                            }
+                            FolderCheckPanel {
+                                objectName: "moveCheck"
+                                Layout.fillWidth: true
+                                finding: page.folder.finding
+                                warning: page.folder.warning
+                                realPath: page.folder.realPath
+                                freeBytes: page.folder.freeBytes
+                                neededBytes: page.folder.neededBytes
+                                downloadBytes: page.folder.downloadBytes
+                                onUseReal: page.folder.consider(page.folder.realPath, FolderState.Move)
+                            }
+                            Flow {
+                                Layout.fillWidth: true
+                                spacing: 8
+                                ActionButton {
+                                    objectName: "moveHereButton"
+                                    visible: page.folder.checkState === FolderState.Ready
+                                    enabled: page.folder.moveAllowed
+                                    text: qsTr("Move here")
+                                    iconName: "check"
+                                    tone: theme.accentInk
+                                    onClicked: page.folder.move()
+                                }
+                                ActionButton {
+                                    objectName: "moveForgetButton"
+                                    text: qsTr("Cancel")
+                                    iconName: "cancel"
+                                    onClicked: page.folder.forget()
+                                }
+                            }
+                        }
+
+                        MoveProgressBlock {
+                            objectName: "moveProgress"
+                            Layout.fillWidth: true
+                            visible: page.folder.moving && !page.folder.firstRun
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            horizontalAlignment: Text.AlignLeft
+                            visible: page.folder.moving && !page.folder.firstRun && page.folder.moveCopies
+                            text: qsTr("The old folder stays complete until the copy is checked.")
+                            color: Ink.muted
+                            font.pixelSize: 12
+                            wrapMode: Text.Wrap
+                        }
+                        ActionButton {
+                            objectName: "moveCancelButton"
+                            visible: page.folder.moving && !page.folder.firstRun && page.folder.moveCopies
+                                     && (page.folder.moveStage === FolderState.Copying || page.folder.moveStage === FolderState.Comparing)
+                            text: qsTr("Cancel the move")
+                            iconName: "cancel"
+                            onClicked: page.folder.cancelMove()
+                        }
+                        Label {
+                            objectName: "moveDone"
+                            Layout.fillWidth: true
+                            horizontalAlignment: Text.AlignLeft
+                            visible: page.folder.moved && !page.folder.moving
+                            text: qsTr("Moved. Everything is now in %1.").arg(page.folder.current)
+                            color: Ink.text
+                            font.pixelSize: 13
+                            wrapMode: Text.Wrap
+                        }
+                        ErrorPanel {
+                            objectName: "moveError"
+                            Layout.fillWidth: true
+                            visible: page.folder.failure !== "" && !page.folder.firstRun && !page.folder.moving
+                            title: qsTr("The folder was not moved.")
+                            message: page.folder.failureDetail
+                            advice: page.folder.failure === "game-running" || page.folder.failure === "install-running"
+                                    ? qsTr("Another Tavern window is using the game. Wait until it has finished, then try again.")
+                                    : qsTr("Everything stays where it was. Check that the disk is connected and has room, then try again.")
+                            onDismissed: page.folder.dismissFailure()
+                        }
                     }
                 }
             }

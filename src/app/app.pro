@@ -16,7 +16,8 @@ QT = core gui network qml quick quickcontrols2
 # RealBackend calls the areas below it; their libraries are linked into the
 # program through app.pri.
 INCLUDEPATH += $$TAVERN_ROOT/src/engine $$TAVERN_ROOT/src/net $$TAVERN_ROOT/src/fetch \
-    $$TAVERN_ROOT/src/unity $$TAVERN_ROOT/src/game $$TAVERN_ROOT/src/launch $$TAVERN_ROOT/src/install
+    $$TAVERN_ROOT/src/unity $$TAVERN_ROOT/src/game $$TAVERN_ROOT/src/launch $$TAVERN_ROOT/src/install \
+    $$TAVERN_ROOT/src/locations
 # Only the login area's bridge header (loginbridge.h): the window reaches the
 # login through the library it loads at start, never by linking Qt WebEngine.
 INCLUDEPATH += $$TAVERN_ROOT/src/login

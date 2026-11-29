@@ -18,6 +18,9 @@ Rectangle {
     property bool detailsShown: false
     signal fix()
     signal dismissed()
+    // The parts' names for the tests: the main page's panel keeps the
+    // plain ones; another panel (the folder's, task 70) prefixes its own.
+    readonly property string part: objectName === "" || objectName === "errorPanel" ? "error" : objectName
 
     // A new failure starts folded.
     onMessageChanged: detailsShown = false
@@ -50,7 +53,7 @@ Rectangle {
                 Layout.fillWidth: true
                 spacing: 4
                 Label {
-                    objectName: "errorTitle"
+                    objectName: panel.part + "Title"
                     Layout.fillWidth: true
                     horizontalAlignment: Text.AlignLeft
                     text: panel.title
@@ -60,7 +63,7 @@ Rectangle {
                     wrapMode: Text.Wrap
                 }
                 Label {
-                    objectName: "errorAdvice"
+                    objectName: panel.part + "Advice"
                     Layout.fillWidth: true
                     horizontalAlignment: Text.AlignLeft
                     text: panel.advice
@@ -71,7 +74,7 @@ Rectangle {
                 }
             }
             IconButton {
-                objectName: "dismissErrorButton"
+                objectName: panel.part === "error" ? "dismissErrorButton" : panel.part + "DismissButton"
                 Layout.alignment: Qt.AlignTop
                 Layout.topMargin: -6
                 Layout.rightMargin: -6
@@ -92,7 +95,7 @@ Rectangle {
             visible: panel.fixText !== "" || panel.message !== ""
             ActionButton {
                 id: fixButton
-                objectName: "errorFixButton"
+                objectName: panel.part + "FixButton"
                 visible: panel.fixText !== ""
                 text: panel.fixText
                 iconName: panel.fixIcon
@@ -101,7 +104,7 @@ Rectangle {
             }
             ActionButton {
                 id: detailsButton
-                objectName: "errorDetailsButton"
+                objectName: panel.part + "DetailsButton"
                 visible: panel.message !== ""
                 text: panel.detailsShown ? qsTr("Hide details") : qsTr("Show details")
                 iconName: panel.detailsShown ? "chevronUp" : "chevronDown"
@@ -118,7 +121,7 @@ Rectangle {
             color: Qt.rgba(0, 0, 0, 0.35)
             TextEdit {
                 id: details
-                objectName: "errorMessage"
+                objectName: panel.part + "Message"
                 anchors.fill: parent
                 anchors.margins: 10
                 text: panel.message

@@ -14,15 +14,23 @@ display). The board (`backlog board`) tracks what is still open.
 ## Commands
 
 ```sh
-tavern                      # open the window
+tavern                      # open the window (the first time it asks where the game goes)
+tavern folder               # where everything is
+tavern folder --set DIR     # choose the Tavern folder without the window
+tavern folder --move DIR    # move it later, without downloading the game again
 tavern status               # what is installed, the newest version, login and game state
-tavern install --game-dir DIR
-tavern verify  --game-dir DIR [--deep]
-tavern launch  --game-dir DIR
-tavern selftest --game-dir DIR   # start the game headless and check a healthy start
-tavern logout --game-dir DIR     # remove the saved Battle.net login
+tavern install
+tavern verify [--deep]
+tavern launch
+tavern selftest             # start the game headless and check a healthy start
+tavern logout               # remove the saved Battle.net login
 tavern help                 # every command with its options; --json works for all
 ```
+
+Every command finds the game in the Tavern folder. Until one is chosen, a
+command that needs the game says so and stops; `--folder DIR` names a folder
+for one command, and `--game-dir`, `--home`, `--store` and `--settings` name
+single places, as tests and test installs do.
 
 ## Install
 
@@ -59,27 +67,67 @@ The package installs:
 
 `sudo pacman -R tavern tavern-debug` removes only those files and the debug
 symbols. It leaves everything that is yours, listed in the next section: the
-settings in `~/.config/tavern`; the game, its own home, the saved login
-`.hearthstone.tavern-token` and the game's side directory
-`.hearthstone.tavern` in `~/.local/share/tavern`; and the download store in
-`~/.cache/tavern`. Delete those directories by hand to remove Tavern
-completely (the game folder holds many gigabytes and the login token). An
-upgrade (`bin/install` again) keeps them too.
+Tavern folder you chose on the first run (`~/.local/share/tavern` unless you
+chose another; `tavern folder` prints it), which holds the game, its own
+home, the saved login and the download store; the small settings file in
+`~/.config/tavern`; and, if you logged in through the window, the record of
+the login's field names in `~/.local/state/tavern`. Delete the Tavern folder
+and those two directories by hand to remove Tavern completely (the folder
+holds many gigabytes and the login token). An upgrade (`bin/install` again)
+keeps them too.
 
 ## Where Tavern keeps things
 
-| What | Default | Option of `tavern open` |
+Everything Tavern downloads or writes for the game lives in one folder, the
+Tavern folder, chosen in the window the first time Tavern opens (proposed:
+`$XDG_DATA_HOME/tavern`, usually `~/.local/share/tavern`) or with
+`tavern folder --set DIR`:
+
+| In the Tavern folder | What |
+| --- | --- |
+| `hearthstone/` | the game |
+| `.hearthstone.tavern-token` | the saved login, readable only by you; `hearthstone/token` is a link to it, so an update can neither bring back an old login nor lose a new one |
+| `.hearthstone.tavern/` | only while an install runs: the next version being put together, and the lock that keeps two Tavern windows (or the game and an update) apart |
+| `game-home/` | the game's own home: its settings, caches and logs |
+| `store/` | the download store: between installs only the build's metadata |
+| `.tavern-folder` | marks the folder as Tavern's |
+
+The folder you choose is always the one that holds the game folder, never the
+game folder itself, so nothing Tavern makes lands beside your choice. Tavern
+checks the folder before it creates anything there and says plainly when it
+cannot use it: too little room for the game (about 14 GB, the game plus the
+download while it runs; it warns when only the download's share is missing
+and lets you go on), no permission to write, your home folder itself or `/`,
+a folder that holds your home, a folder inside the game or the store, a folder
+with other files in it, a path that leads through a link to somewhere else
+(it shows the real place), or a disk that cannot hold hard links or symbolic
+links (FAT and exFAT sticks), which updates and the login need.
+
+The Settings page moves the folder later (`tavern folder --move DIR` does the
+same): on the same disk it is one rename; to another disk Tavern copies
+everything, compares the copy, and only then switches over and removes the
+old folder. Until the switch the old folder stays complete, and a Tavern
+stopped at any moment finishes or undoes the move the next time it starts.
+The game is never downloaded again for a move, and it cannot run during one.
+
+An install from before the Tavern folder (the game in
+`~/.local/share/tavern/hearthstone`, the store in `~/.cache/tavern/store`) is
+found on the first run and kept where it is; its store moves into the folder.
+A settings file that names separate places keeps working: if they make up one
+folder's layout, that folder is taken as the Tavern folder, otherwise the
+three places are used as they are.
+
+Outside the Tavern folder there are only:
+
+| What | Where | Option |
 | --- | --- | --- |
-| Settings | `$XDG_CONFIG_HOME/tavern/settings.json` | `--settings` |
-| Game | `$XDG_DATA_HOME/tavern/hearthstone` | `--game-dir` |
-| The game's own home | `$XDG_DATA_HOME/tavern/game-home` | `--home` |
-| Download store | `$XDG_CACHE_HOME/tavern/store` | `--store` |
+| Settings, and which folder is the Tavern folder | `$XDG_CONFIG_HOME/tavern/settings.json` | `--settings` |
+| The login's field names, written once after the first login in the window (never the token) | `$XDG_STATE_HOME/tavern/login-callback-shape.json` | |
 | Stand-in libraries | `stubs/` next to the program: `build/stubs` in the checkout, `/usr/lib/tavern/stubs` when installed | `--stand-ins` |
 
-Two things live beside the game directory, in its parent: the saved login
-(`.<name>.tavern-token`, readable only by you; `<game>/token` is a link to
-it, so an update can neither bring back an old login nor lose a new one) and,
-while an install runs, the side directory `.<name>.tavern`.
+Each place in the folder can still be named on its own (`--game-dir`,
+`--home`, `--store`, and for `tavern open` too), which tests and test
+installs use; `--folder DIR` uses another Tavern folder for one run.
 
 ## What happens when you press Install and Play
 
