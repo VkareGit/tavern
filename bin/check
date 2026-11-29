@@ -8,8 +8,9 @@
 #   3. sanitize  clean build and the same tests under AddressSanitizer and
 #                UndefinedBehaviorSanitizer (separate build directory)
 #   4. fuzz      every libFuzzer harness (byte reader, BLTE decoder, text
-#                parsers), FUZZ_SECONDS seconds in all (default 20) split
-#                between them, when clang and libFuzzer are available
+#                parsers, encoding table, install manifest, archive index),
+#                FUZZ_SECONDS seconds in all (default 20) split between them,
+#                when clang and libFuzzer are available
 #
 #   bin/check
 #   FUZZ_SECONDS=300 bin/check
@@ -90,6 +91,15 @@ else
     report test SKIP "not run: the build failed"
 fi
 
+# The stand-in generator has its own tests: the generator itself, the exports
+# of every built library against the game's import list, and the behaviour
+# of the CoreFoundation stand-in.
+if stage stubs "$ROOT/stubs/test" --dir "$CHECK/stubs"; then
+    report stubs PASS "$(tail -n 1 "$LOGS/stubs.log") (${elapsed}s)"
+else
+    report stubs FAIL "stand-in generator tests failed"
+fi
+
 # 3. The same tests built with sanitizers. Any report aborts the process
 # (common.pri builds with -fno-sanitize-recover), and leaks count too.
 export ASAN_OPTIONS="detect_leaks=1:abort_on_error=1:strict_string_checks=1:detect_stack_use_after_return=1"
@@ -115,17 +125,24 @@ fuzz_probe() {
     fi
 }
 
-# The harnesses and their share of FUZZ_SECONDS, in percent; the byte reader
-# gets what is left. The BLTE decoder gets the most because its seeds (the
-# two recorded objects, 3 MB each) make each run slower. Each one gets at
-# least one second.
-FUZZ_HARNESSES="blte textparsers bytereader"
+# The harnesses and their share of FUZZ_SECONDS, in percent; the last one
+# (the byte reader) gets what is left. The BLTE decoder gets the most because
+# its seeds (the two recorded objects, 3 MB each) make each run slower; the
+# three binary table parsers start from small seeds and need less. Each one
+# gets at least one second.
+FUZZ_SHARES="blte:25 encodingtable:20 textparsers:15 installmanifest:15 archiveindex:15 bytereader:0"
+FUZZ_HARNESSES="$(for entry in $FUZZ_SHARES; do printf '%s ' "${entry%%:*}"; done)"
 fuzz_share() {
-    case "$1" in
-        blte) share=$((FUZZ_SECONDS * 40 / 100)) ;;
-        textparsers) share=$((FUZZ_SECONDS * 30 / 100)) ;;
-        *) share=$((FUZZ_SECONDS - FUZZ_SECONDS * 40 / 100 - FUZZ_SECONDS * 30 / 100)) ;;
-    esac
+    given=0
+    share=""
+    for entry in $FUZZ_SHARES; do
+        name="${entry%%:*}" percent="${entry#*:}"
+        if [ "$name" = "$1" ] && [ "$percent" -gt 0 ]; then
+            share=$((FUZZ_SECONDS * percent / 100))
+        fi
+        given=$((given + FUZZ_SECONDS * percent / 100))
+    done
+    [ -n "$share" ] || share=$((FUZZ_SECONDS - given))
     [ "$share" -ge 1 ] || share=1
     echo "$share"
 }
@@ -133,7 +150,9 @@ fuzz_share() {
 # Copies the recorded files a harness starts from into a seed directory of
 # its own. The seeds are a second, read-only corpus directory: libFuzzer
 # writes new inputs only to the first one (build/fuzz-corpus/<harness>), so
-# the fixtures are never touched.
+# the fixtures are never touched. The binary table parsers start from small
+# tables cut out of the recorded ones by tools/make_fuzz_seeds.py (the
+# recorded tables are larger than libFuzzer mutates well).
 fuzz_seeds() {
     seeds="$CHECK/fuzz-seeds/$1"
     rm -rf -- "$seeds"
@@ -142,6 +161,8 @@ fuzz_seeds() {
     case "$1" in
         blte) cp "$recorded"/*.encoding "$recorded"/*.install "$seeds"/ ;;
         textparsers) cp "$recorded"/versions "$recorded"/cdns "$recorded"/*.buildconfig "$recorded"/*.cdnconfig "$seeds"/ ;;
+        encodingtable | installmanifest | archiveindex)
+            python3 "$ROOT/tools/make_fuzz_seeds.py" "$1" "$seeds" >&2 || return 1 ;;
     esac
     echo "$seeds"
 }
@@ -162,10 +183,11 @@ fuzz_build_and_run() {
         corpus="$ROOT/build/fuzz-corpus/$harness"
         mkdir -p "$corpus"
         seconds="$(fuzz_share "$harness")"
+        seeds="$(fuzz_seeds "$harness")" || return 1
         echo "== fuzz_$harness for ${seconds}s"
         "$out/$harness/fuzz_$harness" -max_total_time="$seconds" -timeout=10 -rss_limit_mb=2048 \
             -print_final_stats=1 -artifact_prefix="$ROOT/build/fuzz-crashes/$harness-" \
-            "$corpus" $(fuzz_seeds "$harness") || return 1
+            "$corpus" "$seeds" || return 1
     done
 }
 

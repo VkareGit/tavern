@@ -1,28 +1,40 @@
 # The engine's sources, in one list for the two builds that compile them: the
-# engine library (engine.pro) and the fuzz harnesses (tests/fuzz/fuzz.pri),
-# which compile them directly so they carry the fuzzer's coverage
+# engine library (engine.pro) and the instrumented copy every fuzz harness
+# links (tests/fuzz/engine/engine.pro), which carries the fuzzer's coverage
 # instrumentation. A new module is added here once.
 HEADERS += \
+    $$PWD/archiveindex.h \
     $$PWD/blte.h \
     $$PWD/bpsv.h \
     $$PWD/bytereader.h \
     $$PWD/cdnurl.h \
     $$PWD/commandline.h \
+    $$PWD/encodingtable.h \
+    $$PWD/installlayout.h \
+    $$PWD/installmanifest.h \
+    $$PWD/installplan.h \
     $$PWD/md5.h \
     $$PWD/result.h \
     $$PWD/tactconfig.h \
+    $$PWD/tactsource.h \
     $$PWD/textfields.h \
     $$PWD/version.h \
     $$PWD/versionservice.h
 
 SOURCES += \
+    $$PWD/archiveindex.cpp \
     $$PWD/blte.cpp \
     $$PWD/bpsv.cpp \
     $$PWD/bytereader.cpp \
     $$PWD/cdnurl.cpp \
     $$PWD/commandline.cpp \
+    $$PWD/encodingtable.cpp \
+    $$PWD/installlayout.cpp \
+    $$PWD/installmanifest.cpp \
+    $$PWD/installplan.cpp \
     $$PWD/md5.cpp \
     $$PWD/tactconfig.cpp \
+    $$PWD/tactsource.cpp \
     $$PWD/textfields.cpp \
     $$PWD/versionservice.cpp
 

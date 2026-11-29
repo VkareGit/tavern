@@ -41,4 +41,8 @@ cd "$DIR"
 qmake6 "$ROOT/tavern.pro" "$@"
 make -j"$(nproc)"
 
+# The stand-ins for the macOS libraries the game imports are generated from
+# its import list and built next to the program.
+"$ROOT/stubs/build" --strict --out "$DIR/stubs"
+
 echo "Built $DIR/tavern"

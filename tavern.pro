@@ -2,10 +2,11 @@
 # programs that link it, and the window will be one more such program later.
 TEMPLATE = subdirs
 
-SUBDIRS = engine cli tests
+SUBDIRS = engine net cli tests
 
 engine.subdir = src/engine
+net.subdir = src/net
 cli.subdir = src/cli
 cli.depends = engine
 tests.subdir = tests
-tests.depends = engine
+tests.depends = engine net

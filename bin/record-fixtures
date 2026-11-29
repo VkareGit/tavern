@@ -16,6 +16,24 @@ What is fetched, following the public TACT/NGDP documentation
   install manifest named by the second hash of the build config's "install"
   archive index    the index of the first archive listed in the CDN config
 
+and, so that a test can go offline from a path in the install manifest to
+the bytes of that file, a few objects of files the install selects
+(OSX + the locale + Production, as doc-4 describes):
+
+  for each encoding spec (ESpec) the selected files use, the smallest
+  selected file stored in an archive (ties broken by path):
+      <archive>.index              the index of the archive that holds it
+      <archive>.<first>-<last>.range
+                                   its BLTE object, fetched with an HTTP
+                                   range request for bytes first..last
+  the smallest selected file stored outside every archive, if any:
+      <ekey>.loose                 its BLTE object, fetched by its key
+
+Finding which archive holds a key means reading every archive index; they
+are kept in build/record-cache/ (not in the fixtures), so a re-run does not
+fetch them again. The choice depends only on the recorded encoding table and
+install manifest, so a re-run picks the same files.
+
 A re-run for the same build changes nothing; a new game version gets its own
 directory, so old samples stay available as regression inputs.
 """
@@ -24,6 +42,7 @@ import hashlib
 import json
 import sys
 import urllib.request
+import zlib
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -35,6 +54,116 @@ def fetch(url: str) -> bytes:
     request = urllib.request.Request(url, headers={"User-Agent": "tavern-fixtures"})
     with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
         return response.read()
+
+
+def fetch_range(url: str, first: int, last: int) -> tuple[bytes, str]:
+    """Bytes first..last of url (inclusive), and the Content-Range header."""
+    request = urllib.request.Request(
+        url, headers={"User-Agent": "tavern-fixtures", "Range": f"bytes={first}-{last}"}
+    )
+    with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
+        data = response.read(last - first + 2)
+        content_range = response.headers.get("Content-Range", "")
+        if response.status != 206 or not content_range.startswith(f"bytes {first}-{last}/"):
+            raise ValueError(f"{url}: asked for bytes {first}-{last}, got {response.status} {content_range!r}")
+    if len(data) != last - first + 1:
+        raise ValueError(f"{url}: asked for {last - first + 1} bytes, got {len(data)}")
+    return data, content_range
+
+
+def blte_key(data: bytes) -> str:
+    """The encoding key of a BLTE object: MD5 of its header, or of all of it."""
+    if data[:4] != b"BLTE":
+        raise ValueError("not a BLTE object")
+    header = int.from_bytes(data[4:8], "big")
+    return hashlib.md5(data[:header] if header else data).hexdigest()
+
+
+def blte_decode(data: bytes) -> bytes:
+    """Decodes a BLTE object with a 0x0f chunk table and N or Z chunks."""
+    header = int.from_bytes(data[4:8], "big")
+    if data[:4] != b"BLTE" or data[8] != 0x0F:
+        raise ValueError("unsupported BLTE object")
+    count = int.from_bytes(data[9:12], "big")
+    out, at = bytearray(), header
+    for i in range(count):
+        size = int.from_bytes(data[12 + 24 * i : 16 + 24 * i], "big")
+        chunk = data[at : at + size]
+        at += size
+        if chunk[:1] == b"N":
+            out += chunk[1:]
+        elif chunk[:1] == b"Z":
+            out += zlib.decompress(chunk[1:])
+        else:
+            raise ValueError(f"unsupported BLTE mode {chunk[:1]!r}")
+    return bytes(out)
+
+
+def encoding_table(data: bytes) -> tuple[dict[bytes, list[bytes]], dict[bytes, tuple[str, int]]]:
+    """CKey -> EKeys, and EKey -> (ESpec, encoded size), from a decoded EN."""
+    c_page, e_page = 1024 * int.from_bytes(data[5:7], "big"), 1024 * int.from_bytes(data[7:9], "big")
+    c_count, e_count = int.from_bytes(data[9:13], "big"), int.from_bytes(data[13:17], "big")
+    spec_size = int.from_bytes(data[18:22], "big")
+    especs = data[22 : 22 + spec_size].split(b"\0")[:-1]
+    at = 22 + spec_size + 32 * c_count
+    content = {}
+    for _ in range(c_count):
+        page, p = data[at : at + c_page], 0
+        at += c_page
+        while p < len(page) and page[p]:
+            count = page[p]
+            key = page[p + 6 : p + 22]
+            content[key] = [page[p + 22 + 16 * k : p + 38 + 16 * k] for k in range(count)]
+            p += 22 + 16 * count
+    at += 32 * e_count
+    encoded = {}
+    for _ in range(e_count):
+        page, p = data[at : at + e_page], 0
+        at += e_page
+        while p + 25 <= len(page) and any(page[p : p + 16]):
+            spec = int.from_bytes(page[p + 16 : p + 20], "big")
+            encoded[page[p : p + 16]] = (especs[spec].decode(), int.from_bytes(page[p + 20 : p + 25], "big"))
+            p += 25
+    return content, encoded
+
+
+def selected_files(data: bytes, tags: list[str]) -> list[tuple[int, str, bytes]]:
+    """(size, path, CKey) of every install manifest entry carrying all tags."""
+    tag_count, count = int.from_bytes(data[4:6], "big"), int.from_bytes(data[6:10], "big")
+    mask_size, at, masks = (count + 7) // 8, 10, {}
+    for _ in range(tag_count):
+        end = data.index(b"\0", at)
+        name = data[at:end].decode()
+        masks[name] = data[end + 3 : end + 3 + mask_size]
+        at = end + 3 + mask_size
+    wanted = [masks[tag] for tag in tags]
+    result = []
+    for i in range(count):
+        end = data.index(b"\0", at)
+        path, key = data[at:end].decode(), data[end + 1 : end + 17]
+        size = int.from_bytes(data[end + 17 : end + 21], "big")
+        at = end + 21
+        if all(mask[i // 8] & (0x80 >> (i % 8)) for mask in wanted):
+            result.append((size, path, key))
+    return result
+
+
+def archive_entries(data: bytes) -> dict[bytes, tuple[int, int]]:
+    """EKey -> (encoded size, offset) of an archive index."""
+    footer = data[-28:]
+    block, offset_bytes, size_bytes = 1024 * footer[11], footer[12], footer[13]
+    record = 16 + size_bytes + offset_bytes
+    blocks = (len(data) - 28) // (block + 24)
+    entries = {}
+    for b in range(blocks):
+        page = data[b * block : (b + 1) * block]
+        for p in range(0, block - record + 1, record):
+            key = page[p : p + 16]
+            if not any(key):
+                break
+            size = int.from_bytes(page[p + 16 : p + 16 + size_bytes], "big")
+            entries[key] = (size, int.from_bytes(page[p + 16 + size_bytes : p + record], "big"))
+    return entries
 
 
 def parse_table(text: str) -> list[dict[str, str]]:
@@ -66,21 +195,91 @@ def cdn_url(host: str, path: str, kind: str, name: str, suffix: str = "") -> str
     return f"http://{host}/{path}/{kind}/{name[:2]}/{name[2:4]}/{name}{suffix}"
 
 
+def record_selected(out, cache, host, path, archives, encoding_blob, install_blob, tags, keep):
+    """Records the objects of a few selected files; see the module docstring."""
+    content, encoded = encoding_table(blte_decode(encoding_blob))
+    files = sorted(selected_files(blte_decode(install_blob), tags))
+
+    # Which archive holds each EKey: every index, from the cache when there.
+    cache.mkdir(parents=True, exist_ok=True)
+    location = {}
+    for archive in archives:
+        cached = cache / f"{archive}.index"
+        if not cached.exists():
+            cached.write_bytes(fetch(cdn_url(host, path, "data", archive, ".index")))
+        data = cached.read_bytes()
+        if hashlib.md5(data[-28:]).hexdigest() != archive:
+            raise ValueError(f"the cached index {cached} is not {archive}")
+        for key, (size, offset) in archive_entries(data).items():
+            location.setdefault(key, (archive, size, offset))
+
+    chosen_specs = set()
+    loose_done = False
+    for size, file_path, ckey in files:
+        ekey = content[ckey][0]
+        espec, encoded_size = encoded[ekey]
+        about = {"for_path": file_path, "content_key": ckey.hex(), "encoding_key": ekey.hex(), "content_size": size}
+        if ekey in location and espec not in chosen_specs:
+            chosen_specs.add(espec)
+            archive, length, offset = location[ekey]
+            if length != encoded_size:
+                raise ValueError(f"{file_path}: the index says {length} bytes, the encoding table {encoded_size}")
+            keep(out, f"{archive}.index", cdn_url(host, path, "data", archive, ".index"), "selected archive index",
+                 **about)
+            first, last = offset, offset + length - 1
+            url = cdn_url(host, path, "data", archive)
+
+            def ranged(url=url, first=first, last=last, ekey=ekey):
+                data, content_range = fetch_range(url, first, last)
+                if blte_key(data) != ekey.hex():
+                    raise ValueError(f"{url} bytes {first}-{last} are not the object {ekey.hex()}")
+                return data, {"content_range": content_range}
+
+            keep(out, f"{archive}.{first}-{last}.range", url, "selected archive range", ranged,
+                 range=f"bytes={first}-{last}", espec=espec, **about)
+        elif ekey not in location and not loose_done:
+            loose_done = True
+            url = cdn_url(host, path, "data", ekey.hex())
+
+            def loose(url=url, ekey=ekey, encoded_size=encoded_size):
+                data = fetch(url)
+                if blte_key(data) != ekey.hex() or len(data) != encoded_size:
+                    raise ValueError(f"{url} is not the object {ekey.hex()} of {encoded_size} bytes")
+                return data, {}
+
+            keep(out, f"{ekey.hex()}.loose", url, "selected loose object", loose, espec=espec, **about)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--region", default="eu")
     parser.add_argument("--out", default="fixtures/ngdp")
+    parser.add_argument("--locale", default="enUS", help="the locale whose selected files are sampled")
     args = parser.parse_args()
 
     root = Path(__file__).resolve().parent.parent
     recorded: list[dict[str, object]] = []
+    old_records: list[dict[str, object]] = []
 
-    def keep(directory: Path, name: str, url: str, role: str) -> bytes:
+    def keep(directory: Path, name: str, url: str, role: str, fetcher=None, **extra) -> bytes:
+        """Stores what url returns as directory/name, once; records it either way.
+
+        fetcher, when given, fetches instead of a plain GET and returns the
+        bytes and further fields for index.json.
+        """
         target = directory / name
+        previous = next((r for r in old_records if r["file"] == name), {})
         if target.exists():
             data = target.read_bytes()
+            # Fields only the fetch could tell (a Content-Range) come from the
+            # earlier index.json.
+            extra = {**{k: v for k, v in previous.items() if k not in ("file", "role", "url", "size", "md5", "sha256")}, **extra}
         else:
-            data = fetch(url)
+            if fetcher:
+                data, fetched = fetcher()
+                extra = {**extra, **fetched}
+            else:
+                data = fetch(url)
             directory.mkdir(parents=True, exist_ok=True)
             target.write_bytes(data)
         recorded.append(
@@ -91,9 +290,10 @@ def main() -> int:
                 "size": len(data),
                 "md5": hashlib.md5(data).hexdigest(),
                 "sha256": hashlib.sha256(data).hexdigest(),
+                **extra,
             }
         )
-        print(f"  {role:<16} {len(data):>10} bytes  {name}")
+        print(f"  {role:<22} {len(data):>10} bytes  {name}")
         return data
 
     versions_raw = fetch(f"{PATCH_SERVICE}/versions")
@@ -105,7 +305,10 @@ def main() -> int:
         print(f"region {args.region!r} is not in the versions table", file=sys.stderr)
         return 1
     out = root / args.out / f"{version['VersionsName']}-{args.region}"
-    print(f"build {version['VersionsName']} (id {version['BuildId']}) -> {out.relative_to(root)}")
+    shown = out.relative_to(root) if out.is_relative_to(root) else out
+    print(f"build {version['VersionsName']} (id {version['BuildId']}) -> {shown}")
+    if (out / "index.json").exists():
+        old_records = json.loads((out / "index.json").read_text()).get("files", [])
 
     # The two tables change with every patch, so the copy that names this
     # build is the one stored with it.
@@ -127,14 +330,21 @@ def main() -> int:
     )
 
     encoding_key = build["encoding"][1]
-    keep(out, f"{encoding_key}.encoding", cdn_url(host, path, "data", encoding_key), "encoding table")
+    encoding_blob = keep(out, f"{encoding_key}.encoding", cdn_url(host, path, "data", encoding_key), "encoding table")
+    install_blob = None
     if len(build.get("install", [])) > 1:
         install_key = build["install"][1]
-        keep(out, f"{install_key}.install", cdn_url(host, path, "data", install_key), "install manifest")
+        install_blob = keep(out, f"{install_key}.install", cdn_url(host, path, "data", install_key), "install manifest")
     else:
         print("  install manifest has no encoded key in the build config; skipped")
     archive = cdn_config["archives"][0]
     keep(out, f"{archive}.index", cdn_url(host, path, "data", archive, ".index"), "archive index")
+
+    if install_blob is not None:
+        record_selected(
+            out, root / "build" / "record-cache", host, path, cdn_config["archives"], encoding_blob, install_blob,
+            ["OSX", args.locale, "Production"], keep,
+        )
 
     index = {
         "product": "hsb",

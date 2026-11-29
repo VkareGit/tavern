@@ -186,7 +186,10 @@ private slots:
 
         const QString host = cdn->hosts.first();
         const QHash<QString, QString> urls = recordedUrls();
-        QCOMPARE(urls.size(), 7);
+        // The seven responses of the first recording, and three roles for
+        // the objects of selected files (their URLs are checked in
+        // tst_archiveindex).
+        QCOMPARE(urls.size(), 10);
         const struct {
             const char *role;
             Result<QString> url;

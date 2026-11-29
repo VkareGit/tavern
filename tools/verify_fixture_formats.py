@@ -97,7 +97,11 @@ def read_capture():
               and hashlib.sha256(blob).hexdigest() == record["sha256"], f"Capture changed: {role}")
         files[role] = blob
         urls[role] = record["url"]
-    check(len(files) == 7, "Wrong capture inventory")
+    # The seven responses of the first recording, plus the objects of a few
+    # selected files that bin/record-fixtures adds (any number of each).
+    base = {"versions", "cdns", "build config", "CDN config", "encoding table", "install manifest", "archive index"}
+    selected = {"selected archive index", "selected archive range", "selected loose object"}
+    check(set(files) & base == base and set(files) <= base | selected, "Wrong capture inventory")
     for role in ("versions", "cdns"):
         check(urls[role] == f"http://us.patch.battle.net:1119/hsb/{role}", role)
     for role, length, seq in (("versions", 1795, 4151682), ("cdns", 1418, 3436418)):
