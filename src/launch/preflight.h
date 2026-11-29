@@ -1,0 +1,64 @@
+#pragma once
+
+// Is this game directory launchable? Checked before anything is started,
+// so the user hears "the stand-ins are outdated" instead of watching the
+// game die two seconds in. Written from card doc-8 ("Karta: uruchomienie
+// gry") F1, F2, F5 and F8, card doc-5 F1/F4 (the Unity version in the data
+// and the six player files), card doc-6 F3/F5/F6 (stand-ins and dllmap),
+// card doc-7 fact 3 (the token file) and task 32.
+//
+// One check per area, in this order; each reports at most one problem (the
+// first it finds in its area), and all areas are checked so the user sees
+// everything that is wrong at once:
+//
+//   game data     Bin/Hearthstone_Data/globalgamemanagers names a Unity
+//                 version (GameDataMissing, GameDataCorrupt). When this
+//                 fails nothing else is checked: there is no game.
+//   Unity player  Tavern's marker names that version (PlayerMissing,
+//                 PlayerVersionMismatch) and each of the six files has the
+//                 marker's size, mode and MD5 (PlayerChanged); Mono's config
+//                 is compared without the stand-in dllmap block.
+//   stand-ins     Tavern's stand-in marker exists and each library is there
+//                 unchanged (StandInMissing, StandInChanged), and their real
+//                 ELF exports cover every module and function the game's
+//                 managed DLLs import now (StandInsOutdated; an unreadable
+//                 DLL is GameDataCorrupt).
+//   dllmap        Mono's config holds exactly the marker's lines
+//                 (DllmapMissing).
+//   client.config present (ClientConfigMissing) with a non-empty Aurora.Env
+//                 (ClientConfigInvalid).
+//   token         <game>/token present (TokenMissing) — only for Play. The
+//                 self-test starts the game in a working directory of its
+//                 own without a token, so it never needs or reads one.
+//
+// It reads about 100 MB (the player files, the stand-ins and the managed
+// DLLs, the latter mapped and only their tables touched) and writes nothing.
+
+#include <QString>
+
+#include <vector>
+
+#include "launchresult.h"
+
+namespace tavern::launch {
+
+enum class LaunchPurpose : quint8 { Play, SelfTest };
+
+struct PreflightReport {
+    QString gameDirectory;
+    // The Unity version the game's data names, and the installed player's.
+    QString unityVersion;
+    QString playerVersion;
+    // Aurora.Env of client.config.
+    QString battleNetHost;
+    int nativeImports = 0;
+    int standIns = 0;
+    bool tokenPresent = false;
+    std::vector<LaunchFailure> problems;
+
+    bool launchable() const { return problems.empty(); }
+};
+
+PreflightReport checkLaunchable(const QString &gameDirectory, LaunchPurpose purpose);
+
+} // namespace tavern::launch

@@ -1,0 +1,570 @@
+// Tests of the launch area (src/launch). Offline and without the game: the
+// "game" here is a shell script, so every behaviour of the process handle
+// (exit codes, signals, stop with and without escalation, the process
+// group, the environment) is checked against a program whose behaviour the
+// test chooses. The real game is tests/launch/run's job.
+//
+// Where the reference install is present (reference/, not in git), the
+// import reader is also compared with tools/list_native_imports.py's output
+// (TAVERN_IMPORTS_JSON) and the ELF reader with the stand-in manifest
+// (TAVERN_STUBS_DIR); without them those tests are skipped and say so.
+
+#include "elfexports.h"
+#include "gameprocess.h"
+#include "gameprofile.h"
+#include "launchspec.h"
+#include "managedimports.h"
+#include "selftest.h"
+#include "standins.h"
+
+#include <QDir>
+#include <QElapsedTimer>
+#include <QEventLoop>
+#include <QFile>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QRandomGenerator>
+#include <QSignalSpy>
+#include <QTemporaryDir>
+#include <QTest>
+#include <QTimer>
+
+#include <csignal>
+#include <optional>
+
+#include <sys/stat.h>
+#include <unistd.h>
+
+using namespace tavern;
+using namespace tavern::launch;
+
+namespace {
+
+const QString sourceRoot = QStringLiteral(TAVERN_SOURCE_ROOT);
+
+void writeFile(const QString &path, const QByteArray &bytes, QFile::Permissions permissions = {})
+{
+    QDir().mkpath(QFileInfo(path).absolutePath());
+    QFile file(path);
+    QVERIFY2(file.open(QIODevice::WriteOnly | QIODevice::Truncate), qPrintable(path));
+    file.write(bytes);
+    file.close();
+    if (permissions)
+        file.setPermissions(permissions);
+}
+
+QByteArray readAll(const QString &path)
+{
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+}
+
+constexpr QFile::Permissions executable = QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner;
+
+game::GameProfile profileFor(const QString &gameDir, const QString &home, const char *user = "test-user")
+{
+    return game::makeGameProfile(gameDir, home, game::gameUserFrom(QByteArray(user), std::nullopt).value()).value();
+}
+
+// A fake game: Bin/Hearthstone.x86_64 is `script` under /bin/sh.
+QString makeFakeGame(const QString &root, const QByteArray &script)
+{
+    const QString gameDir = root + QStringLiteral("/game");
+    writeFile(gameDir + QStringLiteral("/Bin/Hearthstone.x86_64"), "#!/bin/sh\n" + script, executable);
+    writeFile(gameDir + QStringLiteral("/Bin/Hearthstone_Data/app.info"), "Blizzard Entertainment\nHearthstone");
+    return gameDir;
+}
+
+struct Run {
+    std::optional<ExitReport> exit;
+    std::optional<LaunchFailure> startFailure;
+    qint64 pid = 0;
+    qint64 startReturnedMs = -1;
+};
+
+// Starts `spec`, optionally calls stop(grace) `stopAfterMs` after the start,
+// and waits (at most 20 s) for the end.
+Run runProcess(const LaunchSpec &spec, int stopAfterMs = -1, std::chrono::milliseconds grace = std::chrono::milliseconds(2000))
+{
+    Run run;
+    GameProcess process(spec);
+    QEventLoop loop;
+    QObject::connect(&process, &GameProcess::started, &loop, [&](qint64 pid) {
+        run.pid = pid;
+        if (stopAfterMs >= 0)
+            QTimer::singleShot(stopAfterMs, &loop, [&process, grace] { process.stop(grace); });
+    });
+    QObject::connect(&process, &GameProcess::finished, &loop, [&](const ExitReport &report) {
+        run.exit = report;
+        loop.quit();
+    });
+    QObject::connect(&process, &GameProcess::failedToStart, &loop, [&](const LaunchFailure &failure) {
+        run.startFailure = failure;
+        loop.quit();
+    });
+    QTimer::singleShot(20000, &loop, &QEventLoop::quit);
+    QElapsedTimer clock;
+    clock.start();
+    const LaunchStatus started = process.start();
+    run.startReturnedMs = clock.elapsed();
+    if (!started) {
+        run.startFailure = started.failure();
+        return run;
+    }
+    loop.exec();
+    return run;
+}
+
+LaunchSpec fakeSpec(const QString &root, const QByteArray &script, const QStringList &gameArguments = {})
+{
+    const QString gameDir = makeFakeGame(root, script);
+    QProcessEnvironment session;
+    session.insert(QStringLiteral("PATH"), QStringLiteral("/usr/bin:/bin"));
+    LaunchSettings settings;
+    settings.gameArguments = gameArguments;
+    auto spec = buildLaunchSpec(profileFor(gameDir, root + QStringLiteral("/home")), session, settings);
+    if (!spec)
+        qFatal("buildLaunchSpec failed: %s", qPrintable(spec.failure().message));
+    auto prepared = prepareLaunch(*spec);
+    if (!prepared)
+        qFatal("prepareLaunch failed: %s", qPrintable(prepared.failure().message));
+    return *spec;
+}
+
+bool processExists(qint64 pid)
+{
+    return ::kill(static_cast<pid_t>(pid), 0) == 0;
+}
+
+} // namespace
+
+class TestLaunch : public QObject {
+    Q_OBJECT
+
+private slots:
+    // --- the command prefix -------------------------------------------
+    void prefixSplitsWithoutAShell_data()
+    {
+        QTest::addColumn<QString>("prefix");
+        QTest::addColumn<QStringList>("words");
+        QTest::newRow("empty") << QString() << QStringList{};
+        QTest::newRow("gamescope") << QStringLiteral("gamescope -f --") << QStringList{"gamescope", "-f", "--"};
+        QTest::newRow("spaces and tabs") << QStringLiteral("  mangohud \t --dlsym  ") << QStringList{"mangohud", "--dlsym"};
+        QTest::newRow("single quotes") << QStringLiteral("env 'A=b c' x") << QStringList{"env", "A=b c", "x"};
+        QTest::newRow("double quotes") << QStringLiteral("a \"b 'c' d\"") << QStringList{"a", "b 'c' d"};
+        QTest::newRow("backslash") << QStringLiteral("a b\\ c \\\"") << QStringList{"a", "b c", "\""};
+        QTest::newRow("backslash in single quotes is literal") << QStringLiteral("'a\\b'") << QStringList{"a\\b"};
+        QTest::newRow("empty quoted word") << QStringLiteral("a '' b") << QStringList{"a", "", "b"};
+        // Nothing a shell would interpret means anything here.
+        QTest::newRow("no expansion") << QStringLiteral("$HOME ~ *.so") << QStringList{"$HOME", "~", "*.so"};
+        QTest::newRow("no operators") << QStringLiteral("a;b|c&&d >e") << QStringList{"a;b|c&&d", ">e"};
+        QTest::newRow("no command substitution") << QStringLiteral("$(rm -rf x) `id`") << QStringList{"$(rm", "-rf", "x)", "`id`"};
+    }
+    void prefixSplitsWithoutAShell()
+    {
+        QFETCH(QString, prefix);
+        QFETCH(QStringList, words);
+        auto split = splitCommandPrefix(prefix);
+        QVERIFY2(split.ok(), qPrintable(split.ok() ? QString() : split.failure().message));
+        QCOMPARE(*split, words);
+    }
+
+    void prefixRefusesWhatItCannotSplit_data()
+    {
+        QTest::addColumn<QString>("prefix");
+        QTest::newRow("unterminated single") << QStringLiteral("a 'b");
+        QTest::newRow("unterminated double") << QStringLiteral("a \"b");
+        QTest::newRow("trailing backslash") << QStringLiteral("a \\");
+        QTest::newRow("newline") << QStringLiteral("a\nb");
+    }
+    void prefixRefusesWhatItCannotSplit()
+    {
+        QFETCH(QString, prefix);
+        auto split = splitCommandPrefix(prefix);
+        QVERIFY(!split.ok());
+        QCOMPARE(split.failure().kind, LaunchError::InvalidSetting);
+        QVERIFY(!split.failure().action.isEmpty());
+    }
+
+    // --- the launch description -----------------------------------------
+    void specUsesTheGameEnvironmentAndExtras()
+    {
+        QTemporaryDir root;
+        const QString gameDir = makeFakeGame(root.path(), "exit 0\n");
+        QProcessEnvironment session;
+        session.insert(QStringLiteral("PATH"), QStringLiteral("/usr/bin:/bin"));
+        session.insert(QStringLiteral("HOME"), QStringLiteral("/home/owner"));
+        session.insert(QStringLiteral("XDG_CONFIG_HOME"), QStringLiteral("/home/owner/.config"));
+        session.insert(QStringLiteral("USER"), QStringLiteral("owner"));
+        session.insert(QStringLiteral("DISPLAY"), QStringLiteral(":0"));
+        LaunchSettings settings;
+        settings.extraEnvironment = {QStringLiteral("MANGOHUD=1"), QStringLiteral("EMPTY="), QStringLiteral("WITH_EQUALS=a=b")};
+        auto spec = buildLaunchSpec(profileFor(gameDir, root.path() + QStringLiteral("/home"), "token-user"), session, settings);
+        QVERIFY(spec.ok());
+        const QProcessEnvironment &env = spec->environment;
+        QCOMPARE(env.value(QStringLiteral("HOME")), root.path() + QStringLiteral("/home"));
+        QCOMPARE(env.value(QStringLiteral("XDG_CONFIG_HOME")), root.path() + QStringLiteral("/home/.config"));
+        QCOMPARE(env.value(QStringLiteral("USER")), QStringLiteral("token-user"));
+        QCOMPARE(env.value(QStringLiteral("DISPLAY")), QStringLiteral(":0"));
+        QCOMPARE(env.value(QStringLiteral("MANGOHUD")), QStringLiteral("1"));
+        QVERIFY(env.contains(QStringLiteral("EMPTY")));
+        QCOMPARE(env.value(QStringLiteral("WITH_EQUALS")), QStringLiteral("a=b"));
+        QCOMPARE(spec->workingDirectory, gameDir);
+        QCOMPARE(spec->program, gameDir + QStringLiteral("/Bin/Hearthstone.x86_64"));
+        QVERIFY(spec->arguments.isEmpty());
+        QCOMPARE(spec->playerLog, root.path() + QStringLiteral("/home/.config/unity3d/Blizzard Entertainment/Hearthstone/Player.log"));
+        QVERIFY(spec->outputLog.startsWith(root.path() + QStringLiteral("/home/.local/state/tavern/game-")));
+    }
+
+    void specRefusesBadExtras_data()
+    {
+        QTest::addColumn<QString>("entry");
+        QTest::newRow("no equals") << QStringLiteral("JUSTANAME");
+        QTest::newRow("bad name") << QStringLiteral("1A=b");
+        QTest::newRow("empty name") << QStringLiteral("=b");
+        for (const QString &name : managedVariables())
+            QTest::newRow(qPrintable(name)) << name + QStringLiteral("=/home/owner");
+    }
+    void specRefusesBadExtras()
+    {
+        QFETCH(QString, entry);
+        QTemporaryDir root;
+        const QString gameDir = makeFakeGame(root.path(), "exit 0\n");
+        LaunchSettings settings;
+        settings.extraEnvironment = {entry};
+        auto spec = buildLaunchSpec(profileFor(gameDir, root.path() + QStringLiteral("/home")), QProcessEnvironment(), settings);
+        QVERIFY(!spec.ok());
+        QCOMPARE(spec.failure().kind, LaunchError::InvalidSetting);
+    }
+
+    void specRunsThePrefixFromThePath()
+    {
+        QTemporaryDir root;
+        const QString gameDir = makeFakeGame(root.path(), "exit 0\n");
+        writeFile(root.path() + QStringLiteral("/bin/wrapper"), "#!/bin/sh\nexec \"$@\"\n", executable);
+        QProcessEnvironment session;
+        session.insert(QStringLiteral("PATH"), root.path() + QStringLiteral("/bin:/usr/bin"));
+        LaunchSettings settings;
+        settings.commandPrefix = QStringLiteral("wrapper -f --");
+        settings.gameArguments = {QStringLiteral("-logFile"), root.path() + QStringLiteral("/p.log")};
+        auto spec = buildLaunchSpec(profileFor(gameDir, root.path() + QStringLiteral("/home")), session, settings);
+        QVERIFY(spec.ok());
+        QCOMPARE(spec->program, root.path() + QStringLiteral("/bin/wrapper"));
+        QCOMPARE(spec->arguments, (QStringList{"-f", "--", gameDir + "/Bin/Hearthstone.x86_64", "-logFile", root.path() + "/p.log"}));
+        QCOMPARE(spec->playerLog, root.path() + QStringLiteral("/p.log"));
+
+        settings.commandPrefix = QStringLiteral("no-such-program-tavern --");
+        auto missing = buildLaunchSpec(profileFor(gameDir, root.path() + QStringLiteral("/home")), session, settings);
+        QVERIFY(!missing.ok());
+        QCOMPARE(missing.failure().kind, LaunchError::PrefixNotFound);
+    }
+
+    void prepareAppliesTheDefaultLowRule()
+    {
+        QTemporaryDir root;
+        const QString gameDir = makeFakeGame(root.path(), "exit 0\n");
+        LaunchSettings settings;
+        auto spec = buildLaunchSpec(profileFor(gameDir, root.path() + QStringLiteral("/home")), QProcessEnvironment(), settings);
+        QVERIFY(spec.ok());
+        auto prepared = prepareLaunch(*spec);
+        QVERIFY(prepared.ok());
+        QVERIFY(*prepared);
+        const QString options = root.path() + QStringLiteral("/home/Library/Preferences/Blizzard/Hearthstone/options.txt");
+        QCOMPARE(readAll(options), QByteArray("graphicsquality=0\n"));
+        // A second start keeps it; a user's choice is never overridden.
+        writeFile(options, "graphicsquality=2\n");
+        auto again = prepareLaunch(*spec);
+        QVERIFY(again.ok());
+        QVERIFY(!*again);
+        QCOMPARE(readAll(options), QByteArray("graphicsquality=2\n"));
+
+        QTemporaryDir other;
+        const QString otherGame = makeFakeGame(other.path(), "exit 0\n");
+        settings.defaultLowGraphics = false;
+        auto keep = buildLaunchSpec(profileFor(otherGame, other.path() + QStringLiteral("/home")), QProcessEnvironment(), settings);
+        QVERIFY(keep.ok());
+        auto kept = prepareLaunch(*keep);
+        QVERIFY(kept.ok());
+        QVERIFY(!*kept);
+        QVERIFY(!QFile::exists(other.path() + QStringLiteral("/home/Library/Preferences/Blizzard/Hearthstone/options.txt")));
+    }
+
+    // --- the process handle -----------------------------------------------
+    void startDoesNotBlockAndPassesEnvironmentAndDirectory()
+    {
+        QTemporaryDir root;
+        const LaunchSpec spec = fakeSpec(root.path(),
+                                         "sleep 1\n"
+                                         "pwd > \"$HOME/cwd.txt\"\n"
+                                         "env | sort > \"$HOME/env.txt\"\n"
+                                         "printf '%s\\n' \"$@\" > \"$HOME/args.txt\"\n"
+                                         "echo to-stdout; echo to-stderr >&2\n"
+                                         "cut -d' ' -f6 /proc/$$/stat > \"$HOME/sid.txt\"\n"
+                                         "echo $$ > \"$HOME/pid.txt\"\n"
+                                         "read line || echo stdin-empty > \"$HOME/stdin.txt\"\n"
+                                         "sleep 16\n",
+                                         {QStringLiteral("one"), QStringLiteral("two words")});
+        const Run run = runProcess(spec, 3000);
+        QVERIFY(run.exit);
+        QVERIFY2(run.startReturnedMs < 500, qPrintable(QString::number(run.startReturnedMs)));
+        const QString home = spec.homeRoot;
+        QCOMPARE(readAll(home + "/cwd.txt").trimmed(), spec.workingDirectory.toUtf8());
+        const QByteArray env = readAll(home + "/env.txt");
+        QVERIFY(env.contains("HOME=" + home.toUtf8() + "\n"));
+        QVERIFY(env.contains("USER=test-user\n"));
+        QVERIFY(env.contains("XDG_STATE_HOME=" + home.toUtf8() + "/.local/state\n"));
+        QCOMPARE(readAll(home + "/args.txt"), QByteArray("one\ntwo words\n"));
+        // stdout and stderr both in the output log; stdin is /dev/null.
+        const QByteArray output = readAll(spec.outputLog);
+        QVERIFY(output.contains("to-stdout") && output.contains("to-stderr"));
+        QCOMPARE(readAll(home + "/stdin.txt").trimmed(), QByteArray("stdin-empty"));
+        // Its own session: the session id is its pid.
+        QCOMPARE(readAll(home + "/sid.txt").trimmed(), readAll(home + "/pid.txt").trimmed());
+        QCOMPARE(run.exit->outcome, ExitReport::Outcome::Stopped);
+        QCOMPARE(run.exit->signal, SIGTERM);
+        QVERIFY(!run.exit->killed);
+    }
+
+    void earlyExitIsAFailedStartWithTheLogTail()
+    {
+        QTemporaryDir root;
+        const QString playerLog = root.path() + QStringLiteral("/Player.log");
+        const LaunchSpec spec = fakeSpec(root.path(),
+                                         "for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45; do\n"
+                                         "  echo \"player line $i\" >> \"$2\"\n"
+                                         "done\n"
+                                         "echo 'DllNotFoundException: OSXWindowManagement' >> \"$2\"\n"
+                                         "echo 'output before dying'\n"
+                                         "exit 3\n",
+                                         {QStringLiteral("-logFile"), playerLog});
+        const Run run = runProcess(spec);
+        QVERIFY(run.exit);
+        QCOMPARE(run.exit->outcome, ExitReport::Outcome::FailedStart);
+        QCOMPARE(run.exit->exitCode, 3);
+        QCOMPARE(run.exit->signal, 0);
+        const QStringList tail = run.exit->playerLogTail.split(QLatin1Char('\n'));
+        QCOMPARE(tail.size(), logTailLines);
+        QCOMPARE(tail.last(), QStringLiteral("DllNotFoundException: OSXWindowManagement"));
+        QCOMPARE(tail.first(), QStringLiteral("player line 7"));  // 46 lines, the last 40
+        QVERIFY(run.exit->outputTail.contains(QStringLiteral("output before dying")));
+    }
+
+    void anOldPlayerLogIsNotPassedOffAsThisRun()
+    {
+        QTemporaryDir root;
+        const QString playerLog = root.path() + QStringLiteral("/Player.log");
+        writeFile(playerLog, "an earlier run's line\n");
+        QFile old(playerLog);
+        QVERIFY(old.open(QIODevice::ReadWrite));
+        QVERIFY(old.setFileTime(QDateTime::currentDateTime().addSecs(-3600), QFileDevice::FileModificationTime));
+        old.close();
+        const LaunchSpec spec = fakeSpec(root.path(), "exit 1\n", {QStringLiteral("-logFile"), playerLog});
+        const Run run = runProcess(spec);
+        QVERIFY(run.exit);
+        QCOMPARE(run.exit->outcome, ExitReport::Outcome::FailedStart);
+        QVERIFY(run.exit->playerLogTail.isEmpty());
+    }
+
+    void aCrashReportsTheSignal()
+    {
+        QTemporaryDir root;
+        const Run run = runProcess(fakeSpec(root.path(), "kill -SEGV $$\nsleep 5\n"));
+        QVERIFY(run.exit);
+        QCOMPARE(run.exit->outcome, ExitReport::Outcome::FailedStart);
+        QCOMPARE(run.exit->signal, SIGSEGV);
+    }
+
+    void stopEscalatesToKillAndTakesTheWholeGroup()
+    {
+        QTemporaryDir root;
+        // Ignores SIGTERM and leaves a grandchild, like a prefix would.
+        const LaunchSpec spec = fakeSpec(root.path(),
+                                         "trap '' TERM\n"
+                                         "sh -c 'trap \"\" TERM; echo $$ > \"$HOME/grandchild.txt\"; while :; do sleep 1; done' &\n"
+                                         "while :; do sleep 1; done\n");
+        const Run run = runProcess(spec, 1500, std::chrono::milliseconds(700));
+        QVERIFY(run.exit);
+        QCOMPARE(run.exit->outcome, ExitReport::Outcome::Stopped);
+        QVERIFY(run.exit->killed);
+        QCOMPARE(run.exit->signal, SIGKILL);
+        const qint64 grandchild = readAll(spec.homeRoot + QStringLiteral("/grandchild.txt")).trimmed().toLongLong();
+        QVERIFY(grandchild > 0);
+        QTRY_VERIFY_WITH_TIMEOUT(!processExists(grandchild), 3000);
+    }
+
+    void aLongRunThatEndsByItselfIsAnExit()
+    {
+        QTemporaryDir root;
+        // Under earlyExitMs would be a failed start, so this one takes longer.
+        const Run run = runProcess(fakeSpec(root.path(), "sleep 15.5\nexit 0\n"));
+        QVERIFY(run.exit);
+        QCOMPARE(run.exit->outcome, ExitReport::Outcome::Exited);
+        QCOMPARE(run.exit->exitCode, 0);
+        QVERIFY(run.exit->runtimeMs >= earlyExitMs);
+    }
+
+    void aMissingProgramFailsToStart()
+    {
+        QTemporaryDir root;
+        LaunchSpec spec = fakeSpec(root.path(), "exit 0\n");
+        QFile::remove(spec.program);
+        const Run run = runProcess(spec);
+        QVERIFY(!run.exit);
+        QVERIFY(run.startFailure);
+        QCOMPARE(run.startFailure->kind, LaunchError::StartFailed);
+    }
+
+    // --- the dllmap block -------------------------------------------------
+    void dllmapBlockRoundTripsByteForByte()
+    {
+        QByteArray config = readAll(sourceRoot + QStringLiteral("/reference/unity-player/6000.3.11f1/Data/MonoBleedingEdge/etc/mono/config"));
+        if (config.isEmpty())
+            config = "<?xml version=\"1.0\"?>\n<configuration>\n\t<dllmap dll=\"libc\" target=\"libc.so.6\" os=\"!windows\"/>\n</configuration>\n";
+        const QStringList lines{QStringLiteral("<dllmap dll=\"/a\" target=\"A\" os=\"!windows\"/>"),
+                                QStringLiteral("<dllmap dll=\"/b\" target=\"B\" os=\"!windows\"/>")};
+        const auto with = withDllmapBlock(config, lines);
+        QVERIFY(with);
+        QVERIFY(*with != config);
+        QCOMPARE(withoutDllmapBlock(*with).value(), config);
+        QCOMPARE(dllmapBlockLines(*with).value(), lines);
+        // Installing again replaces the block instead of adding a second one.
+        const auto twice = withDllmapBlock(*with, lines);
+        QCOMPARE(twice.value(), *with);
+        QCOMPARE(with->count(dllmapBegin), 1);
+        QVERIFY(!dllmapBlockLines(config));
+        // A begin without an end is not silently "no block".
+        QVERIFY(!withoutDllmapBlock(QByteArray(dllmapBegin) + "\n<dllmap/>"));
+        // <configurationX> is not the configuration element.
+        QVERIFY(!withDllmapBlock("<configurationX>\n</configurationX>\n", lines));
+    }
+
+    // --- coverage -----------------------------------------------------------
+    void coverageNamesWhatIsMissing()
+    {
+        StandInSet set;
+        set.libraries.push_back(StandInLibrary{QStringLiteral("CoreFoundation"), QStringLiteral("libCoreFoundation.so"), 1, {},
+                                               {QStringLiteral("/System/CF")}});
+        set.notStubbed.insert(QStringLiteral("libc"));
+        std::vector<QSet<QString>> exports{{QStringLiteral("CFRelease")}};
+        std::vector<AssemblyImports> imports{
+            {QStringLiteral("a.dll"),
+             {{QStringLiteral("/System/CF"), QStringLiteral("CFRelease"), QStringLiteral("m")},
+              {QStringLiteral("libc"), QStringLiteral("open"), QStringLiteral("m")}}}};
+        QVERIFY(coverageOf(imports, set, exports).complete());
+        imports[0].imports.push_back({QStringLiteral("/System/CF"), QStringLiteral("CFRetain"), QStringLiteral("m")});
+        imports[0].imports.push_back({QStringLiteral("NewPlugin"), QStringLiteral("Init"), QStringLiteral("m")});
+        const Coverage coverage = coverageOf(imports, set, exports);
+        QCOMPARE(coverage.missingFunctions, QStringList{QStringLiteral("/System/CF: CFRetain")});
+        QCOMPARE(coverage.unknownModules, QStringList{QStringLiteral("NewPlugin")});
+        QVERIFY(coverage.describe().contains(QStringLiteral("CFRetain")));
+    }
+
+    // --- the readers on real files ----------------------------------------
+    void importsMatchThePythonListing()
+    {
+        const QString listing = qEnvironmentVariable("TAVERN_IMPORTS_JSON");
+        const QString managed = qEnvironmentVariable("TAVERN_MANAGED_DIR");
+        if (listing.isEmpty() || managed.isEmpty())
+            QSKIP("TAVERN_IMPORTS_JSON and TAVERN_MANAGED_DIR not set (tests/launch/run sets them when reference/ exists)");
+        const QJsonObject python = QJsonDocument::fromJson(readAll(listing)).object();
+        QSet<QString> expected;
+        for (const QJsonValue &value : python.value(QStringLiteral("imports")).toArray()) {
+            const QJsonObject entry = value.toObject();
+            expected.insert(entry.value(QStringLiteral("assembly")).toString() + QLatin1Char('|') + entry.value(QStringLiteral("module")).toString() +
+                            QLatin1Char('|') + entry.value(QStringLiteral("entry_point")).toString() + QLatin1Char('|') +
+                            entry.value(QStringLiteral("managed")).toObject().value(QStringLiteral("method")).toString());
+        }
+        auto mine = readManagedDirectory(managed);
+        QVERIFY2(mine.ok(), qPrintable(mine.ok() ? QString() : mine.error().message));
+        QSet<QString> actual;
+        int rows = 0;
+        for (const AssemblyImports &assembly : *mine) {
+            for (const NativeImport &import : assembly.imports) {
+                actual.insert(assembly.assembly + QLatin1Char('|') + import.module + QLatin1Char('|') + import.entryPoint + QLatin1Char('|') + import.method);
+                ++rows;
+            }
+        }
+        QCOMPARE(rows, python.value(QStringLiteral("import_count")).toInt());
+        QCOMPARE(int(mine->size()), python.value(QStringLiteral("assemblies_read")).toInt());
+        const QSet<QString> onlyMine = actual - expected, onlyPython = expected - actual;
+        QVERIFY2(onlyMine.isEmpty() && onlyPython.isEmpty(),
+                 qPrintable(QStringLiteral("only C++: %1; only Python: %2")
+                                .arg(QStringList(onlyMine.begin(), onlyMine.end()).join(", "),
+                                     QStringList(onlyPython.begin(), onlyPython.end()).join(", "))));
+        qInfo("C++ and Python agree on %d ImplMap rows (%lld distinct) in %d assemblies", rows, qlonglong(actual.size()), int(mine->size()));
+    }
+
+    void importReaderSurvivesDamagedFiles()
+    {
+        const QString managed = qEnvironmentVariable("TAVERN_MANAGED_DIR");
+        if (managed.isEmpty())
+            QSKIP("TAVERN_MANAGED_DIR not set");
+        const QByteArray original = readAll(managed + QStringLiteral("/blizzard.bgsclient.dll"));
+        QVERIFY(!original.isEmpty());
+        auto good = readNativeImports(original);
+        QVERIFY(good.ok());
+        QVERIFY(!good->empty());
+        // Every cut in the first 8 KiB and then every 4093rd byte: each is an
+        // error (never a crash under the sanitizers), and none is a success.
+        int refused = 0;
+        for (qsizetype length = 0; length < original.size(); length += length < 8192 ? 1 : 4093) {
+            auto cut = readNativeImports(QByteArrayView(original).first(length));
+            if (!cut.ok())
+                ++refused;
+        }
+        QVERIFY(refused > 8000);
+        // Random byte damage: any answer is fine, but it must be an answer.
+        QRandomGenerator random(20261129);
+        int failed = 0;
+        for (int round = 0; round < 3000; ++round) {
+            QByteArray damaged = original;
+            for (int i = 0; i < 8; ++i)
+                damaged[random.bounded(int(damaged.size() > 65536 ? 65536 : damaged.size()))] = char(random.bounded(256));
+            if (!readNativeImports(damaged).ok())
+                ++failed;
+        }
+        qInfo("%d cuts refused; %d of 3000 damaged copies refused, the rest read", refused, failed);
+        auto notDotNet = readNativeImports(QByteArray("\x7f" "ELF") + QByteArray(200, '\0'));
+        QVERIFY(!notDotNet.ok());
+    }
+
+    void elfExportsMatchTheStandInManifest()
+    {
+        const QString built = qEnvironmentVariable("TAVERN_STUBS_DIR");
+        if (built.isEmpty())
+            QSKIP("TAVERN_STUBS_DIR not set");
+        const QJsonObject manifest = QJsonDocument::fromJson(readAll(built + QStringLiteral("/manifest.json"))).object();
+        const QJsonObject libraries = manifest.value(QStringLiteral("libraries")).toObject();
+        QVERIFY(!libraries.isEmpty());
+        for (auto it = libraries.begin(); it != libraries.end(); ++it) {
+            const QJsonObject library = it->toObject();
+            auto exports = readElfExportsOfFile(built + QStringLiteral("/lib/") + library.value(QStringLiteral("file")).toString());
+            QVERIFY2(exports.ok(), qPrintable(it.key()));
+            const QStringList expected = library.value(QStringLiteral("exports")).toObject().keys();
+            for (const QString &name : expected)
+                QVERIFY2(exports->contains(name), qPrintable(it.key() + QStringLiteral(": ") + name));
+        }
+        // A system library for contrast; and damage never crashes.
+        auto libc = readElfExportsOfFile(QStringLiteral("/usr/lib/libc.so.6"));
+        QVERIFY(libc.ok());
+        QVERIFY(libc->contains(QStringLiteral("malloc")));
+        const QByteArray original = readAll(built + QStringLiteral("/lib/libCoreFoundation.so"));
+        for (qsizetype length = 0; length < original.size(); length += 7)
+            (void)readElfExports(QByteArrayView(original).first(length));
+    }
+
+    void selfTestStagesAreTheCardsOrder()
+    {
+        QStringList names;
+        for (const StageTime &stage : selfTestStages())
+            names.append(stage.name);
+        QCOMPARE(names, (QStringList{"engine", "assemblies", "startup", "battlenet", "login"}));
+        QCOMPARE(exitStatusOf(SelfTestResult::Verdict::Passed), 0);
+        QCOMPARE(exitStatusOf(SelfTestResult::Verdict::Failed), 1);
+        QCOMPARE(exitStatusOf(SelfTestResult::Verdict::Inconclusive), 2);
+    }
+};
+
+QTEST_GUILESS_MAIN(TestLaunch)
+#include "tst_launch.moc"

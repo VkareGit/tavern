@@ -1,0 +1,408 @@
+#!/bin/sh
+# The tests of the launch area (src/launch), on their own, until tavern.pro
+# and bin/check build them. One summary line per stage; logs in OUT/logs.
+# Exit status 0 only if every stage that ran passed.
+#
+#   tests/launch/run                 build, unit tests, sanitizers, guards
+#   tests/launch/run --game          also the evidence on the real game: a
+#                                    reflink copy of reference/game made the
+#                                    way Tavern will produce it, installed
+#                                    through Tavern's modules, self-tested
+#                                    SELFTEST_RUNS times (default 3), broken
+#                                    in seven ways, and given a made-up token
+#   tests/launch/run --game --keep   keep the game copy (reflinks, ~0 bytes)
+#   options: --no-sanitize
+#
+# Stages:
+#   build     engine, net, unity, game, launch, tst_launch, tavern-launch-tool
+#   test      tst_launch offscreen; where reference/ exists also the import
+#             reader against tools/list_native_imports.py and the ELF reader
+#             against the stand-in manifest
+#   sanitize  the same built with ASan and UBSan
+#   guards    src/launch starts processes only through QProcess in
+#             gameprocess.cpp, never through a shell, and never runs Python
+#   game-*    (--game) see game_evidence below
+#
+# Every start of the real game is -batchmode -nographics, with a throwaway
+# HOME and a timeout, and no real token (the project rules); the game copy
+# lives under build/ (btrfs reflinks), never in /tmp (a RAM disk).
+set -u
+
+ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
+OUT="${TAVERN_LAUNCH_DIR:-$ROOT/build/launch}"
+LOGS="$OUT/logs"
+GAME=0 KEEP=0 SANITIZE=1
+SELFTEST_RUNS="${SELFTEST_RUNS:-3}"
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --game) GAME=1 ;;
+        --keep) KEEP=1 ;;
+        --no-sanitize) SANITIZE=0 ;;
+        *) echo "tests/launch/run: unknown argument $1" >&2; exit 2 ;;
+    esac
+    shift
+done
+case "$OUT/" in
+    "$ROOT/build/"*) ;;
+    *) echo "tests/launch/run: the output directory must be under $ROOT/build" >&2; exit 2 ;;
+esac
+mkdir -p "$LOGS"
+failures=0
+
+report() {
+    printf '%-24s %-5s %s\n' "$1" "$2" "$3"
+    if [ "$2" = FAIL ]; then
+        failures=$((failures + 1))
+        if [ -f "$LOGS/$1.log" ]; then
+            echo "---- last lines of $LOGS/$1.log ----"
+            grep -v -e '^g++ ' -e '^/usr/lib/qt6/moc ' "$LOGS/$1.log" | tail -n 30
+            echo "----"
+        fi
+    fi
+}
+
+# The projects in a tree that mirrors the sources, so the relative library
+# paths of the .pri files hold. The tool's sources are in tests/launch/tool
+# but it is built two levels down, at tests/launchtool.
+build_tree() {
+    tree="$1"
+    shift
+    for project in src/engine/engine.pro src/net/net.pro src/unity/unity.pro src/game/game.pro src/launch/launch.pro \
+        tests/launch/launch.pro tests/launch/tool/tool.pro:tests/launchtool; do
+        source="${project%%:*}"
+        dir="$tree/$(dirname "$source")"
+        [ "$source" != "$project" ] && dir="$tree/${project#*:}"
+        mkdir -p "$dir"
+        (cd "$dir" && qmake6 "$ROOT/$source" "$@" && make -j"$(nproc)") || return 1
+    done
+}
+
+totals() {
+    awk '/^Totals:/ { printf "%d passed, %d failed, %d skipped", $2, $4, $6 }' "$1"
+}
+
+export QT_QPA_PLATFORM=offscreen
+
+# Inputs for the cross-checks, from the reference install when it is there.
+REF_MANAGED="$ROOT/reference/game/Bin/Hearthstone_Data/Managed"
+if [ -d "$REF_MANAGED" ]; then
+    python3 -I "$ROOT/tools/list_native_imports.py" "$REF_MANAGED" >"$OUT/imports.json" 2>"$LOGS/imports.log" &&
+        export TAVERN_IMPORTS_JSON="$OUT/imports.json" TAVERN_MANAGED_DIR="$REF_MANAGED"
+    "$ROOT/stubs/build" --out "$OUT/stubs" >"$LOGS/stubs.log" 2>&1 && export TAVERN_STUBS_DIR="$OUT/stubs"
+fi
+
+run_tests() {
+    stage="$1"
+    tree="$2"
+    if "$tree/tests/launch/tst_launch" >"$LOGS/$stage.log" 2>&1; then
+        report "$stage" PASS "$(totals "$LOGS/$stage.log")"
+    else
+        report "$stage" FAIL "$(totals "$LOGS/$stage.log")"
+    fi
+    grep '^QINFO' "$LOGS/$stage.log" | sed 's/^/    /'
+}
+
+if build_tree "$OUT/normal" >"$LOGS/build.log" 2>&1; then
+    report build PASS "g++, -Werror"
+    run_tests test "$OUT/normal"
+else
+    report build FAIL "see $LOGS/build.log"
+fi
+
+if [ "$SANITIZE" = 1 ]; then
+    export ASAN_OPTIONS="detect_leaks=1:abort_on_error=1:strict_string_checks=1:detect_stack_use_after_return=1"
+    export UBSAN_OPTIONS="print_stacktrace=1:halt_on_error=1"
+    if build_tree "$OUT/sanitize" CONFIG+=tavern_sanitize >"$LOGS/sanitize-build.log" 2>&1; then
+        run_tests sanitize "$OUT/sanitize"
+    else
+        report sanitize FAIL "see $LOGS/sanitize-build.log"
+    fi
+    unset ASAN_OPTIONS UBSAN_OPTIONS
+fi
+
+# The prefix must never reach a shell, and launching must not need Python.
+{
+    grep -nE '\bsystem *\(|\bpopen *\(|\bexec[lv]p?e? *\(|posix_spawn|\bfork *\(|"/bin/sh"|"sh"|bash|python' \
+        "$ROOT"/src/launch/*.h "$ROOT"/src/launch/*.cpp | grep -v '^\S*:[0-9]*: *//'
+    grep -ln 'QProcess[ :;&]' "$ROOT"/src/launch/*.cpp | grep -v '/gameprocess.cpp$'
+} >"$LOGS/guards.log" 2>&1
+if [ -s "$LOGS/guards.log" ]; then
+    report guards FAIL "a shell, Python or another process start in src/launch"
+else
+    report guards PASS "QProcess only in gameprocess.cpp; no shell, no Python"
+fi
+
+# --- the evidence on the real game ---------------------------------------
+
+TOOL="$OUT/normal/tests/launchtool/tavern-launch-tool"
+EVIDENCE="$OUT/evidence"
+G="$EVIDENCE/game"
+DATA="Bin/Hearthstone_Data"
+
+# json FILE EXPRESSION: prints EXPRESSION evaluated on the JSON in FILE as d.
+json() {
+    python3 -I -c "import json,sys; d=json.load(open(sys.argv[1])); print($2)" "$1"
+}
+
+# expect_problem NAME KIND [--self-test]: the preflight reports KIND.
+expect_problem() {
+    name="$1" kind="$2"
+    shift 2
+    "$TOOL" check --game-dir "$G" "$@" >"$LOGS/$name.json" 2>"$LOGS/$name.log"
+    kinds="$(json "$LOGS/$name.json" "' '.join(p['kind'] for p in d['problems'])")"
+    message="$(json "$LOGS/$name.json" "next((p['message'] for p in d['problems'] if p['kind'] == '$kind'), '')")"
+    case " $kinds " in
+        *" $kind "*) report "$name" PASS "$kind: $message" ;;
+        *) report "$name" FAIL "expected $kind, got: ${kinds:-launchable}" ;;
+    esac
+}
+
+expect_launchable() {
+    "$TOOL" check --game-dir "$G" --self-test >"$LOGS/$1.json" 2>&1
+    if [ "$(json "$LOGS/$1.json" "d['launchable']")" = True ]; then
+        report "$1" PASS "launchable again"
+    else
+        report "$1" FAIL "$(json "$LOGS/$1.json" "d['problems']")"
+    fi
+}
+
+game_evidence() {
+    if [ ! -x "$ROOT/reference/game/Bin/Hearthstone.x86_64" ]; then
+        report game SKIP "no reference/game"
+        return
+    fi
+    rm -rf -- "$EVIDENCE"
+    mkdir -p "$EVIDENCE"
+
+    # 1. A game directory as Tavern will produce it.
+    if python3 -I "$ROOT/tests/launch/make-game-copy" "$G" >"$LOGS/game-copy.log" 2>&1; then
+        report game-copy PASS "reflink copy, three DLLs restored, earlier launcher's additions removed"
+    else
+        report game-copy FAIL "see $LOGS/game-copy.log"
+        return
+    fi
+    if python3 "$ROOT/tools/compare_install.py" "$G" >"$LOGS/game-compare-before.log" 2>&1 &&
+        grep -q '^changed files=0 ' "$LOGS/game-compare-before.log" && grep -q '^missing=0 invalid=0' "$LOGS/game-compare-before.log"; then
+        report game-compare-before PASS "$(grep '^unchanged files' "$LOGS/game-compare-before.log"), $(grep '^added' "$LOGS/game-compare-before.log")"
+    else
+        report game-compare-before FAIL "see $LOGS/game-compare-before.log"
+        return
+    fi
+
+    # 2. Stand-ins generated from this game's own import list, then the
+    #    install steps through Tavern's modules.
+    if "$ROOT/stubs/build" --game "$G" --out "$EVIDENCE/stubs" >"$LOGS/game-stubs.log" 2>&1; then
+        report game-stubs PASS "$(ls "$EVIDENCE/stubs/lib" | wc -l) stand-ins from the game's imports"
+    else
+        report game-stubs FAIL "see $LOGS/game-stubs.log"
+        return
+    fi
+    if "$TOOL" check --game-dir "$G" --self-test >"$LOGS/game-check-empty.json" 2>&1; [ "$?" = 1 ]; then
+        report game-check-empty PASS "before setup: $(json "$LOGS/game-check-empty.json" "' '.join(p['kind'] for p in d['problems'])")"
+    else
+        report game-check-empty FAIL "an empty install passed the check"
+    fi
+    if "$TOOL" setup --game-dir "$G" --stand-ins "$EVIDENCE/stubs" --cache "$EVIDENCE/cache" >"$LOGS/game-setup.json" 2>"$LOGS/game-setup.log"; then
+        report game-setup PASS "$(json "$LOGS/game-setup.json" "'player '+d['unity_player']['action']+' '+d['unity_player']['version']+', '+str(d['stand_ins'])+' stand-ins, '+str(d['dllmap_lines'])+' dllmap lines, '+str(d['native_imports_covered'])+' imports covered, client.config'")"
+    else
+        report game-setup FAIL "see $LOGS/game-setup.log"
+        return
+    fi
+    expect_launchable game-check-ready
+    # A second setup, as after an update with nothing new: ensurePlayer keeps
+    # the player (its marker records the config with the block) and the
+    # stand-ins are rewritten identically.
+    if "$TOOL" setup --game-dir "$G" --stand-ins "$EVIDENCE/stubs" --cache "$EVIDENCE/cache" >"$LOGS/game-setup-again.json" 2>"$LOGS/game-setup-again.log" &&
+        [ "$(json "$LOGS/game-setup-again.json" "d['unity_player']['action']+' '+str(d['unity_player']['bytes_downloaded'])")" = "already-installed 0" ]; then
+        report game-setup-again PASS "player already-installed, 0 bytes downloaded, block kept"
+    else
+        report game-setup-again FAIL "see $LOGS/game-setup-again.json and .log"
+    fi
+    expect_launchable game-check-ready-again
+    if python3 "$ROOT/tools/compare_install.py" "$G" >"$LOGS/game-compare-after.log" 2>&1 &&
+        grep -q '^changed files=0 ' "$LOGS/game-compare-after.log"; then
+        report game-compare-after PASS "no Blizzard file changed by the setup ($(grep '^added' "$LOGS/game-compare-after.log"))"
+    else
+        report game-compare-after FAIL "see $LOGS/game-compare-after.log"
+    fi
+
+    # 3. The C++ install writes what stubgen.py install writes.
+    twin="$EVIDENCE/twin"
+    mkdir -p "$twin/py/$DATA/Plugins" "$twin/cc/$DATA/Plugins" "$twin/py/$DATA/MonoBleedingEdge/etc/mono" "$twin/cc/$DATA/MonoBleedingEdge/etc/mono"
+    for side in py cc; do
+        cp "$ROOT/reference/unity-player/6000.3.11f1/Data/MonoBleedingEdge/etc/mono/config" "$twin/$side/$DATA/MonoBleedingEdge/etc/mono/config"
+        ln -s "$G/$DATA/Managed" "$twin/$side/$DATA/Managed"
+    done
+    python3 -I "$ROOT/stubs/stubgen.py" install "$EVIDENCE/stubs" "$twin/py" >"$LOGS/game-twin.log" 2>&1
+    "$TOOL" install-stand-ins --game-dir "$twin/cc" --stand-ins "$EVIDENCE/stubs" >>"$LOGS/game-twin.log" 2>&1
+    if cmp "$twin/py/$DATA/MonoBleedingEdge/etc/mono/config" "$twin/cc/$DATA/MonoBleedingEdge/etc/mono/config" >>"$LOGS/game-twin.log" 2>&1 &&
+        diff -r "$twin/py/$DATA/Plugins" "$twin/cc/$DATA/Plugins" >>"$LOGS/game-twin.log" 2>&1; then
+        report game-twin PASS "Mono config and Plugins/ byte-identical to stubgen.py install"
+    else
+        report game-twin FAIL "see $LOGS/game-twin.log"
+    fi
+
+    # 4. The self-test, several times.
+    passed=0
+    i=1
+    while [ "$i" -le "$SELFTEST_RUNS" ]; do
+        "$TOOL" selftest --game-dir "$G" --json >"$LOGS/game-selftest-$i.json" 2>"$LOGS/game-selftest-$i.log"
+        status=$?
+        line="$(json "$LOGS/game-selftest-$i.json" "d['verdict']+(' (retried)' if d['retried'] else '')+': '+', '.join(k+' '+(str(v)+' ms' if v is not None else '-') for k,v in d['attempts'][-1]['stages_ms'].items())+'; '+d['attempts'][-1]['exit']['outcome']+' by '+d['attempts'][-1]['stopped_by']+' after '+str(d['attempts'][-1]['exit']['runtime_ms'])+' ms; '+(d['game_version'] or '')")"
+        if [ "$status" = 0 ]; then
+            passed=$((passed + 1))
+            report "game-selftest-$i" PASS "$line"
+        else
+            report "game-selftest-$i" FAIL "status $status: $line"
+        fi
+        i=$((i + 1))
+    done
+
+    # 5. Broken setups, each undone before the next.
+    plugins="$G/$DATA/Plugins"
+    config="$G/$DATA/MonoBleedingEdge/etc/mono/config"
+
+    mv "$plugins/libOSXWindowManagement.so" "$EVIDENCE/held.so"
+    expect_problem game-broken-stand-in stand-in-missing --self-test
+    "$TOOL" selftest --game-dir "$G" --json >"$LOGS/game-broken-stand-in-selftest.json" 2>&1
+    if [ "$?" = 1 ] && [ "$(json "$LOGS/game-broken-stand-in-selftest.json" "len(d['attempts'])")" = 0 ]; then
+        report game-broken-selftest PASS "selftest: failed before starting the game: $(json "$LOGS/game-broken-stand-in-selftest.json" "d['reason']")"
+    else
+        report game-broken-selftest FAIL "see $LOGS/game-broken-stand-in-selftest.json"
+    fi
+    # What the check spares the user: the game itself without that stand-in.
+    "$TOOL" probe --game-dir "$G" --work "$EVIDENCE/probe-no-stand-in" --timeout 30 \
+        --until DllNotFoundException >"$LOGS/game-probe-no-stand-in.json" 2>&1 || true
+    mv "$EVIDENCE/held.so" "$plugins/libOSXWindowManagement.so"
+    if grep -m1 'DllNotFoundException' "$EVIDENCE/probe-no-stand-in/Player.log" >"$LOGS/game-probe-no-stand-in.line" 2>/dev/null; then
+        report game-probe-no-stand-in PASS "the game without it logs: $(cut -c1-110 "$LOGS/game-probe-no-stand-in.line")"
+    else
+        report game-probe-no-stand-in FAIL "no DllNotFoundException in the game's log"
+    fi
+
+    cp -p "$G/.tavern-unity-player.json" "$EVIDENCE/held.json"
+    sed -i 's/"6000\.3\.11f1"/"6000.3.10f1"/' "$G/.tavern-unity-player.json"
+    expect_problem game-broken-unity-marker player-version-mismatch --self-test
+    cp -p "$EVIDENCE/held.json" "$G/.tavern-unity-player.json"
+
+    mv "$G/client.config" "$EVIDENCE/held.config"
+    expect_problem game-broken-client-config client-config-missing --self-test
+    mv "$EVIDENCE/held.config" "$G/client.config"
+
+    dll="$G/$DATA/Managed/blizzard.bgsclient.dll"
+    cp -p "$dll" "$EVIDENCE/held.dll"
+    python3 -I - "$dll" <<'PY'
+import sys
+data = bytearray(open(sys.argv[1], "rb").read())
+at = data.find(b"BSJB")
+data[at:at + 4] = b"XXXX"  # the metadata signature
+open(sys.argv[1], "wb").write(data)
+PY
+    expect_problem game-broken-dll game-data-corrupt --self-test
+    mv "$EVIDENCE/held.dll" "$dll"
+
+    cp -p "$plugins/libCoreFoundation.so" "$EVIDENCE/held.so"
+    printf 'x' >>"$plugins/libCoreFoundation.so"
+    expect_problem game-broken-stand-in-bytes stand-in-changed --self-test
+    mv "$EVIDENCE/held.so" "$plugins/libCoreFoundation.so"
+
+    cp -p "$G/.tavern-stand-ins.json" "$EVIDENCE/held.json"
+    python3 -I - "$G/.tavern-stand-ins.json" <<'PY'
+import json, sys
+marker = json.load(open(sys.argv[1]))
+# As after a game update that imports from a module the set never saw.
+for library in marker["libraries"]:
+    if library["file"] == "libSystem.so":
+        library["modules"] = ["libSystem-before-the-update"]
+json.dump(marker, open(sys.argv[1], "w"), indent=4)
+PY
+    expect_problem game-broken-outdated stand-ins-outdated --self-test
+    cp -p "$EVIDENCE/held.json" "$G/.tavern-stand-ins.json"
+
+    # A stand-in that is exactly what the marker records but lacks a function
+    # the game imports (as if built before an update added it): the check
+    # reads the library's real exports, so the matching record does not help.
+    cp -p "$plugins/libOSXWindowManagement.so" "$EVIDENCE/held.so"
+    cp "$plugins/libNativeApiMac.so" "$plugins/libOSXWindowManagement.so"
+    python3 -I - "$G/.tavern-stand-ins.json" "$plugins/libOSXWindowManagement.so" <<'PY'
+import hashlib, json, os, sys
+marker = json.load(open(sys.argv[1]))
+data = open(sys.argv[2], "rb").read()
+for library in marker["libraries"]:
+    if library["file"] == "libOSXWindowManagement.so":
+        library["md5"], library["size"] = hashlib.md5(data).hexdigest(), len(data)
+json.dump(marker, open(sys.argv[1], "w"), indent=4)
+PY
+    expect_problem game-broken-missing-export stand-ins-outdated --self-test
+    mv "$EVIDENCE/held.so" "$plugins/libOSXWindowManagement.so"
+    cp -p "$EVIDENCE/held.json" "$G/.tavern-stand-ins.json"
+
+    cp -p "$config" "$EVIDENCE/held.config"
+    python3 -I - "$config" <<'PY'
+import re, sys
+text = open(sys.argv[1]).read()
+text = re.sub(r"\n?[ \t]*<!-- tavern stand-ins: begin.*?<!-- tavern stand-ins: end -->[ \t]*", "", text, flags=re.S)
+open(sys.argv[1], "w").write(text)
+PY
+    expect_problem game-broken-dllmap dllmap-missing --self-test
+    cp -p "$EVIDENCE/held.config" "$config"
+
+    expect_problem game-play-no-token token-missing
+    expect_launchable game-check-restored
+
+    # 6. A failed start, through the launch path: without SDL's dummy video
+    #    driver the headless player crashes about 2 s in (doc-8 F4).
+    "$TOOL" probe --game-dir "$G" --work "$EVIDENCE/probe-no-dummy" --no-dummy-video --timeout 30 \
+        >"$LOGS/game-early-exit.json" 2>&1
+    if [ "$(json "$LOGS/game-early-exit.json" "d['exit']['outcome']")" = failed-start ]; then
+        report game-early-exit PASS "$(json "$LOGS/game-early-exit.json" "'failed-start, signal '+str(d['exit']['signal'])+' after '+str(d['exit']['runtime_ms'])+' ms; Player.log tail has: '+next((l for l in d['exit'].get('player_log_tail','').split(chr(10)) if 'Caught fatal signal' in l), '(no fatal-signal line)')[:90]")"
+    else
+        report game-early-exit FAIL "see $LOGS/game-early-exit.json"
+    fi
+
+    # 7. A made-up token for a made-up user: the game must pick it up.
+    token=EU-TAVERN-FICTIONAL-TOKEN-0000000000
+    for who in tavern-sandbox other-user; do
+        "$TOOL" write-test-token --game-dir "$G" --user "$who" --token "$token" >"$LOGS/game-token-$who.json" 2>&1
+        "$TOOL" probe --game-dir "$G" --work "$EVIDENCE/probe-token-$who" --user tavern-sandbox --timeout 60 \
+            --until '[Login] Failed to get token to respond to login challenge' >"$LOGS/game-token-$who-probe.json" 2>&1
+        rm -f "$G/token"
+        python3 -I - "$EVIDENCE/probe-token-$who/Player.log" >"$LOGS/game-token-$who.txt" <<'PY'
+import sys
+log = open(sys.argv[1], errors="replace").read().splitlines()
+handed = [l for l in log if l.startswith("[tavern-stub]") and "WEB_TOKEN" in l]
+login = [l.strip() for l in log if l.startswith("[Login]")]
+end = next((i for i, l in enumerate(login) if "Failed to get token to respond" in l), len(login))
+answered = [l for l in login[:end] if "UpdateStatus:Success" in l]
+print("handed=%d answered=%d" % (bool(any("token file," in l for l in handed)), len(answered)))
+print((handed or ["(no stand-in line)"])[0][:160])
+print((answered or ["(no answered challenge)"])[0][:160])
+PY
+    done
+    if grep -q 'handed=1 answered=[1-9]' "$LOGS/game-token-tavern-sandbox.txt"; then
+        report game-token PASS "for USER=tavern-sandbox: $(sed -n 2p "$LOGS/game-token-tavern-sandbox.txt" | cut -c1-100) / $(sed -n 3p "$LOGS/game-token-tavern-sandbox.txt" | cut -c1-80)"
+    else
+        report game-token FAIL "$(head -1 "$LOGS/game-token-tavern-sandbox.txt")"
+    fi
+    if grep -q 'answered=0' "$LOGS/game-token-other-user.txt"; then
+        report game-token-other-user PASS "encrypted for another user name: $(head -1 "$LOGS/game-token-other-user.txt") (undecryptable, as expected)"
+    else
+        report game-token-other-user FAIL "$(head -1 "$LOGS/game-token-other-user.txt")"
+    fi
+    [ ! -e "$G/token" ] || report game-token-cleanup FAIL "a token file is left in the copy"
+
+    if [ "$KEEP" = 0 ]; then
+        rm -rf -- "$EVIDENCE"
+        echo "removed $EVIDENCE"
+    else
+        echo "kept $EVIDENCE (reflinks of reference/game: shared extents, almost no space)"
+    fi
+}
+
+[ "$GAME" = 1 ] && game_evidence
+
+if [ "$failures" -gt 0 ]; then
+    echo "tests/launch/run: $failures stage(s) FAILED"
+    exit 1
+fi
+echo "tests/launch/run: every stage passed"
