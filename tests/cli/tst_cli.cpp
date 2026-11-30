@@ -198,6 +198,7 @@ private slots:
         QCOMPARE(names, (QStringList{QStringLiteral("help"), QStringLiteral("version"), QStringLiteral("plan"), QStringLiteral("store"),
                                      QStringLiteral("install"), QStringLiteral("verify"), QStringLiteral("status"), QStringLiteral("launch"),
                                      QStringLiteral("selftest"), QStringLiteral("folder"), QStringLiteral("login"), QStringLiteral("logout"),
+                                     QStringLiteral("self-install"), QStringLiteral("self-uninstall"), QStringLiteral("self-status"),
                                      QStringLiteral("open")}));
     }
 

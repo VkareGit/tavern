@@ -51,6 +51,16 @@ The first release.
   26.04, and Fedora 45).
 - The settings page says that the in-game shop is closed and has a button
   that opens the Battle.net shop in the browser.
+- The AppImage installs itself: on its first run it offers "Install Tavern
+  on this computer" (or "Just run it this time"), which puts a copy in
+  `~/.local/lib/tavern`, an entry with its icon in the applications menu,
+  the browser login's entry and a `tavern` command in `~/.local/bin`, all in
+  your home and without root. A newer downloaded file offers to update the
+  installed copy, and Settings can remove Tavern again, keeping the game or
+  not. The same from a terminal: `tavern self-install`, `tavern
+  self-uninstall` and `tavern self-status`.
+- A release's files are the AppImage, the Arch package for `pacman -U`
+  and their checksums, with how to install them at the top of the notes.
 
 ### Known limitations
 

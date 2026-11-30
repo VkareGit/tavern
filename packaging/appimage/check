@@ -85,6 +85,18 @@ for system in $SYSTEM_NAMES; do
         --setenv GLIBC_NEEDED "$GLIBC_NEEDED" \
         -- /bin/sh /opt/check-inside.sh >>"$log" 2>&1 || status=$?
     grep -E '^(installed|system|ok|FAIL|EXPECTED|ALL)' "$log" || true
+    # The entries the self-install wrote, validated here where the tool is
+    # (desktop-file-utils), not in the clean system.
+    if [ "$status" = 0 ] && command -v desktop-file-validate >/dev/null 2>&1; then
+        for entry in "$home/check-out/tavern.desktop" "$home/check-out/local.tavern.Login.desktop"; do
+            if out="$(desktop-file-validate "$entry" 2>&1)" && [ -z "$out" ]; then
+                echo "ok: desktop-file-validate $(basename "$entry"): no complaint"
+            else
+                echo "FAIL: desktop-file-validate $(basename "$entry"): $out"
+                status=1
+            fi
+        done
+    fi
     if [ "$status" = 0 ]; then
         passed="$passed $system"
     elif [ "$status" = 3 ]; then

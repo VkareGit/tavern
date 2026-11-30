@@ -277,6 +277,32 @@ QString runningAppImage()
     return image;
 }
 
+QString installedAppImagePath(const QString &home)
+{
+    return QDir::cleanPath(home) + QStringLiteral("/.local/lib/tavern/Tavern.AppImage");
+}
+
+QString loginAppImageFrom(const QString &running, const QString &installed)
+{
+    if (running.isEmpty() || installed.isEmpty())
+        return running;
+    const QString copy = QFileInfo(installed).canonicalFilePath();
+    if (copy.isEmpty() || copy == running || !QFileInfo(copy).isFile() || !QFileInfo(copy).isExecutable())
+        return running;
+    QFile header(copy);
+    if (!header.open(QIODevice::ReadOnly))
+        return running;
+    const QByteArray start = header.read(11);
+    if (start.size() != 11 || !start.startsWith("\x7f" "ELF") || start.mid(8, 3) != QByteArray("AI\x02", 3))
+        return running;
+    return copy;
+}
+
+QString loginAppImage()
+{
+    return loginAppImageFrom(runningAppImage(), installedAppImagePath(QDir::homePath()));
+}
+
 QString userDataHome()
 {
     const QString set = qEnvironmentVariable("XDG_DATA_HOME");

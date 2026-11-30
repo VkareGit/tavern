@@ -5,7 +5,7 @@
 TEMPLATE = subdirs
 
 AREAS = app archiveindex blte bltestream bytereader cli encodingtable fetch fetchbench game generator install installmanifest \
-    killtest launch locations login net plan realbackend releasecheck store unity versionservice
+    killtest launch locations login net plan realbackend releasecheck selfinstall store unity versionservice
 SUBDIRS = synthetic synthetictool $$AREAS
 synthetictool.depends = synthetic
 for(area, AREAS): $${area}.depends = synthetic

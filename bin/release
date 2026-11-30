@@ -12,8 +12,8 @@
 #                                    with or without a tag and on a tree with
 #                                    changes, to try everything before a release
 #   options: --commit REV (with --dry-run: build REV instead of HEAD),
-#            --no-appimage (leave the AppImage out, to try the rest quickly;
-#            not for a release)
+#            --no-appimage, --no-arch (leave the AppImage or the Arch
+#            package out, to try the rest quickly; not for a release)
 #
 # What must agree: VERSION, TAVERN_VERSION in packaging/project.env (the one
 # place the version is written; the program, the Arch recipes and the
@@ -22,15 +22,22 @@
 # vVERSION. The file and the changelog are read from the commit being built,
 # not from the working tree.
 #
-# The files, in build/release/VERSION:
-#   tavern-VERSION.tar.gz            the sources, exactly what
-#                                    `git archive --format=tar.gz
-#                                    --prefix=tavern-VERSION/ vVERSION` gives
-#                                    (git-archive(1)); the AUR recipe's
-#                                    checksum is this file's
-#   Tavern-VERSION-x86_64.AppImage   bin/package-appimage --commit REV
+# The files, in build/release/VERSION, are what a person downloads: an
+# installer, never an archive to unpack.
+#   Tavern-VERSION-x86_64.AppImage   bin/package-appimage --commit REV; run, it
+#                                    offers to install itself (src/selfinstall)
+#   tavern-VERSION-1-x86_64.pkg.tar.zst
+#                                    the Arch package (`sudo pacman -U FILE`),
+#                                    the AUR recipe "tavern" built from REV in a
+#                                    clean Arch system without root
+#                                    (packaging/aur/clean-build --commit REV)
 #   SHA256SUMS                       sha256sum(1) of the two
-#   release-notes.md                 the version's section of CHANGELOG.md
+#   release-notes.md                 "How to install", then the version's
+#                                    section of CHANGELOG.md
+# No source archive of its own: GitHub adds "Source code (zip)" and
+# "Source code (tar.gz)" links to every release by itself, and the AUR
+# recipe builds from that tar.gz (packaging/aur/archive-sum gives its
+# checksum once the tag is published).
 #
 # The release workflow (.github/workflows/release.yml) runs this same script
 # on the tag after it is pushed and attaches these files to the release.
@@ -45,17 +52,19 @@ VERSION=""
 DRY_RUN=0
 COMMIT=""
 APPIMAGE=1
+ARCH=1
 while [ $# -gt 0 ]; do
     case "$1" in
         --dry-run) DRY_RUN=1; shift ;;
         --commit) [ $# -ge 2 ] || fail "--commit needs a revision"; COMMIT="$2"; shift 2 ;;
         --no-appimage) APPIMAGE=0; shift ;;
-        -h|--help) sed -n '2,36p' "$0"; exit 0 ;;
+        --no-arch) ARCH=0; shift ;;
+        -h|--help) sed -n '2,42p' "$0"; exit 0 ;;
         -*) echo "$BY: unknown argument $1" >&2; exit 2 ;;
         *) [ -z "$VERSION" ] || fail "one version only"; VERSION="$1"; shift ;;
     esac
 done
-[ -n "$VERSION" ] || { sed -n '2,36p' "$0"; exit 2; }
+[ -n "$VERSION" ] || { sed -n '2,42p' "$0"; exit 2; }
 # Semantic Versioning's core form (https://semver.org/spec/v2.0.0.html);
 # no pre-release or build part, which pacman would order differently.
 printf '%s\n' "$VERSION" | grep -Eqx '(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)' ||
@@ -113,30 +122,60 @@ workdir_claim --by "$BY" --within "$ROOT/build/release" "$ROOT/build/release/$VE
 workdir_clean --by "$BY" --within "$ROOT/build/release" "$WORKDIR"
 OUT="$WORKDIR"
 
-step "source archive"
-ARCHIVE="tavern-$VERSION.tar.gz"
-# A commit and an annotated tag on it give the same bytes: the archive
-# carries the commit's id and its time, not the tag's (git-archive(1)).
-git -C "$ROOT" archive --format=tar.gz --prefix="tavern-$VERSION/" -o "$OUT/$ARCHIVE" "$REVISION"
-echo "$ARCHIVE: $(du -h "$OUT/$ARCHIVE" | cut -f1), commit $(gzip -dc "$OUT/$ARCHIVE" | git get-tar-commit-id)"
-
+FILES=""
 APPIMAGE_NAME="Tavern-$VERSION-x86_64.AppImage"
 if [ "$APPIMAGE" = 1 ]; then
     step "AppImage (bin/package-appimage --commit $REVISION)"
     "$ROOT/bin/package-appimage" --commit "$REVISION"
     built="$ROOT/build/packaging/$APPIMAGE_NAME"
     [ -f "$built" ] || fail "bin/package-appimage made no $APPIMAGE_NAME"
-    cp "$built" "$OUT/$APPIMAGE_NAME"
-    chmod 755 "$OUT/$APPIMAGE_NAME"
+    cp "$built" "$OUT/$APPIMAGE_NAME.part"
+    chmod 755 "$OUT/$APPIMAGE_NAME.part"
+    mv "$OUT/$APPIMAGE_NAME.part" "$OUT/$APPIMAGE_NAME"
+    FILES="$FILES $APPIMAGE_NAME"
 else
     step "AppImage left out (--no-appimage)"
 fi
 
+# The recipe's pkgrel (packaging/aur/PKGBUILD.in) is 1 for every release.
+PACKAGE_NAME="tavern-$VERSION-1-x86_64.pkg.tar.zst"
+if [ "$ARCH" = 1 ]; then
+    step "Arch package (packaging/aur/clean-build --commit $REVISION tavern)"
+    "$ROOT/packaging/aur/clean-build" --commit "$REVISION" tavern
+    built="$ROOT/build/packaging/aur/packages/$PACKAGE_NAME"
+    [ -f "$built" ] || fail "packaging/aur/clean-build made no $PACKAGE_NAME"
+    cp "$built" "$OUT/$PACKAGE_NAME.part"
+    mv "$OUT/$PACKAGE_NAME.part" "$OUT/$PACKAGE_NAME"
+    FILES="$FILES $PACKAGE_NAME"
+else
+    step "Arch package left out (--no-arch)"
+fi
+
 step "checksums and notes"
-(cd "$OUT" && sha256sum -- "$ARCHIVE" $( [ "$APPIMAGE" = 0 ] || echo "$APPIMAGE_NAME" ) >SHA256SUMS)
+# shellcheck disable=SC2086 # one file name per word; they hold no spaces
+(cd "$OUT" && sha256sum -- $FILES >SHA256SUMS)
 cat "$OUT/SHA256SUMS"
-printf '%s\n' "$notes" >"$OUT/release-notes.md"
-echo "release-notes.md: $(wc -l <"$OUT/release-notes.md") lines from CHANGELOG.md"
+{
+    # Every release starts with how to install it (GitHub shows the notes
+    # above the files).
+    echo "## How to install"
+    echo
+    echo "Download \`$APPIMAGE_NAME\` below, make it executable and run it:"
+    echo
+    echo '```sh'
+    echo "chmod +x $APPIMAGE_NAME"
+    echo "./$APPIMAGE_NAME"
+    echo '```'
+    echo
+    echo "Tavern offers to install itself on your computer (in your home folder, no administrator password) and adds itself to your applications; the downloaded file can be deleted afterwards. On first start it downloads Hearthstone from Blizzard's servers."
+    echo
+    echo "On Arch Linux, install the package instead: \`sudo pacman -U $PACKAGE_NAME\`."
+    echo
+    echo "\`SHA256SUMS\` lists the files' checksums (\`sha256sum -c SHA256SUMS --ignore-missing\`)."
+    echo
+    printf '%s\n' "$notes"
+} >"$OUT/release-notes.md"
+echo "release-notes.md: \"How to install\" and $(printf '%s\n' "$notes" | wc -l) lines from CHANGELOG.md"
 
 step "made build/release/$VERSION"
 ls -l "$OUT" | sed 1d
@@ -147,7 +186,6 @@ if [ "$DRY_RUN" = 1 ]; then
     exit 0
 fi
 
-SUM="$(sed -n "s/  $ARCHIVE\$//p" "$OUT/SHA256SUMS")"
 echo
 echo "Nothing was tagged or pushed. To publish $TAG:"
 echo
@@ -163,10 +201,13 @@ echo "  $URL/releases/tag/$TAG"
 echo "Without the workflow, publish the files built here (GitHub CLI):"
 echo "  gh release create $TAG --verify-tag --title 'Tavern $VERSION' \\"
 echo "      --notes-file build/release/$VERSION/release-notes.md \\"
-echo "      build/release/$VERSION/$ARCHIVE$( [ "$APPIMAGE" = 0 ] || echo " build/release/$VERSION/$APPIMAGE_NAME") \\"
+for file in $FILES; do
+    echo "      build/release/$VERSION/$file \\"
+done
 echo "      build/release/$VERSION/SHA256SUMS"
 echo
-echo "Then point the AUR recipe at the published archive (its SHA-256 is in the"
-echo "release's SHA256SUMS; built here it is $SUM):"
-echo "  packaging/aur/generate --release $VERSION --sha256 SHA256-FROM-THE-RELEASE"
+echo "When the AUR takes the recipe: the sources it builds from are the archive"
+echo "GitHub serves for the tag; its SHA-256 (checked against git archive):"
+echo "  packaging/aur/archive-sum $VERSION"
+echo "  packaging/aur/generate --release $VERSION --sha256 SUM-IT-PRINTS"
 echo "  git commit -m 'Build the AUR package from $VERSION' packaging/aur"

@@ -8,9 +8,10 @@
 # runs.
 #
 @if release
-# Built from the source archive attached to the release v$pkgver (made with
-# git archive by the project's bin/release); the SHA-256 is the one the
-# release's SHA256SUMS lists.
+# Built from the source archive GitHub serves for the tag v$pkgver (its
+# "Source code (tar.gz)", which git archive makes, with the top directory
+# tavern-$pkgver); the SHA-256 is that file's, checked by the project's
+# packaging/aur/archive-sum against git archive of the tag.
 @end
 @if git
 # Built from the newest commit of the git repository. pkgver() and the
@@ -31,7 +32,7 @@ pkgver=@VERSION@
 pkgrel=1
 url='@URL@'
 @if release
-source=("tavern-$pkgver.tar.gz::$url/releases/download/v$pkgver/tavern-$pkgver.tar.gz")
+source=("tavern-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
 sha256sums=('@SHA256@')
 @end
 @if git

@@ -19,7 +19,7 @@ pkgbase = tavern
 	depends = zlib
 	depends = hicolor-icon-theme
 	options = !lto
-	source = tavern-0.1.0.tar.gz::https://github.com/VkareGit/tavern/releases/download/v0.1.0/tavern-0.1.0.tar.gz
+	source = tavern-0.1.0.tar.gz::https://github.com/VkareGit/tavern/archive/refs/tags/v0.1.0.tar.gz
 	sha256sums = SKIP
 
 pkgname = tavern

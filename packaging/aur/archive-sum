@@ -1,0 +1,68 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The SHA-256 the AUR recipe "tavern" needs: that of the source archive
+# GitHub serves for the tag vVERSION ("Source code (tar.gz)",
+# <address>/archive/refs/tags/vVERSION.tar.gz), which the recipe downloads.
+# A release carries no source archive of its own any more (bin/release), so
+# the sum is taken from GitHub's file, and only after its contents are shown
+# to be exactly what `git archive --format=tar --prefix=tavern-VERSION/
+# vVERSION` gives in this checkout (git-archive(1); GitHub makes its
+# archives with git archive, and the uncompressed tar carries the tag's
+# commit id). The compressed bytes are GitHub's own, so their sum cannot be
+# computed here; whether this checkout's `git archive --format=tar.gz` gives
+# the same bytes is said too.
+#
+#   packaging/aur/archive-sum VERSION              download GitHub's archive and check it
+#   packaging/aur/archive-sum VERSION --file FILE  check a file downloaded before
+#
+# Prints SUM and the command that records it:
+#   packaging/aur/generate --release VERSION --sha256 SUM
+# Needs git, gzip, sha256sum, cmp and (without --file) curl.
+set -eu
+
+ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
+BY=packaging/aur/archive-sum
+fail() { echo "$BY: $*" >&2; exit 1; }
+
+VERSION=""
+FILE=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --file) [ $# -ge 2 ] || fail "--file needs a path"; FILE="$2"; shift 2 ;;
+        -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
+        -*) echo "$BY: unknown argument $1" >&2; exit 2 ;;
+        *) [ -z "$VERSION" ] || fail "one version only"; VERSION="$1"; shift ;;
+    esac
+done
+printf '%s\n' "$VERSION" | grep -Eqx '(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)' ||
+    { sed -n '2,20p' "$0"; exit 2; }
+TAG="v$VERSION"
+git -C "$ROOT" rev-parse --verify --quiet "refs/tags/$TAG^{commit}" >/dev/null ||
+    fail "this checkout has no tag $TAG (git fetch --tags)"
+
+SCRATCH="$(mktemp -d "${TMPDIR:-/tmp}/tavern-archive-sum.XXXXXX")"
+trap 'rm -rf "$SCRATCH"' EXIT INT TERM
+if [ -z "$FILE" ]; then
+    URL="$(sed -n 's/^TAVERN_REPOSITORY_URL=//p' "$ROOT/packaging/project.env")"
+    [ -n "$URL" ] || fail "packaging/project.env has no TAVERN_REPOSITORY_URL"
+    FILE="$SCRATCH/github.tar.gz"
+    echo "downloading $URL/archive/refs/tags/$TAG.tar.gz"
+    curl -fsSL --proto '=https' -o "$FILE" "$URL/archive/refs/tags/$TAG.tar.gz" || fail "the download failed"
+fi
+[ -f "$FILE" ] || fail "no file $FILE"
+
+gzip -dc "$FILE" >"$SCRATCH/theirs.tar" || fail "$FILE is not a gzip file"
+git -C "$ROOT" archive --format=tar --prefix="tavern-$VERSION/" "$TAG" >"$SCRATCH/ours.tar"
+cmp -s "$SCRATCH/theirs.tar" "$SCRATCH/ours.tar" ||
+    fail "$FILE does not hold what git archive gives for $TAG (another tag, or a changed one?); no sum is printed"
+SUM="$(sha256sum "$FILE" | cut -d' ' -f1)"
+echo "the archive holds exactly git archive of $TAG (commit $(git get-tar-commit-id <"$SCRATCH/ours.tar"))"
+git -C "$ROOT" archive --format=tar.gz --prefix="tavern-$VERSION/" "$TAG" >"$SCRATCH/ours.tar.gz"
+if cmp -s "$FILE" "$SCRATCH/ours.tar.gz"; then
+    echo "this checkout's git archive --format=tar.gz gives the same bytes"
+else
+    echo "the compressed bytes differ from this checkout's git archive --format=tar.gz (another gzip); the sum is the archive's own"
+fi
+echo "SHA-256 $SUM"
+echo
+echo "  packaging/aur/generate --release $VERSION --sha256 $SUM"

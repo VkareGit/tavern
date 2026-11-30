@@ -113,4 +113,60 @@ if grep -E 'logging in is not available|is not installed|Cannot load library|Cou
     fail "the window logged a missing part"
 fi
 ok "tavern open stayed up offscreen for 8 s with the login library and no missing QML module or plugin"
+
+# The image installs itself (src/selfinstall): run as the downloaded file
+# (the runtime sets APPIMAGE to /opt/Tavern.AppImage), then from the
+# installed copy, then removed by that copy. Without FUSE here every start
+# is --appimage-extract-and-run's way (APPIMAGE_EXTRACT_AND_RUN=1), which
+# the entries then carry too. Everything Tavern may write for it is listed
+# before and after: nothing of it may stay.
+mkdir -p "$HOME/.local/bin"
+mine() {
+    for place in "$HOME/.local" "$XDG_DATA_HOME" "$XDG_STATE_HOME" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME"; do
+        [ ! -e "$place" ] || find "$place" | sort
+    done
+}
+mine >"$HOME/tree-before.txt"
+export PATH="$HOME/.local/bin:$PATH"
+status="$(APPIMAGE_EXTRACT_AND_RUN=1 "$APPIMAGE" self-status --json)" || fail "self-status failed"
+printf '%s' "$status" | grep -q '"offer":"install"' || fail "a downloaded image is not offered to install: $status"
+installed="$(APPIMAGE_EXTRACT_AND_RUN=1 "$APPIMAGE" self-install --json)" || fail "self-install failed: $installed"
+echo "$installed" | head -c 600
+echo
+COPY="$HOME/.local/lib/tavern/Tavern.AppImage"
+[ -x "$COPY" ] || fail "no executable copy at $COPY"
+# (sha256sum: Fedora's base image has no cmp.)
+[ "$(sha256sum <"$COPY")" = "$(sha256sum <"$APPIMAGE")" ] || fail "the copy differs from the image"
+ENTRY="$XDG_DATA_HOME/applications/tavern.desktop"
+[ -f "$ENTRY" ] || fail "no launcher entry $ENTRY"
+grep -q "^Exec=env APPIMAGE_EXTRACT_AND_RUN=1 $COPY\$" "$ENTRY" || fail "the entry does not start the copy: $(grep '^Exec=' "$ENTRY")"
+for icon in 16x16/apps/tavern.png 256x256/apps/tavern.png scalable/apps/tavern.svg; do
+    [ -s "$XDG_DATA_HOME/icons/hicolor/$icon" ] || fail "no icon $icon"
+done
+[ -f "$XDG_DATA_HOME/applications/local.tavern.Login.desktop" ] || fail "no login entry"
+[ "$(readlink "$HOME/.local/bin/tavern")" = "$COPY" ] || fail "no tavern command in ~/.local/bin"
+# Kept for desktop-file-validate on the machine that runs the check (the
+# check systems stay without it).
+mkdir -p "$HOME/check-out"
+cp "$ENTRY" "$HOME/check-out/tavern.desktop"
+cp "$XDG_DATA_HOME/applications/local.tavern.Login.desktop" "$HOME/check-out/local.tavern.Login.desktop"
+ok "self-install: the copy, the launcher entry, $(find "$XDG_DATA_HOME/icons" -type f | wc -l) icons, the login entry and the command"
+
+# The shell function tavern above is the unpacked image; from here on
+# `tavern` is the link in ~/.local/bin.
+unset -f tavern
+version="$(APPIMAGE_EXTRACT_AND_RUN=1 tavern version)" || fail "the installed copy does not start"
+[ "$version" = "$(APPIMAGE_EXTRACT_AND_RUN=1 "$APPIMAGE" version)" ] || fail "the installed copy says '$version'"
+status="$(APPIMAGE_EXTRACT_AND_RUN=1 tavern self-status --json)" || fail "self-status of the copy failed"
+printf '%s' "$status" | grep -q '"kind":"installed-copy"' || fail "the copy does not know it is the installed one: $status"
+printf '%s' "$status" | grep -q '"state":"installed"' || fail "the copy is not installed as recorded: $status"
+ok "the installed copy runs ('tavern' from ~/.local/bin): $version, $(printf '%s' "$status" | sed -n 's/.*"offer":"\([a-z]*\)".*/offer: \1/p')"
+
+removed="$(APPIMAGE_EXTRACT_AND_RUN=1 "$COPY" self-uninstall --json)" || fail "self-uninstall from the copy failed: $removed"
+mine >"$HOME/tree-after.txt"
+if [ "$(cat "$HOME/tree-before.txt")" != "$(cat "$HOME/tree-after.txt")" ]; then
+    echo "before:"; cat "$HOME/tree-before.txt"; echo "after:"; cat "$HOME/tree-after.txt"
+    fail "self-uninstall left something behind or removed something else (above)"
+fi
+ok "self-uninstall from the installed copy left the tree as it was before ($(wc -l <"$HOME/tree-after.txt") entries)"
 echo "ALL CHECKS PASSED on $PRETTY_NAME"

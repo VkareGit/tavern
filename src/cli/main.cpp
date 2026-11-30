@@ -42,6 +42,7 @@
 #include "loginstatus.h"
 #include "realbackend.h"
 #include "releasewatch.h"
+#include "selfinstallcommands.h"
 #include "tokenfile.h"
 #include "version.h"
 #include "weblogin.h"
@@ -342,6 +343,9 @@ int openWindow(int argc, char **argv)
     // Only a Tavern that runs from an AppImage looks for a newer version:
     // nothing else updates it. A package is updated by the system.
     options->releaseChecks = !tavern::login::runningAppImage().isEmpty();
+    // How this Tavern is installed, and the offer to install it from its
+    // AppImage (src/selfinstall).
+    options->selfInstall = true;
     auto shared = std::make_shared<tavern::app::RealBackend::Options>(std::move(*options));
     tavern::app::LoginLibrary *library = login.get();
     return tavern::app::runWindow(
@@ -402,6 +406,7 @@ int main(int argc, char *argv[])
     std::vector<tavern::ExtraCommand> commands;
     for (const auto &list : {tavern::install::installCommands(), tavern::launch::launchCommands(),
                              tavern::locations::folderCommands(), std::span<const tavern::ExtraCommand>(loginCommands),
+                             tavern::selfinstall::selfInstallCommands(),
                              std::span<const tavern::ExtraCommand>(openCommand)})
         commands.insert(commands.end(), list.begin(), list.end());
     return tavern::runCommandLine(prepared.arguments, out, err, commands, runVersionCheck);

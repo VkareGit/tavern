@@ -14,6 +14,8 @@ bin/package-appimage --base ubuntu-26.04   # build on Ubuntu 26.04 instead of De
 packaging/appimage/check FILE [SYSTEM...]   # only the check, of an AppImage built before
 packaging/test-build debian-13       # build with -Werror and run the unit tests inside Debian 13
 packaging/test-build ubuntu-26.04    # the same inside Ubuntu 26.04 (its compiler's defaults)
+packaging/aur/clean-build            # build the AUR recipes in a clean Arch system and check them with namcap
+packaging/ci/try-gate                # the "check" workflow's gate job (bin/check) in a fresh Arch system, here
 ```
 
 No root is needed and nothing is installed on the machine that builds. Why
@@ -28,6 +30,11 @@ an AppImage and not a Flatpak is in "Why not Flatpak" below.
 | `lib/oci.py` | lists the layers of an OCI image (Fedora's container image), each checked against its digest |
 | `lib/build-system.sh` | runs inside a build system as its root: the build's packages (and, for `test-build`, the tests' own) from Debian's or Ubuntu's archive |
 | `test-build` | the whole tree built with warnings as errors and `bin/test` run inside a build system, as an ordinary user |
+| `lib/arch.sh` | a fresh Arch Linux system without root: Arch's official bootstrap tarball (pinned, with its SHA-256) unpacked under `build/packaging/systems`, pacman pointed at a mirror and its keyring made; for `aur/clean-build` and `ci/try-gate` |
+| `aur/generate` | writes the AUR recipes `aur/tavern` and `aur/tavern-git` from `aur/PKGBUILD.in` (`--check`: whether they are up to date) |
+| `aur/clean-build` | builds the AUR recipes in a clean Arch system (only base-devel and their declared dependencies) as an ordinary user, checks them with namcap and runs the built program without a display |
+| `ci/gate-in-arch` | what the "check" workflow runs in an archlinux container: the gate's packages (as root), then `bin/check` as an ordinary user |
+| `ci/try-gate` | the same gate job here, before a push: `ci/gate-in-arch` in a fresh Arch system from `lib/arch.sh`, on a copy of the tree; logs in `build/packaging/ci` |
 | `appimage/build-inside.sh` | runs inside the build system: program, synthetic build for the check, stand-ins, AppDir, linuxdeploy, appimagetool |
 | `appimage/check` | the check on clean systems |
 | `appimage/host-libraries.sh` | installs in a check system the libraries a desktop has and the AppImage leaves out |
@@ -106,13 +113,18 @@ on Qt 6.8.2 (Debian 13) and Qt 6.10.2 (Ubuntu 26.04). `packaging/test-build` put
 DejaVu and Liberation into its systems; `--fonts dejavu|liberation` limits
 fontconfig to one of them.
 
-What `packaging/test-build` still reports there, none of it in the code
-built: a test that reads `/usr/lib/libc.so.6` (Arch's path; Debian and
-Ubuntu keep it in `/usr/lib/x86_64-linux-gnu`), ACLs for uid 65534 and a
-`/tmp` owned by another user (neither exists in the user namespace the
-tests run in), and an environment check that assumes the first line of
-`env` is not the variable sought. On Debian 13 only, one launch test sees
-a missing program end in an exit report instead of a failure to start.
+The tests that assumed this project's own machine pass or skip plainly in
+those systems now: the launch tests find the C library through the loader
+(`dladdr` of `gnu_get_libc_version`) instead of Arch's `/usr/lib/libc.so.6`;
+the test of ACLs for uid 65534 and the test of a `/tmp` owned by another
+user say in one line that the user namespace has neither, and skip; the
+environment check no longer depends on the order `env` prints in; and a
+missing program may end in an exit report with status 255 (Qt 6.8.2) or a
+failure to start (Qt 6.12), which the window shows as the same "Hearthstone
+did not start."
+The folder tests declare the room of every disk (`TAVERN_TEST_FREE_BYTES`,
+`src/locations/foldercheck.h`), so they do not need 14 GB free in the
+temporary directory.
 
 ## Which base
 
@@ -161,12 +173,23 @@ checks that the image carries no system copy of the login's entry and
 that `tavern login --remove-appimage-entry` runs, `tavern status` and
 `tavern install --dry-run` against Blizzard's servers, and `tavern open`
 on Qt's offscreen platform for eight seconds with the login library loaded
-and no missing QML module or plugin. On a glibc older than needed it shows
-that the image fails to start for exactly that reason.
+and no missing QML module or plugin; then the self-install's journey
+(below): `self-status` offers to install, `self-install` from the image
+writes the copy (byte for byte the image), the launcher entry naming it,
+the icons, the login entry and the `tavern` link, the installed copy runs
+(`tavern version`, `self-status` saying it is the installed copy), and
+`self-uninstall` run from that copy leaves the listing of `~/.local` and the
+XDG directories exactly as it was before the install. The two entries are
+checked with `desktop-file-validate` on the machine that runs the check
+(the clean systems stay without desktop-file-utils). On a glibc older than
+needed it shows that the image fails to start for exactly that reason.
 
 Result on 2026-11-30, the image built on Debian 13: all of it passed on
 Debian 13 (glibc 2.41), Ubuntu 24.04.5 LTS (2.39), Ubuntu 26.04.1 LTS
-(2.43) and Fedora 45 (2.44). None of the four is older than the image
+(2.43) and Fedora 45 (2.44), the self-install's journey included (9 icons,
+the copy run through `~/.local/bin/tavern`, 42 entries listed before the
+install and the same 42 after the removal, both entries without a
+complaint from `desktop-file-validate`). None of the four is older than the image
 needs, so the "does not start" path was not shown this time.
 
 What the check cannot show: the game's real graphics and sound path (no
@@ -178,11 +201,91 @@ WebEngine's sandbox under a distribution's restrictions on user namespaces
 (Ubuntu's AppArmor rule for unprivileged user namespaces in particular),
 and mounting through FUSE (the image is run unpacked).
 
+Mounting through FUSE was tried once on the machine that builds (Arch
+Linux, fuse3's setuid `/usr/bin/fusermount3`), on 2026-11-30, with the image
+run as a file, `env -i`, a throwaway `HOME` and XDG directories and Qt's
+offscreen platform: `--appimage-mount` mounted it (`fuse.Tavern-0.1.0-x86_64.AppImage`
+in `/proc/self/mountinfo`, gone after it stopped); `version`, `self-status`,
+`folder --json` and `self-install` ran from the mounted image, the
+installed copy ran (`version`, and `self-status` through the
+`~/.local/bin/tavern` link), its entry passed `desktop-file-validate`, and
+`self-uninstall` from the copy left the home as it was. The runtime looks
+for `fusermount3` or `fusermount` in `$PATH` (or `$FUSERMOUNT_PROG`): with
+neither there, or with `/usr/bin/fusermount3` hidden in a user namespace,
+it prints "Cannot mount AppImage, please check your FUSE setup", points at
+`--appimage-extract` and ends with status 127. `--appimage-extract-and-run`
+works then; `$APPIMAGE` still names the file, and `self-install` through it
+writes entries that start the copy with `APPIMAGE_EXTRACT_AND_RUN=1`
+(Tavern sees that the image's files are not on a FUSE mount).
+
+## The image installs itself
+
+A downloaded AppImage installs nothing by being there. Tavern's image
+installs itself when asked (the first run's "Install Tavern on this
+computer", Settings, or `tavern self-install`; `src/selfinstall/selfinstall.h`),
+in the person's home and without root:
+
+- the copy: `~/.local/lib/tavern/Tavern.AppImage`, written under a
+  temporary name, flushed, compared byte for byte with the running image,
+  mode 0755, then renamed into place. Why there: `~/.local/lib` is the
+  user's counterpart of `/usr/lib` in systemd's file-hierarchy(7), where the
+  package keeps the program (`/usr/lib/tavern`), as `~/.local/bin` is of
+  `/usr/bin`. Not `~/Applications` (no Linux standard names it, and a
+  visible folder invites moving or deleting the file the entries name), not
+  `$XDG_DATA_HOME/tavern-app` (the data directory is for data, and the name
+  is one letter from `$XDG_DATA_HOME/tavern`, where older settings proposed
+  the Tavern folder), and never inside the Tavern folder, which can move or
+  be removed with the game;
+- the launcher entry `$XDG_DATA_HOME/applications/tavern.desktop`: the
+  image's own `usr/share/applications/tavern.desktop` with `Exec` and
+  `TryExec` naming the copy (quoted as the Desktop Entry Specification
+  says, through the same code as the login entry, and prefixed with `env
+  APPIMAGE_EXTRACT_AND_RUN=1` when the image was started that way), and a
+  marker line;
+- the icons from the image's own `usr/share/icons/hicolor` into
+  `$XDG_DATA_HOME/icons/hicolor`;
+- the login's entry and D-Bus service file (below), naming the copy;
+- `~/.local/bin/tavern`, a link to the copy, only when that directory
+  exists and nothing has the name; the result says whether `~/.local/bin`
+  is on `PATH` and which `tavern` a terminal finds first;
+- `$XDG_STATE_HOME/tavern/self-install.json`, the record: every file with
+  its SHA-256 (and the identity of the copy), the link and its target, and
+  the directories the install made. It is written before the first file,
+  so a removal after a kill knows what is Tavern's.
+
+`update-desktop-database` runs on the applications directory when it is
+installed; `gtk-update-icon-cache` only where an `icon-theme.cache` is
+already there (a cache made in the user's hicolor directory would then have
+to be kept current by every program adding an icon). Missing tools are not
+an error.
+
+A newer image run later offers to update the copy: `self-install` replaces
+the copy (the same checks) and keeps everything else. An older image is
+refused unless `--force`. `self-uninstall` removes the record's files only
+while each still has the recorded checksum (or, for the link, target);
+anything changed by hand stays and is named. It works from the copy itself
+(Linux keeps the running file's data until it ends; nothing is read from it
+afterwards). `--remove-game` also removes the Tavern folder's own entries
+(`src/locations/places.h` `isOwnName`; the person's files stay, and the
+folder goes only when it is empty) and Tavern's settings, state and cache
+directories, with the game's lock held, so never while the game runs or
+an install or repair is going on.
+
+With a system package of Tavern installed too, the copy's entries have the
+package's desktop file IDs, so the copy's hide the package's (XDG data
+directory order): the applications menu starts the copy until it is
+removed, and then the package's entries serve again. Nothing of the
+package is touched. It is the login entry's rule (below): the copy whose
+button was pressed last wins.
+
+Kill points (`TAVERN_CRASH_AT`, as the installer's) sit between every step
+of install and removal; `tests/selfinstall` kills at each and shows every
+file as it was or as it is meant to be, and that the same command run
+again finishes.
+
 ## Desktop integration and the login callback
 
-An AppImage installs nothing: no launcher entry, no `tavern` in `PATH`, no
-URL handler. Integration tools (AppImageLauncher, Gear Lever, appimaged)
-install its main entry. Logging in inside the window needs nothing more.
+Logging in inside the window needs nothing more than the image.
 Logging in through the system browser needs the browser to hand
 `blizzard-hearthstone://...` back to Tavern, through the login's desktop
 entry `local.tavern.Login.desktop` (DBusActivatable) and its D-Bus service
@@ -191,9 +294,10 @@ file. A package installs both in system directories with `Exec` naming
 so the image does not carry them at all (an integration tool copying them
 out would install an entry that cannot work).
 
-Instead the program writes them (`src/login/appimageentry.h`): started
-from an image, the login view's **Send browser logins to Tavern** button
-first writes, into the person's data directory,
+Instead the program writes them (`src/login/appimageentry.h`): the
+self-install writes them for the copy, and, started from an image, the
+login view's **Send browser logins to Tavern** button first writes, into
+the person's data directory,
 
 - `$XDG_DATA_HOME/applications/local.tavern.Login.desktop` with
   `Exec="<image>" login --callback %u`, and
@@ -210,6 +314,11 @@ doubled). A path with a line break or a `%` is refused with a plain
 sentence: GIO looks for an entry's program before it undoes `%%` and then
 drops the entry. Started with `APPIMAGE_EXTRACT_AND_RUN=1` (no FUSE),
 both files start the image the same way.
+
+While an installed copy exists, a Tavern run from another image file (a
+newer download run once, or the image that just installed itself) names
+the copy in these files, not itself, so the browser keeps coming back
+through the Tavern that stays (`loginAppImage`).
 
 Which `$APPIMAGE` is believed: the runtime sets it and `$APPDIR` for the
 program and everything it starts, so a terminal or editor shipped as an

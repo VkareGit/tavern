@@ -1,15 +1,19 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # A pushed tag vX.Y.Z becomes a release: bin/release builds its files from
-# the tag (the source archive, the AppImage, SHA256SUMS and the notes from
-# CHANGELOG.md, all checked to agree with packaging/project.env), and the
-# GitHub CLI publishes them on the release page
-# (https://cli.github.com/manual/gh_release_create). bin/release runs the
-# same way locally; only the last step needs the service.
+# the tag (the AppImage, the Arch package, SHA256SUMS and the notes, "How to
+# install" and the version's section of CHANGELOG.md, all checked to agree
+# with packaging/project.env), and the GitHub CLI publishes them on the
+# release page (https://cli.github.com/manual/gh_release_create). No source
+# archive is attached: GitHub adds its own "Source code" links to every
+# release. bin/release runs the same way locally; only the last step needs
+# the service.
 #
 # The AppImage is built as bin/package-appimage builds it everywhere: in a
 # Debian 13 system unpacked under build/ and entered with bubblewrap in a
-# user namespace. A hosted Ubuntu 24.04 runner needs three things for that,
-# which only its administrator (sudo) can give: bubblewrap installed,
+# user namespace; the Arch package as packaging/aur/clean-build builds it, in
+# Arch's bootstrap system entered the same way. A hosted Ubuntu 24.04 runner
+# needs three things for that, which only its administrator (sudo) can give:
+# bubblewrap and newuidmap (uidmap, for unshare --map-auto) installed,
 # unprivileged user namespaces allowed (Ubuntu 24.04 restricts them through
 # AppArmor, kernel.apparmor_restrict_unprivileged_userns), and a range of
 # subordinate ids for the runner's user (/etc/subuid, /etc/subgid).
@@ -37,7 +41,7 @@ jobs:
       - name: Let the runner's user enter its own build systems
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends bubblewrap zstd
+          sudo apt-get install -y --no-install-recommends bubblewrap zstd uidmap
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           user="$(id -un)"
           grep -q "^$user:" /etc/subuid || echo "$user:100000:65536" | sudo tee -a /etc/subuid
@@ -55,4 +59,4 @@ jobs:
           dir="build/release/$version"
           gh release create "$TAG" --verify-tag --title "Tavern $version" \
             --notes-file "$dir/release-notes.md" \
-            "$dir/tavern-$version.tar.gz" "$dir/Tavern-$version-x86_64.AppImage" "$dir/SHA256SUMS"
+            "$dir/Tavern-$version-x86_64.AppImage" "$dir/tavern-$version-1-x86_64.pkg.tar.zst" "$dir/SHA256SUMS"

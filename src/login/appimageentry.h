@@ -79,6 +79,20 @@ inline constexpr char appImageKey[] = "X-Tavern-AppImage";
 // this process (appImageFrom).
 QString runningAppImage();
 
+// Where `tavern self-install` keeps its copy of the image under the home
+// folder `home` (src/selfinstall/selfinstall.h says why there).
+QString installedAppImagePath(const QString &home);
+
+// The image the login's files should name: the installed copy when this
+// Tavern runs from another image (a downloaded file run once more, or the
+// one that just installed itself) and the copy is there, so the browser's
+// login keeps coming back through the Tavern that stays; else
+// runningAppImage(). Empty when this Tavern does not run from an image.
+QString loginAppImage();
+// The same from its inputs: the running image, and the installed copy's
+// path.
+QString loginAppImageFrom(const QString &running, const QString &installed);
+
 // The decision of runningAppImage from its inputs: `image` and `appDir` are
 // $APPIMAGE and $APPDIR, `program` the running executable (/proc/self/exe).
 // The variables are this process's own environment, so whoever could set

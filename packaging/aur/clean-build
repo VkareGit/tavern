@@ -28,8 +28,9 @@
 # generated with it replaced (packaging/aur/generate --out --url
 # file:///srv/tavern): /srv/tavern.git is a bare copy of this checkout with
 # the tree to build as one commit tagged v<version> (made in a scratch clone,
-# never in this checkout), and /srv/tavern/releases/download/v<version>/
-# holds that tag's source archive made the way bin/release makes it. The
+# never in this checkout), and /srv/tavern/archive/refs/tags/v<version>.tar.gz
+# is that tag's source archive, made with git archive as GitHub makes the
+# one it serves at that address (top directory tavern-<version>). The
 # recipes in packaging/aur differ from the ones built only in that address
 # and the archive's checksum.
 #
@@ -84,13 +85,13 @@ PACKAGES="$WORKDIR"
 step "the sources as the public repository would serve them"
 VERSION="$(sed -n 's/^TAVERN_VERSION=//p' "$ROOT/packaging/project.env")"
 [ -n "$VERSION" ] || fail "no TAVERN_VERSION in packaging/project.env"
-mkdir -p "$WORK/srv/tavern/releases/download/v$VERSION"
+mkdir -p "$WORK/srv/tavern/archive/refs/tags"
 SNAP="$WORK/snapshot"
 tree_snapshot "$SNAP" "$COMMIT" "$PATHS"
 git -C "$SNAP" -c user.name="clean build" -c user.email="clean-build@localhost" \
     tag -a -f -m "Tavern $VERSION" "v$VERSION" >/dev/null
 git clone --quiet --bare --no-hardlinks "$SNAP" "$WORK/srv/tavern.git"
-ARCHIVE="$WORK/srv/tavern/releases/download/v$VERSION/tavern-$VERSION.tar.gz"
+ARCHIVE="$WORK/srv/tavern/archive/refs/tags/v$VERSION.tar.gz"
 git -C "$SNAP" archive --format=tar.gz --prefix="tavern-$VERSION/" -o "$ARCHIVE" "v$VERSION"
 SUM="$(sha256_of "$ARCHIVE")"
 echo "$SNAPSHOT_WHAT, as $(git -C "$SNAP" rev-parse --short=12 HEAD) tagged v$VERSION; archive $SUM"
