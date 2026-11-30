@@ -1,0 +1,86 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Makes the README's screenshots again from the window's own tests, so they
+# show the window as it is now.
+#
+#   bin/readme-screenshots              build into build/readme-screenshots, write docs/screenshots/
+#   bin/readme-screenshots --dir DIR    build elsewhere under build/
+#
+# The pictures come from tests/app (layoutOfEveryState, row "en default"):
+# the window offscreen, in English, with the default accent, driven by the
+# fake backend through the states of tests/app/states.json. Every name,
+# number and folder in them is made up there; the login is the tests' own
+# stand-in page, not Battle.net's. The row also runs its layout and contrast
+# checks, so a picture is only copied when they pass.
+#
+# Which state becomes which file is the list below. Each copy is made
+# smaller with oxipng, or else optipng, when one is installed; without either
+# the files are copied as they are.
+set -eu
+
+ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
+DIR="$ROOT/build/readme-screenshots"
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --dir) DIR="$2"; shift 2 ;;
+        -h|--help) sed -n '2,18p' "$0"; exit 0 ;;
+        *) echo "bin/readme-screenshots: unknown argument $1" >&2; exit 2 ;;
+    esac
+done
+case "$DIR" in
+    /*) ;;
+    *) DIR="$PWD/$DIR" ;;
+esac
+OUT="$ROOT/docs/screenshots"
+. "$ROOT/tools/workdir.sh"
+
+# state in tests/app/states.json -> file in docs/screenshots
+SHOTS="ready:main
+installing-40:installing
+first-run:first-run
+settings:settings
+login-page:login"
+
+BUILD_LOG="$(mktemp "$(workdir_temp)/tavern-readme-build.XXXXXX")"
+"$ROOT/bin/build" --dir "$DIR" >"$BUILD_LOG" 2>&1 || {
+    tail -n 30 "$BUILD_LOG" >&2
+    echo "bin/readme-screenshots: the build failed (whole log: $BUILD_LOG)" >&2
+    exit 1
+}
+rm -f "$BUILD_LOG"
+# bin/build has accepted DIR as a work directory under build/; only its own
+# output folder in it is replaced.
+workdir_claim --by bin/readme-screenshots --within "$ROOT/build" --allow-root "$DIR"
+DIR="$WORKDIR"
+workdir_remove --by bin/readme-screenshots --within "$ROOT/build" --allow-root "$DIR" readme-shots
+SHOTDIR="$DIR/readme-shots"
+mkdir -p "$SHOTDIR"
+
+# The project rule: nothing a test starts may open a window on the desktop
+# (tst_app also sets these itself before the application exists).
+unset DISPLAY WAYLAND_DISPLAY QT_QPA_PLATFORMTHEME QT_STYLE_OVERRIDE QT_IM_MODULE
+export QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software
+if ! TAVERN_APP_SCREENSHOTS="$SHOTDIR" "$DIR/tests/app/tst_app" "layoutOfEveryState:en default" >"$SHOTDIR/test.log" 2>&1; then
+    grep -E '^(FAIL|   )' "$SHOTDIR/test.log" >&2 || tail -n 30 "$SHOTDIR/test.log" >&2
+    echo "bin/readme-screenshots: the window's test failed; nothing was copied (log: $SHOTDIR/test.log)" >&2
+    exit 1
+fi
+
+if command -v oxipng >/dev/null 2>&1; then
+    shrink() { oxipng --quiet --opt 4 --strip safe "$1"; }
+elif command -v optipng >/dev/null 2>&1; then
+    shrink() { optipng -quiet -o5 -strip all "$1"; }
+else
+    shrink() { :; }
+    echo "bin/readme-screenshots: neither oxipng nor optipng is installed; copying the images as they are"
+fi
+
+mkdir -p "$OUT"
+printf '%s\n' "$SHOTS" | while IFS=: read -r state file; do
+    source="$SHOTDIR/en-default-$state.png"
+    [ -f "$source" ] || { echo "bin/readme-screenshots: the test wrote no $source" >&2; exit 1; }
+    cp "$source" "$OUT/$file.png.new"
+    shrink "$OUT/$file.png.new"
+    mv "$OUT/$file.png.new" "$OUT/$file.png"
+    echo "docs/screenshots/$file.png  <- state $state ($(wc -c <"$OUT/$file.png") bytes)"
+done

@@ -27,20 +27,13 @@ path = ["packaging/aur/tavern/**", "packaging/aur/tavern-git/**"]
 SPDX-FileCopyrightText = "2026 Pawel Smietana"
 SPDX-License-Identifier = "0BSD"
 
-# Not the project's: small pieces of Unity's own data, kept so the offline
-# tests can read the real formats. api-6000.3.11f1.json is the answer of
-# Unity's public release API for version 6000.3.11f1
-# (https://services.api.unity.com/unity/editor/release/v1/releases?version=6000.3.11f1);
-# xar-head.bin, xar-toc.xml and cpio-head.cpio are the header, the table of
-# contents and the first entries of the payload of the "Linux Build Support
-# (Mono)" module package of that version, as Unity's download service serves
-# it (src/unity/releaseapi.h, tests/unity/tst_unity.cpp). Unity grants no
-# licence for them; see LICENSES/LicenseRef-Unity-Excerpt.txt.
+# The README's screenshots: the project's own window, drawn by its own tests
+# with made-up data (bin/readme-screenshots), with the illustration from
+# design/. Named here so that is said, not only implied by the table above.
 [[annotations]]
-path = "tests/unity/data/**"
-precedence = "override"
-SPDX-FileCopyrightText = "Unity Technologies"
-SPDX-License-Identifier = "LicenseRef-Unity-Excerpt"
+path = "docs/screenshots/**"
+SPDX-FileCopyrightText = "2026 Pawel Smietana"
+SPDX-License-Identifier = "GPL-3.0-or-later"
 
 # Files that mention an SPDX line in their text, not as their own header
 # (a generator that writes the line into the C sources it makes); their

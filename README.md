@@ -1,18 +1,209 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Tavern
 
-Tavern is a small desktop program for playing Hearthstone on a Linux machine.
-It fetches the game, keeps it current, signs you in and presses Play for you;
-there is no Battle.net client and no Windows compatibility layer involved.
+Tavern installs, updates and starts Hearthstone on Linux, without the
+Battle.net client and without Wine or Proton. It downloads the game from
+Blizzard's servers, logs you in to Battle.net in its own window and starts
+the game with a native Linux Unity player.
 
-It is a personal project. Blizzard has nothing to do with it and does not
-support it.
+![Tavern's main window, ready to play](docs/screenshots/main.png)
 
-Where it stands today: everything below works from the window and from the
-command line (`tavern` opens the window; every other command runs without a
-display).
+**Status: version 0.1.0.** Installing, updating, logging in and playing
+work. The in-game shop does not: it is closed, also for gold (see
+[What Tavern is not](#what-tavern-is-not)). The Arch package has been used
+on one machine, the author's. The AppImage has been started and checked on
+clean Debian 13, Ubuntu 24.04, Ubuntu 26.04 and Fedora 45 systems without
+a display or a GPU, so a real game session has not been seen on those
+([packaging/README.md](packaging/README.md), "Which systems").
+
+- [Install](#install)
+- [First run](#first-run)
+- [What Tavern is not](#what-tavern-is-not)
+- [Privacy and security](#privacy-and-security)
+- [How it works](#how-it-works)
+- Further down, for reference: [commands](#commands),
+  [where Tavern keeps things](#where-tavern-keeps-things),
+  [logging in](#logging-in), [packages](#packages), [layout](#layout),
+  [building and checking](#building-and-checking),
+  [releases](#releases), [licence](#licence)
+
+## Install
+
+Tavern runs on x86-64 Linux.
+
+### Arch Linux: AUR (once published)
+
+Two recipes, `tavern` (the latest release) and `tavern-git` (the newest
+commit), built from `packaging/aur`. With an AUR helper:
+
+```sh
+yay -S tavern
+```
+
+### Other distributions: AppImage
+
+Each release on the repository's Releases page has
+`Tavern-<version>-x86_64.AppImage`, a single file that carries Tavern and
+its Qt, and `SHA256SUMS`:
+
+```sh
+sha256sum -c --ignore-missing SHA256SUMS
+chmod +x Tavern-0.1.0-x86_64.AppImage
+./Tavern-0.1.0-x86_64.AppImage                 # the window
+./Tavern-0.1.0-x86_64.AppImage status          # any command, without a display
+```
+
+It needs from the system: glibc 2.39 or newer and a C++ library from GCC 13
+or newer (Debian 13, Ubuntu 24.04 and anything newer), a graphics driver
+with OpenGL, the libraries every desktop has (X11 or Wayland client
+libraries, fontconfig, freetype, ALSA), and FUSE to mount itself, or
+`--appimage-extract-and-run` without it. It installs no launcher entry by
+itself; see [Packages](#packages) for that and for its once-a-day look for
+a newer version.
+
+### From source
+
+On Arch or Omarchy:
+
+```sh
+git clone https://github.com/VkareGit/tavern.git
+cd tavern
+bin/install                # build the package, check it, install it with pacman
+```
+
+`bin/install` builds `tavern-<version>-1-x86_64.pkg.tar.zst` with
+`makepkg`, checks what is in it, and runs `sudo pacman -U` on it: that is
+the one place it asks for your password. `bin/install --no-install` stops
+before pacman.
+
+Elsewhere, `bin/build` builds into `build/`; the program is `build/tavern`
+and its stand-in libraries are `build/stubs`. Building needs:
+
+- Qt 6.8 or newer: Base, Declarative, Wayland and WebEngine, with `qmake6`
+  (built and tested with Qt 6.8.2 on Debian 13, 6.10.2 on Ubuntu 26.04
+  and 6.12 on Arch);
+- a C++20 compiler and `make` (GCC 14 is the oldest that has built it);
+- OpenSSL's libcrypto and zlib;
+- Python 3.11 or newer and a C compiler, for the stand-in libraries.
+
+## First run
+
+1. **Choose the Tavern folder.** The first window asks where Tavern keeps
+   the game; `~/.local/share/tavern` is proposed. The game takes about
+   13.2 GB once installed, and the first install needs about 0.8 GB more
+   while it downloads (the files in flight and Unity's 81 MB player
+   package), so about 14 GB free on that disk. Tavern says plainly when a
+   folder will not do (too little room, no permission to write, your home
+   folder itself, a folder full of other files) and offers a folder inside
+   it instead.
+
+   ![The first run: choosing the Tavern folder](docs/screenshots/first-run.png)
+
+2. **Install.** Tavern downloads the game and shows how far it is. It can be
+   stopped at any moment: the next start goes on where it stopped.
+
+   ![Installing, with progress](docs/screenshots/installing.png)
+
+3. **Log in.** "Log in" shows Battle.net's own login page inside the window
+   (below, the tests' stand-in page); "Log in with the system browser"
+   opens it in your browser instead. You can log in while the download
+   runs. You need your own Battle.net account.
+
+   ![Logging in](docs/screenshots/login.png)
+
+4. **Play.** Tavern checks once more that the game is complete and current,
+   then starts it. Settings hold the region, the game's language, its
+   display, graphics and sound options, a command to start the game through
+   (for example `gamescope`), and a button that opens the Battle.net shop.
+
+   ![Settings](docs/screenshots/settings.png)
+
+## What Tavern is not
+
+- It is not affiliated with Blizzard Entertainment. Hearthstone and
+  Battle.net are trademarks of Blizzard Entertainment, Inc.; this project
+  is not endorsed by Blizzard.
+- It ships no game files. The game is downloaded from Blizzard's servers by
+  your own machine, and neither the program nor this repository contains
+  any of it.
+- It needs your own Battle.net account; it does not get around a login or
+  a purchase.
+- The in-game shop is closed in Tavern, also for purchases with gold,
+  because the game's shop needs Blizzard's macOS-only commerce library;
+  what you buy in the Battle.net shop, on a phone or on Windows shows up in
+  the game.
+- Blizzard has not authorised Tavern. Using a third-party launcher is at
+  your own risk under Blizzard's terms of use.
+
+## Privacy and security
+
+**The saved login.** After you log in, Tavern keeps only the login token
+Battle.net hands back, in `.hearthstone.tavern-token` in the Tavern folder,
+a file only your user can read (mode 0600). It is encrypted the way the game
+expects to read it, with a key made from your user name and a constant in
+the game: that keeps it from being read at a glance, not from anyone who can
+read your files. Treat it like a password. "Log out" (or `tavern logout`)
+deletes it. The login page runs in a private session that keeps nothing on
+disk, and Tavern's code sees only the addresses the page goes to, never
+what you type.
+
+**What Tavern contacts.**
+
+- Blizzard's version service (`https://<region>.version.battle.net`), over
+  HTTPS, to learn which build is current, and Blizzard's download servers
+  (CDN) for the game's files. The files come over plain HTTP, as Blizzard
+  serves them; each is checked before it is used against Blizzard's
+  checksums, which follow from what the version service sent over HTTPS.
+- Unity's release API (`https://services.api.unity.com`) and the download
+  address it names (`download.unity3d.com`), for the Linux player, only
+  when the game needs a Unity version Tavern has not installed yet.
+- Battle.net's login page and the sign-in providers it offers (Google,
+  Apple and others), only while you log in.
+- GitHub's API, only from an AppImage: at most once a day, to ask whether a
+  newer Tavern is out. The request carries no cookie and no login, and
+  names neither you nor your install, only Tavern's version. Settings, About, "Tell me when a new version
+  of Tavern is out" turns it off. A Tavern that is not started from an
+  AppImage never asks.
+
+Nothing else is sent. Addresses such as the Battle.net shop or a release
+page open in your browser only when you press their button. The game
+itself, once started, talks to Blizzard as it does on any other system;
+the stand-in libraries answer its questions as the macOS ones would (for
+example free disk space and memory, which the game reports to Blizzard).
+
+## How it works
+
+Blizzard publishes Hearthstone for macOS as a Unity game whose program is
+the same on every platform. Tavern installs the macOS build's data, adds the
+Linux Unity player of exactly the version the game was built with, and puts
+small generated libraries where the game expects macOS ones.
+
+1. Tavern asks Blizzard which build is current for your region and reads
+   that build's file list. Out of the 47 000 entries it picks the ones a
+   desktop install in your language needs.
+2. Each file is downloaded, decoded and compared with the checksum Blizzard
+   publishes for it. Nothing is placed in the game folder until it matches.
+   An install or update is one transaction: the new version is put together
+   beside the old one and swapped in with a single rename, so an
+   interrupted update leaves the previous version playable.
+3. The game's files say which Unity version they need. Tavern gets the
+   matching Linux player from Unity's own download service (an 81 MB
+   package) and checks it the same way.
+4. The game calls a handful of libraries that only exist on a Mac. Tavern
+   generates stand-ins for them from the list of functions the game
+   actually calls (`stubs/`), and regenerates them when that list changes.
+5. Logging in happens on Battle.net's page inside the window. Tavern keeps
+   only the token Battle.net hands back, stored the way the game reads it.
+6. Play checks once more that the install is sound and current, then starts
+   the game in its own home folder so it does not write into yours.
+
+The sections below are reference: every command, where each file lives,
+how the packages are built, and how the project is checked and released.
 
 ## Commands
+
+`tavern` alone opens the window; every other command runs without a
+display, and each takes `--json`.
 
 ```sh
 tavern                      # open the window (the first time it asks where the game goes)
@@ -30,7 +221,7 @@ tavern login --status       # whether a login is saved and can be read for you (
 tavern logout               # remove the saved Battle.net login
 tavern store status         # what the download store holds (also prune, verify)
 tavern version --check      # whether a newer Tavern is out (exit 0 this is the newest, 3 newer, 1 could not check)
-tavern help                 # every command with its options; --json works for all
+tavern help                 # every command with its options
 ```
 
 Every command finds the game, its home and the download store in the Tavern
@@ -54,95 +245,6 @@ and while files are checked, how many were compared by size and time and how
 many bytes were read to compare them with Blizzard's checksums (with `--json`,
 `progress` events of phase `fetch`, `check` or `hash`). The window shows the
 same in its progress card.
-
-## Install
-
-Each release (see "Releases") has an AppImage for any x86-64 distribution
-with glibc 2.39 or newer, the source archive and their SHA-256 sums on its
-release page. On Arch there are two AUR recipes in `packaging/aur`:
-`tavern` builds a release's source archive and `tavern-git` the newest
-commit; both build the same way as the package below.
-
-On Arch or Omarchy, from this checkout:
-
-```sh
-bin/install                # build the package, check it, install it with pacman
-```
-
-It builds `tavern-<version>-1-x86_64.pkg.tar.zst` with `makepkg` (about a
-minute), lists what is in it, runs the unpacked program without a display
-(`tavern version`, `tavern help`, `tavern status --offline`), validates the
-desktop entry, and then runs `sudo pacman -U` on the package and its `-debug`
-package: that is the one place it asks for your password (and `makepkg -s`
-asks too if a dependency is missing). Everything it writes stays in
-`build/makepkg/`. Run it again after any change; the new package replaces
-the old one. `bin/install --no-install` stops before pacman and needs no
-password.
-
-Then start Tavern from the app launcher (Super + Space, "Tavern") or run
-`tavern` in a terminal; the headless commands work the same as from the
-checkout.
-
-The package installs:
-
-| Path | What |
-| --- | --- |
-| `/usr/bin/tavern` | a link to `/usr/lib/tavern/tavern` |
-| `/usr/lib/tavern/tavern` | the program |
-| `/usr/lib/tavern/libtavern-login.so` | the login page's part of the program, loaded only when the window logs in |
-| `/usr/lib/tavern/stubs/` | the stand-in libraries, built when the package is |
-| `/usr/share/applications/tavern.desktop` | the launcher entry |
-| `/usr/share/applications/local.tavern.Login.desktop` | the entry that hands a login finished in the browser back to Tavern (see "Logging in") |
-| `/usr/share/dbus-1/services/local.tavern.Login.service` | the same through D-Bus activation |
-| `/usr/share/icons/hicolor/*/apps/tavern*` | the icon and its symbolic form (`design/icon`) |
-| `/usr/share/licenses/tavern/LICENSE` | the licence |
-
-`sudo pacman -R tavern tavern-debug` removes only those files and the debug
-symbols. It leaves everything that is yours, listed in the next section: the
-Tavern folder you chose on the first run (`~/.local/share/tavern` unless you
-chose another; `tavern folder` prints it), which holds the game, its own
-home, the saved login and the download store; the small settings file in
-`~/.config/tavern`; and, if you logged in through the window, the record of
-the login's field names in `~/.local/state/tavern`. Delete the Tavern folder
-and those two directories by hand to remove Tavern completely (the folder
-holds many gigabytes and the login token). An upgrade (`bin/install` again)
-keeps them too.
-
-### Other distributions
-
-For other x86-64 distributions with glibc 2.39 or newer (checked on Debian
-13, Ubuntu 24.04 and 26.04, and Fedora 45) there is an AppImage, a single
-file that carries Tavern with its Qt and uses the machine's own C library,
-drivers and sound:
-
-```sh
-bin/package-appimage           # build build/packaging/Tavern-<version>-x86_64.AppImage
-bin/package-appimage --check   # and check it on clean Debian 13, Ubuntu 24.04 and 26.04, Fedora 45
-```
-
-It needs no root: the build runs inside a Debian 13 base image unpacked
-under `build/packaging` (`--base ubuntu-26.04` for a newer Qt WebEngine on
-glibc 2.43 or newer) and every tool is a pinned, checksummed download.
-Run the file itself (`./Tavern-0.1.0-x86_64.AppImage`, or with a command:
-`./Tavern-0.1.0-x86_64.AppImage status`). It installs no launcher entry by
-itself. For logging in through the system browser, the login view's "Send
-browser logins to Tavern" button writes the login's entry and D-Bus service
-file with the image's path into your data folder, and offers to again when
-the image has moved; `tavern login --remove-appimage-entry` removes them.
-Logging in inside the window needs none of it. `packaging/README.md` has
-how it is built, which systems it runs on and what the check cannot show.
-
-An AppImage does not update itself, so a Tavern started from one asks the
-project's page on GitHub once a day, never in its first seconds and never
-while it downloads or checks the game, whether a newer version is out. The
-request names neither you nor your install. When there is one, the
-main window shows a quiet line with "Get Tavern X.Y.Z", which opens the
-release page in your browser, and "Not now", which hides it until the next
-version. A failed check says nothing and is tried again a day later (then
-less often). Settings, About: "Tell me when a new version of Tavern is out"
-turns it off. A Tavern installed as a package never asks: the system's
-package manager updates it. `tavern version --check` asks once, for any
-install.
 
 ## Where Tavern keeps things
 
@@ -243,27 +345,6 @@ Each place in the folder can still be named on its own (`--game-dir`,
 `--home`, `--store`, and for `tavern open` too), which tests and test
 installs use; `--folder DIR` uses another Tavern folder for one run.
 
-## What happens when you press Install and Play
-
-1. Tavern asks Blizzard which build is current for your region and reads
-   that build's file list. Out of the 47 000 entries it picks the ones a
-   desktop install in your language needs.
-2. Each file is downloaded, decoded and compared with the checksum Blizzard
-   publishes for it. Nothing is placed in the game folder until it matches.
-   The new version is put together beside the old one and swapped in with a
-   single rename, so an interrupted update leaves the previous version
-   playable.
-3. The game is built with the Unity engine, and its files say which engine
-   version they need. Tavern gets the matching Linux player from Unity's own
-   download service (an 81 MB module) and checks it the same way.
-4. The game expects a handful of system libraries that only exist on a Mac.
-   Tavern generates small replacements from the list of functions the game
-   actually asks for, and regenerates them when that list changes.
-5. Signing in happens on Blizzard's page inside the window. Tavern keeps only
-   the sign-in token Blizzard hands back, stored the way the game reads it.
-6. Play checks once more that the install is sound and current, then starts
-   the game in its own home folder so it does not write into yours.
-
 ## Logging in
 
 The window's Log in button shows Blizzard's own login page inside Tavern.
@@ -302,13 +383,95 @@ waits for the browser; "Send browser logins to Tavern" fixes it, as does
 xdg-mime default local.tavern.Login.desktop x-scheme-handler/blizzard-hearthstone x-scheme-handler/wtcg
 ```
 
+## Packages
+
+### The Arch package
+
+`bin/install` builds `tavern-<version>-1-x86_64.pkg.tar.zst` with `makepkg`
+(about a minute), lists what is in it, runs the unpacked program without a display
+(`tavern version`, `tavern help`, `tavern status --offline`), validates the
+desktop entry, and then runs `sudo pacman -U` on the package and its `-debug`
+package: that is the one place it asks for your password (and `makepkg -s`
+asks too if a dependency is missing). Everything it writes stays in
+`build/makepkg/`. Run it again after any change; the new package replaces
+the old one. `bin/install --no-install` stops before pacman and needs no
+password.
+
+Then start Tavern from the app launcher (Super + Space, "Tavern") or run
+`tavern` in a terminal; the headless commands work the same as from the
+checkout.
+
+The package installs:
+
+| Path | What |
+| --- | --- |
+| `/usr/bin/tavern` | a link to `/usr/lib/tavern/tavern` |
+| `/usr/lib/tavern/tavern` | the program |
+| `/usr/lib/tavern/libtavern-login.so` | the login page's part of the program, loaded only when the window logs in |
+| `/usr/lib/tavern/stubs/` | the stand-in libraries, built when the package is |
+| `/usr/share/applications/tavern.desktop` | the launcher entry |
+| `/usr/share/applications/local.tavern.Login.desktop` | the entry that hands a login finished in the browser back to Tavern (see "Logging in") |
+| `/usr/share/dbus-1/services/local.tavern.Login.service` | the same through D-Bus activation |
+| `/usr/share/icons/hicolor/*/apps/tavern*` | the icon and its symbolic form (`design/icon`) |
+| `/usr/share/licenses/tavern/LICENSE` | the licence |
+
+`sudo pacman -R tavern tavern-debug` removes only those files and the debug
+symbols. It leaves everything that is yours, listed in
+[Where Tavern keeps things](#where-tavern-keeps-things): the
+Tavern folder you chose on the first run (`~/.local/share/tavern` unless you
+chose another; `tavern folder` prints it), which holds the game, its own
+home, the saved login and the download store; the small settings file in
+`~/.config/tavern`; and, if you logged in through the window, the record of
+the login's field names in `~/.local/state/tavern`. Delete the Tavern folder
+and those two directories by hand to remove Tavern completely (the folder
+holds many gigabytes and the login token). An upgrade (`bin/install` again)
+keeps them too.
+
+### The AppImage
+
+For other x86-64 distributions with glibc 2.39 or newer (started and
+checked without a display on clean Debian 13, Ubuntu 24.04 and 26.04, and
+Fedora 45) there is an AppImage, a single file that carries Tavern with its
+Qt and uses the machine's own C library, drivers and sound. To build one:
+
+```sh
+bin/package-appimage           # build build/packaging/Tavern-<version>-x86_64.AppImage
+bin/package-appimage --check   # and check it on clean Debian 13, Ubuntu 24.04 and 26.04, Fedora 45
+```
+
+It needs no root: the build runs inside a Debian 13 base image unpacked
+under `build/packaging` (`--base ubuntu-26.04` for a newer Qt WebEngine on
+glibc 2.43 or newer) and every tool is a pinned, checksummed download.
+Run the file itself (`./Tavern-0.1.0-x86_64.AppImage`, or with a command:
+`./Tavern-0.1.0-x86_64.AppImage status`). It installs no launcher entry by
+itself. For logging in through the system browser, the login view's "Send
+browser logins to Tavern" button writes the login's entry and D-Bus service
+file with the image's path into your data folder, and offers to again when
+the image has moved; `tavern login --remove-appimage-entry` removes them.
+Logging in inside the window needs none of it. `packaging/README.md` has
+how it is built, which systems it runs on and what the check cannot show.
+
+An AppImage does not update itself, so a Tavern started from one asks the
+project's page on GitHub once a day, never in its first seconds and never
+while it downloads or checks the game, whether a newer version is out. The
+request names neither you nor your install. When there is one, the
+main window shows a quiet line with "Get Tavern X.Y.Z", which opens the
+release page in your browser, and "Not now", which hides it until the next
+version. A failed check says nothing and is tried again a day later (then
+less often). Settings, About: "Tell me when a new version of Tavern is out"
+turns it off. A Tavern installed as a package never asks: the system's
+package manager updates it. `tavern version --check` asks once, for any
+install.
+
 ## Layout
 
 | Path | Contents |
 | --- | --- |
-| `bin/` | scripts: `build`, `test`, `check`, `fuzz`, `install`, `compare-install`, `reference-manifest`, `record-fixtures`, `watch-game-version` |
+| `bin/` | scripts: `build`, `test`, `check`, `fuzz`, `install`, `package-appimage`, `release`, `readme-screenshots`, `compare-install`, `reference-manifest`, `record-fixtures`, `watch-game-version` |
 | `pkgbuild/` | the Arch package: `PKGBUILD` and `tavern.desktop` |
-| `packaging/` | the AppImage for other distributions: pinned downloads, build and check scripts (`bin/package-appimage`) |
+| `packaging/` | the AppImage for other distributions: pinned downloads, build and check scripts (`bin/package-appimage`); the AUR recipes (`packaging/aur`); the version and the project's address (`packaging/project.env`) |
+| `.github/workflows/` | the gate on every push and pull request, and the release of a tag |
+| `docs/screenshots/` | the README's pictures, made by `bin/readme-screenshots` |
 | `design/` | the icon set and the illustrations, drawn for Tavern |
 | `tavern.pro` | top-level qmake project: the engine, the command line, the tests |
 | `common.pri`, `.qmake.conf` | settings every project shares: C++20, warnings as errors, sanitizer switch |
@@ -326,7 +489,7 @@ xdg-mime default local.tavern.Login.desktop x-scheme-handler/blizzard-hearthston
 | `tests/workdir/` | `run`: every script and test program refuses to empty a directory that is not its own |
 | `tools/` | helpers of the scripts: `workdir.py` and `workdir.sh` (the work-directory check), the referee, the fake patch service |
 | `reference/` | copy of a working install and the Unity player (not in git) |
-| `build/` | everything the build writes (not in git), and the recordings of Blizzard's servers in `build/recordings/` |
+| `build/` | everything the build writes (not in git), and the recordings of Blizzard's and Unity's servers in `build/recordings/` |
 
 The code departs from the flat `src/` of the Omarchy app layout in one way:
 each area is a static library (the engine in `src/engine/`, the others beside
@@ -337,8 +500,8 @@ second time.
 
 ## Building and checking
 
-Needs `qmake6` (Qt 6), `make` and `g++`; `clang++` with libFuzzer for the
-fuzz stage of the gate.
+Needs what [From source](#from-source) lists; `clang++` with libFuzzer for
+the fuzz stage of the gate.
 
 ```sh
 bin/build                  # build into build/; the program is build/tavern
@@ -393,7 +556,12 @@ install's file list beside them. With a recording present, every test that
 holds for any build runs on it too, and the checks that hold the
 hand-checked numbers of the recorded build `37.0.2.256589.255790-eu` run;
 without one they skip with one line that says what they need, and
-`bin/check` lists every skip under its summary.
+`bin/check` lists every skip under its summary. Unity's excerpts (its
+release API's answer and the first bytes, table of contents and payload
+head of the player package for 6000.3.11f1) are recorded the same way, by
+`tests/unity/record-excerpts` into `build/recordings/unity/`; the Unity
+tests and fuzz seeds otherwise run on packages generated in the same shape
+(`tests/unity/testpackages.h`).
 
 ### Stand-ins
 
@@ -413,9 +581,9 @@ game version (`--game-test` runs it every time).
 
 ## Releases
 
-A release is a tag `vX.Y.Z` and its page,
-`https://github.com/VkareGit/tavern/releases/tag/vX.Y.Z`. That address and
-the version are written in one place, `packaging/project.env`: the program
+A release is a tag `vX.Y.Z` and its page, `<address>/releases/tag/vX.Y.Z`
+under the repository's address. That address and the version are written
+in one place, `packaging/project.env`: the program
 (`tavern version`, through `common.pri`), the Arch recipes, the AppImage's
 name and the release scripts all read it there. What changed in each
 release is in `CHANGELOG.md`.
@@ -446,6 +614,7 @@ VERSION --sha256 SUM` records it in a commit after the release.
 bin/record-fixtures        # record what Blizzard's servers send for the current build, into build/recordings
 bin/watch-game-version     # ask Blizzard for the current version; record a new one and run every parser and the plan on it
 bin/reference-manifest     # list the reference install with sizes and MD5 sums, beside the recordings
+bin/readme-screenshots     # make docs/screenshots/ again from the window's tests (English, default accent, made-up data)
 ```
 
 `tools/systemd/` holds a user service and timer that run
@@ -474,10 +643,11 @@ What Tavern is built on, all compatible with GPL-3.0:
 None of these is copied into this repository; the package depends on the
 system's libraries. The game comes straight from Blizzard's servers; neither
 the program nor the repository ships any of it. The repository holds no
-file of the game and no bytes recorded from Blizzard's servers, in its
-current tree or in its history. The offline tests run on synthetic
-builds of a made-up game (`tests/synthetic`), and recordings of Blizzard's
-servers stay on the machine that made them (`build/recordings`).
+file of the game and no bytes recorded from Blizzard's or Unity's servers,
+in its current tree or in its history. The offline tests run on synthetic
+builds of a made-up game (`tests/synthetic`) and generated Unity packages
+(`tests/unity`), and recordings of either server stay on the machine that
+made them (`build/recordings`).
 
 The repository does hold facts about the game, read from it or measured,
 which Tavern needs to work with it: `tools/referee/recorded.json` (for 13
@@ -488,7 +658,5 @@ signatures of the native functions the game's managed code calls, from
 which the stand-ins are generated), `tools/game_options_keys.json` (names,
 defaults and ranges of the options Tavern writes to the game's
 `options.txt`) and constants in the code (the login file's cipher,
-measured sizes). It also holds data for the offline tests that is not
-Tavern's: `tests/unity/data/` keeps an answer of Unity's release API and the
-first bytes and the table of contents of Unity's Linux player package.
+measured sizes).
 
