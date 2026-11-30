@@ -1669,7 +1669,10 @@ struct Mover {
         // The new folder as the old one was: its group, access lists and
         // user attributes, permission bits and times (the entries that went
         // changed the old one's).
-        static_cast<void>(::fchown(staging.get(), uid_t(-1), root.st_gid));
+        if (::fchown(staging.get(), uid_t(-1), root.st_gid) != 0) {
+            // The new folder keeps the group it was made with (a group this
+            // user is not in cannot be given); nothing else depends on it.
+        }
         if (const tree::Outcome carried = tree::copyAttributes(fromFd.get(), staging.get(), stagingShown); !carried.ok())
             return rollBack(QStringLiteral("io"), carried.error);
         const struct timespec times[2] = {root.st_atim, root.st_mtim};
