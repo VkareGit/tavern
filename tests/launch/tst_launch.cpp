@@ -53,7 +53,9 @@
 #include <thread>
 #include <vector>
 
+#include <dlfcn.h>
 #include <fcntl.h>
+#include <gnu/libc-version.h>
 #include <sys/file.h>
 #include <functional>
 #include <sched.h>
@@ -170,6 +172,18 @@ LaunchSpec fakeSpec(const QString &root, const QByteArray &script, const QString
     if (!prepared)
         qFatal("prepareLaunch failed: %s", qPrintable(prepared.failure().message));
     return *spec;
+}
+
+// The C library this test runs with, wherever the system keeps it
+// (/usr/lib on Arch, /lib/x86_64-linux-gnu on Debian and Ubuntu): the file
+// that holds gnu_get_libc_version(3), as the loader names it (dladdr(3),
+// https://man7.org/linux/man-pages/man3/dladdr.3.html).
+QString cLibraryPath()
+{
+    Dl_info info{};
+    if (::dladdr(reinterpret_cast<const void *>(&gnu_get_libc_version), &info) == 0 || !info.dli_fname)
+        return {};
+    return QFileInfo(QFile::decodeName(info.dli_fname)).canonicalFilePath();
 }
 
 bool processExists(qint64 pid)
@@ -691,15 +705,28 @@ private slots:
         QVERIFY(run.exit->runtimeMs < earlyExitMs);
     }
 
+    // A program that is not there never runs. Qt says so in one of two
+    // ways: a failure to start (measured with Qt 6.12), or a child that ends
+    // at once with status 255 (measured with Qt 6.8.2 on Debian 13). The
+    // window turns both into the same Launch error ("Hearthstone did not start.";
+    // src/app/realbackend.cpp, failedToStart and gameEnded), so either is
+    // right; a run of the game is not.
     void aMissingProgramFailsToStart()
     {
         QTemporaryDir root;
         LaunchSpec spec = fakeSpec(root.path(), "exit 0\n");
         QFile::remove(spec.program);
         const Run run = runProcess(spec);
-        QVERIFY(!run.exit);
-        QVERIFY(run.startFailure);
-        QCOMPARE(run.startFailure->kind, LaunchError::StartFailed);
+        QVERIFY(run.exit || run.startFailure);
+        if (run.startFailure) {
+            qInfo("Qt reported a failure to start: %s", qPrintable(run.startFailure->message));
+            QVERIFY(!run.exit);
+            QCOMPARE(run.startFailure->kind, LaunchError::StartFailed);
+        } else {
+            qInfo("Qt reported an exit after %lld ms with status %d", run.exit->runtimeMs, run.exit->exitCode);
+            QCOMPARE(run.exit->outcome, ExitReport::Outcome::FailedStart);
+            QVERIFY2(run.exit->exitCode != 0 || run.exit->signal != 0, qPrintable(QString::number(run.exit->exitCode)));
+        }
     }
 
     // --- the dllmap block -------------------------------------------------
@@ -971,8 +998,10 @@ private slots:
                 QVERIFY2(exports->contains(name), qPrintable(it.key() + QStringLiteral(": ") + name));
         }
         // A system library for contrast; and damage never crashes.
-        auto libc = readElfExportsOfFile(QStringLiteral("/usr/lib/libc.so.6"));
-        QVERIFY(libc.ok());
+        const QString cLibrary = cLibraryPath();
+        QVERIFY2(QFileInfo(cLibrary).isFile(), qPrintable(cLibrary));
+        auto libc = readElfExportsOfFile(cLibrary);
+        QVERIFY2(libc.ok(), qPrintable(cLibrary));
         QVERIFY(libc->contains(QStringLiteral("malloc")));
         const QByteArray original = readAll(built + QStringLiteral("/lib/libCoreFoundation.so"));
         for (qsizetype length = 0; length < original.size(); length += 7)

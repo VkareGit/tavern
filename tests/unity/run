@@ -1,8 +1,10 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# The tests of the Unity player installer (src/unity), on their own, until
-# tavern.pro and bin/check build them. Exit status 0 only if every stage that
-# ran passed; one summary line per stage, logs in build/unity/logs/.
+# The tests of the Unity player installer (src/unity) on their own, for
+# working on that area: tavern.pro and bin/check build and run the same
+# tst_unity with everything else, and bin/fuzz fuzzes its readers there.
+# Exit status 0 only if every stage that ran passed; one summary line per
+# stage, logs in build/unity/logs/.
 #
 #   1. build     engine, download layer, src/unity, the synthetic builds'
 #                library (tests/fixtures.h needs it) and tst_unity (g++,
@@ -11,10 +13,11 @@
 #                packages, a local HTTP server; Unity's recorded excerpts
 #                when they are in the recordings directory, skipped without)
 #   3. sanitize  the same, built with AddressSanitizer and UBSan
-#   4. fuzz      fuzz_xartoc and fuzz_cpio, FUZZ_SECONDS in all (default 20),
-#                when clang and libFuzzer are available
+#   4. fuzz      bin/fuzz --only unity-xartoc,unity-cpio into the same
+#                directory, FUZZ_SECONDS in all (default 20), when clang and
+#                libFuzzer are available
 #
-#   tests/unity/run                  the offline gate
+#   tests/unity/run                  the offline run
 #   tests/unity/run --online         also fetch Unity's excerpts for
 #                                    6000.3.11f1 into the recordings
 #                                    directory (tests/unity/record-excerpts),
@@ -24,9 +27,7 @@
 #                                    reference/unity-player
 #   FUZZ_SECONDS=300 tests/unity/run
 #   tests/unity/run --no-sanitize --no-fuzz
-#   tests/unity/run --fuzz-only      stage 4 alone, for bin/check once
-#                                    tavern.pro builds and bin/test runs
-#                                    tst_unity
+#   tests/unity/run --fuzz-only      stage 4 alone
 set -u
 
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
@@ -45,8 +46,8 @@ while [ $# -gt 0 ]; do
     shift
 done
 # OUT (TAVERN_UNITY_DIR): its physical path must be under build/ and it
-# must be a work directory (tools/workdir.sh); only its fuzz/ and
-# fuzz-seeds/ are ever removed.
+# must be a work directory (tools/workdir.sh); only its fuzz/, fuzz-seeds/
+# and fuzz-tmp/ are ever removed (by bin/fuzz, through tools/workdir.py).
 . "$ROOT/tools/workdir.sh"
 workdir_claim --by tests/unity/run --within "$ROOT/build" "$OUT"
 OUT="$WORKDIR"
@@ -127,60 +128,18 @@ if [ "$SANITIZE" = 1 ]; then
     unset ASAN_OPTIONS UBSAN_OPTIONS
 fi
 
-# Seeds: the pieces tavern-unity-samples generates (tests/unity/samples)
-# and Unity's recorded excerpts when present, cut by tools/make_fuzz_seeds.py
-# as bin/fuzz cuts them.
-fuzz_seeds() {
-    samples="$OUT/samples"
-    mkdir -p "$samples"
-    (cd "$samples" && qmake6 "$ROOT/tests/unity/samples/samples.pro" && make -j"$(nproc)") || return 1
-    workdir_remove --by tests/unity/run --within "$ROOT/build" "$OUT" fuzz-seeds
-    "$samples/tavern-unity-samples" "$OUT/fuzz-seeds/samples" || return 1
-    for harness in xartoc cpio; do
-        python3 "$ROOT/tools/make_fuzz_seeds.py" "unity-$harness" "$OUT/fuzz-seeds/$harness" --unity "$OUT/fuzz-seeds/samples" || return 1
-    done
-}
-
-fuzz_probe() {
-    command -v clang++ >/dev/null 2>&1 || { echo "clang++ is not installed"; return 1; }
-    mkdir -p "$OUT/fuzz-probe"
-    printf '%s\n' '#include <cstddef>' '#include <cstdint>' \
-        'extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t *, std::size_t) { return 0; }' >"$OUT/fuzz-probe/probe.cpp"
-    clang++ -fsanitize=fuzzer "$OUT/fuzz-probe/probe.cpp" -o "$OUT/fuzz-probe/probe" >/dev/null 2>&1 \
-        || { echo "clang++ cannot link -fsanitize=fuzzer"; return 1; }
-}
-
-fuzz_run() {
-    # The build directory mirrors tests/unity/fuzz so qmake keeps this
-    # build's clang settings apart from the g++ ones.
-    tree="$OUT/fuzz/tests/unity/fuzz"
-    workdir_remove --by tests/unity/run --within "$ROOT/build" "$OUT" fuzz
-    mkdir -p "$tree" "$ROOT/build/fuzz-crashes"
-    (cd "$tree" && qmake6 -spec linux-clang "$ROOT/tests/unity/fuzz/fuzz.pro" && make -j"$(nproc)") || return 1
-    fuzz_seeds || return 1
-    half=$((FUZZ_SECONDS / 2))
-    [ "$half" -ge 1 ] || half=1
-    for harness in xartoc cpio; do
-        corpus="$ROOT/build/fuzz-corpus/unity-$harness"
-        mkdir -p "$corpus"
-        echo "== fuzz_$harness for ${half}s"
-        "$tree/$harness/fuzz_$harness" -max_total_time="$half" -timeout=10 -rss_limit_mb=2048 -max_len=32768 \
-            -print_final_stats=1 -artifact_prefix="$ROOT/build/fuzz-crashes/unity-$harness-" \
-            "$corpus" "$OUT/fuzz-seeds/$harness" || return 1
-    done
-}
-
+# The Unity package's two harnesses, as bin/check's fuzz stage runs them
+# (seeds, corpus in build/fuzz-corpus, crashes in build/fuzz-crashes); its
+# exit status 2 means clang cannot link libFuzzer here.
 if [ "$FUZZ" = 1 ]; then
-    if reason="$(fuzz_probe)"; then
-        if fuzz_run >"$LOGS/fuzz.log" 2>&1; then
-            runs="$(awk '/^== fuzz_/ { name = substr($2, 6) }
-                /^stat::number_of_executed_units:/ { printf "%s%s %d", sep, name, $2; sep = ", " }' "$LOGS/fuzz.log")"
-            report fuzz PASS "${FUZZ_SECONDS}s split, inputs run: $runs; no crash or broken promise"
-        else
-            report fuzz FAIL "inputs that crashed are in build/fuzz-crashes/unity-*"
-        fi
+    FUZZ_SECONDS="$FUZZ_SECONDS" python3 "$ROOT/bin/fuzz" --only unity-xartoc,unity-cpio --dir "$OUT" >"$LOGS/fuzz.log" 2>&1
+    status=$?
+    if [ "$status" = 0 ]; then
+        report fuzz PASS "${FUZZ_SECONDS}s split; $(grep -E '^unity-(xartoc|cpio) ' "$LOGS/fuzz.log" | awk '{ printf "%s%s %s runs", sep, $1, $4; sep = ", " }')"
+    elif [ "$status" = 2 ] && grep -q 'SKIP' "$LOGS/fuzz.log"; then
+        report fuzz SKIP "not run: $(sed -n 's/^bin\/fuzz: SKIP: //p' "$LOGS/fuzz.log" | head -n 1)"
     else
-        report fuzz SKIP "not run: $reason"
+        report fuzz FAIL "inputs that crashed are in build/fuzz-crashes/unity-*; see $LOGS/fuzz.log"
     fi
 fi
 

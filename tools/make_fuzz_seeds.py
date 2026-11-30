@@ -313,7 +313,7 @@ def install_state_seeds():
                 rows.append((path, size, key.hex()))
         meta = json.loads((build / "index.json").read_text())
         sources.append((build.name, rows, meta))
-    reference = Path(os.environ.get("TAVERN_RECORDINGS", ROOT / "build" / "recordings")) / "reference-manifest.tsv"
+    reference = RECORDINGS / "reference-manifest.tsv"
     if reference.is_file() and sources:
         rows = []
         for line in reference.read_text().splitlines():

@@ -15,6 +15,8 @@
 #include <QTcpSocket>
 #include <QTemporaryDir>
 
+#include <cmath>
+
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
@@ -523,12 +525,28 @@ void TestNet::retryPauseIsCapped()
 void TestNet::jitterKeepsPausesGrowing()
 {
     // With jitter each pause is shortened at random by up to 40 %; planned
-    // 60, 120, 240 ms, so each gap is at least 36, 72, 144 ms and, because
-    // the jitter is below one half, still longer than the one before.
+    // 60, 120, 240 ms, so each pause is at least 36, 72, 144 ms and, because
+    // the jitter is below one half, still longer than the whole planned
+    // pause before it.
+    //
+    // What the server sees between two requests is the pause plus the time
+    // the answer and the next request take on their way, which a loaded
+    // machine stretches by any amount. So the gaps are held only to the
+    // pauses' lower bounds (the retry timer is a precise one, which never
+    // fires early, and the way only adds); that each pause is longer than
+    // the one before follows from those bounds and is checked on the
+    // planned numbers, not on the clock.
     Settings settings = quick();
     settings.retries = 3;
     settings.retryDelay = 60ms;
     settings.retryJitter = 0.4;
+    const QList<qint64> planned{60, 120, 240};
+    QList<qint64> shortest;
+    for (const qint64 pause : planned)
+        shortest.append(qint64(std::ceil(double(pause) * (1.0 - settings.retryJitter))));
+    QCOMPARE(shortest, (QList<qint64>{36, 72, 144}));
+    for (qsizetype n = 1; n < planned.size(); ++n)
+        QVERIFY2(shortest[n] > planned[n - 1], qPrintable(QStringLiteral("pause %1 may be shorter than pause %2").arg(n + 1).arg(n)));
     for (int round = 0; round < 3; ++round) {
         TestServer server;
         QVERIFY(server.listen());
@@ -537,10 +555,13 @@ void TestNet::jitterKeepsPausesGrowing()
         EXPECT_ERROR(fetch(downloader, get("busy")), NetError::ServerError);
         const QList<Hit> hits = server.hits("/busy");
         QCOMPARE(hits.size(), 4);
-        const qint64 g1 = hits[1].atMs - hits[0].atMs, g2 = hits[2].atMs - hits[1].atMs, g3 = hits[3].atMs - hits[2].atMs;
-        qInfo("jitter 0.4, planned 60/120/240 ms: gaps %lld, %lld, %lld ms", g1, g2, g3);
-        QVERIFY(g1 >= 36 && g2 >= 72 && g3 >= 144);
-        QVERIFY(g1 < g2 && g2 < g3);
+        for (qsizetype n = 1; n < hits.size(); ++n) {
+            const qint64 gap = hits[n].atMs - hits[n - 1].atMs;
+            QVERIFY2(gap >= shortest[n - 1], qPrintable(QStringLiteral("gap %1 is %2 ms, the pause alone is at least %3 ms")
+                                                            .arg(n).arg(gap).arg(shortest[n - 1])));
+        }
+        qInfo("jitter 0.4, planned 60/120/240 ms: gaps %lld, %lld, %lld ms (pause and way)", hits[1].atMs - hits[0].atMs,
+              hits[2].atMs - hits[1].atMs, hits[3].atMs - hits[2].atMs);
     }
 }
 

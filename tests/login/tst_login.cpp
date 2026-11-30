@@ -1042,12 +1042,6 @@ private slots:
         stranger.close();
         QVERIFY(!listener.listen(path, &error));
         QVERIFY2(error.contains(QStringLiteral("other users")), qPrintable(error));
-        // A directory of another user (/tmp belongs to root).
-        if (::getuid() != 0) {
-            const login::Delivery root = login::deliverCallback(bytes, QStringLiteral("/tmp/tavern-login-callback-test"), 2000);
-            QCOMPARE(root.status, login::Delivery::Status::Refused);
-            QVERIFY2(root.detail.contains(QStringLiteral("another user")), qPrintable(root.detail));
-        }
         // The command says so, with the reason in its JSON.
         QByteArray value = callback;
         char program[] = "tavern";
@@ -1070,6 +1064,15 @@ private slots:
         QVERIFY(!login::checkCallbackPeer(pipe[0], ::getuid()).isEmpty());
         ::close(pipe[0]);
         ::close(pipe[1]);
+        // A directory of another user: /tmp, which belongs to root on an
+        // ordinary system. In a container or a user namespace it may be
+        // this user's own, and there is then no such directory to try.
+        struct stat tmp{};
+        if (::stat("/tmp", &tmp) != 0 || tmp.st_uid == ::getuid())
+            QSKIP("/tmp belongs to this user here, so there is no directory of another user to try");
+        const login::Delivery root = login::deliverCallback(bytes, QStringLiteral("/tmp/tavern-login-callback-test"), 2000);
+        QCOMPARE(root.status, login::Delivery::Status::Refused);
+        QVERIFY2(root.detail.contains(QStringLiteral("another user")), qPrintable(root.detail));
     }
 
     void twoWindowsNeverShareTheCallbackSocket()
