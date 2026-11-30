@@ -17,7 +17,9 @@
 #            the stand-ins come from there, so build it first with
 #            bin/build), --work DIR (default BUILD/kill-test, under build/;
 #            the driver works in DIR/run),
-#            --delay-ms N (per content request, default 15), --keep
+#            --delay-ms N (per content request, default 15), --keep,
+#            --point NAME[:N] (every named kill at that point, e.g.
+#            cache-record, instead of a drawn one)
 #
 # The game directories live under build/ (the real disk, where the
 # installer's renames and fsyncs matter), never in /tmp.
@@ -33,9 +35,9 @@ while [ $# -gt 0 ]; do
         --build) BUILD="$2"; shift 2 ;;
         --work) WORK="$2"; shift 2 ;;
         --rounds) ROUNDS="$2"; shift 2 ;;
-        --seed | --delay-ms) PASS="$PASS $1 $2"; shift 2 ;;
+        --seed | --delay-ms | --point) PASS="$PASS $1 $2"; shift 2 ;;
         --keep) PASS="$PASS --keep"; shift ;;
-        -h | --help) sed -n '2,23p' "$0"; exit 0 ;;
+        -h | --help) sed -n '2,25p' "$0"; exit 0 ;;
         *) echo "kill-test: unknown argument $1" >&2; exit 2 ;;
     esac
 done

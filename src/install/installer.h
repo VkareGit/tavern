@@ -46,9 +46,15 @@
 //                 deletion killed half way leaves a name bound to its
 //                 transaction)
 //   S/cache/      the Unity package while it downloads (ensurePlayer); made
-//                 0700 by the installer with S/cache/install-id, the record's
-//                 install id, the one proof that it is the install's; an
-//                 empty one is anyone's to remove
+//                 0700 by the installer as S/incoming-cache-<transaction>/
+//                 with its record install-id (the record's install id, the
+//                 one proof that it is the install's) written and flushed
+//                 inside, then renamed to S/cache in one step, so it never
+//                 exists without that record. An empty one is anyone's to
+//                 remove; one holding only install-id.tavern-part with a
+//                 beginning of the install's id (what a Tavern that wrote
+//                 the record in place left when killed) is taken over
+//   S/incoming-cache-<transaction>/  the cache while it is made
 //
 // Everything in S and the switch itself go through handles on the parent
 // and on S (src/engine/dirhandle.h): no step follows a symbolic link or
@@ -278,10 +284,11 @@ struct InstallSettings {
     // command line turns TAVERN_CRASH_AT=<point> into SIGKILL). The points:
     // "staged" (every file but the fetched ones is in S/next), "placed"
     // (after each object from the store is moved in), "fetched", "carried",
-    // "player-downloaded" and "player-placed" (inside ensurePlayer, only
-    // when it downloads: ensureplayer.h), "player", "parts", "state-written",
-    // "between-renames" (only on a file system without RENAME_EXCHANGE),
-    // "exchanged", "cleaned".
+    // "cache-record" (the cache's record written and flushed, not yet
+    // named), "player-downloaded" and "player-placed" (inside ensurePlayer,
+    // only when it downloads: ensureplayer.h), "player", "parts",
+    // "state-written", "between-renames" (only on a file system without
+    // RENAME_EXCHANGE), "exchanged", "cleaned".
     std::function<Status(QStringView point)> checkpoint;
 };
 

@@ -28,7 +28,8 @@
 // directory of the player; beside it there is only what a resume uses (the
 // lock file, the transaction's record, the staged tree, a tree the
 // transaction set aside to delete, the player's package in the cache with
-// the cache's record of the install, src/install/installer.h). After
+// the cache's record of the install, or the cache still being made under
+// its incoming- name, src/install/installer.h). After
 // every finished run: `tavern verify --deep --no-repair` is clean and names
 // the expected build, and nothing at all is left beside the game directory
 // (no side directory, no lock, no staged tree, no cache); a violation lists
@@ -278,6 +279,9 @@ struct Options {
     quint32 seed = 0;
     int delayMs = 15;
     bool keep = false;
+    // Every named kill at this point (TAVERN_CRASH_AT syntax) instead of a
+    // drawn one: a window found once is aimed at on every round.
+    QString point;
 };
 
 std::optional<Options> parseOptions(const QStringList &arguments, QString *error)
@@ -308,6 +312,8 @@ std::optional<Options> parseOptions(const QStringList &arguments, QString *error
             options.seed = value.toUInt(&ok);
         else if (name == QLatin1String("--delay-ms"))
             options.delayMs = value.toInt(&ok);
+        else if (name == QLatin1String("--point"))
+            options.point = value;
         else {
             *error = QStringLiteral("unknown argument '%1'").arg(name);
             return std::nullopt;
@@ -465,7 +471,8 @@ QString KillTest::judgeAfterKill(const Paths &paths, const QString &previous, co
     // Beside the game directory, only what a resume uses.
     static const QRegularExpression allowed(QStringLiteral(
         "^\\.hs\\.tavern/(lock \\(\\d+ bytes\\)|transaction\\.json(\\.tavern-part)? \\(\\d+ bytes\\)"
-        "|(next|previous|discard-[0-9a-f]+|incoming-[0-9a-f]+)/.*|cache/|cache/install-id(\\.tavern-part)? \\(\\d+ bytes\\)"
+        "|(next|previous|discard-[0-9a-f]+|incoming-[0-9a-f]+)/.*|cache/|cache/install-id \\(\\d+ bytes\\)"
+        "|incoming-cache-[0-9a-f]+/|incoming-cache-[0-9a-f]+/install-id(\\.tavern-part)? \\(\\d+ bytes\\)"
         "|cache/unity-player/|cache/unity-player/[^/]+/"
         "|cache/unity-player/[^/]+/[^/]+\\.pkg(\\.part)? \\(\\d+ bytes\\))?$"));
     const QStringList beside = besideTheGame(paths.parent, QFileInfo(paths.game).fileName());
@@ -548,11 +555,13 @@ QString KillTest::randomPoint(bool update, int objects)
 {
     QStringList points{QStringLiteral("staged"), QStringLiteral("placed"), QStringLiteral("fetched"), QStringLiteral("carried"),
                        QStringLiteral("player"), QStringLiteral("parts"), QStringLiteral("state-written"), QStringLiteral("exchanged"),
-                       QStringLiteral("cleaned")};
+                       QStringLiteral("cleaned"), QStringLiteral("cache-record")};
     // ensurePlayer downloads only on a first install; an update carries
     // the player and passes neither.
     if (!update)
         points << QStringLiteral("player-downloaded") << QStringLiteral("player-placed");
+    if (!m_options.point.isEmpty())
+        return m_options.point;
     const QString point = points.at(qsizetype(m_random.bounded(quint32(points.size()))));
     if (point == QLatin1String("placed"))
         return point + QStringLiteral(":%1").arg(1 + m_random.bounded(quint32(std::max(1, objects))));

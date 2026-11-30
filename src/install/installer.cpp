@@ -15,6 +15,7 @@
 #include <QSet>
 
 #include <algorithm>
+#include <cstring>
 #include <memory>
 
 #include <sys/stat.h>
@@ -112,6 +113,20 @@ struct SideRecord {
 constexpr char sideRecordName[] = "transaction.json";
 constexpr char discardPrefix[] = "discard-";
 constexpr char incomingPrefix[] = "incoming-";
+// S/incoming-cache-<transaction>: the Unity package's cache while it is
+// made, with its record, before one rename gives it the name S/cache.
+constexpr char incomingCachePrefix[] = "incoming-cache-";
+
+// The transaction a discard- or incoming- name of S is bound to; empty
+// for any other name. Transactions are hexadecimal (randomId), so the
+// cache's "cache-" never reads as one.
+QString transactionOfName(const QByteArray &name)
+{
+    for (const char *prefix : {incomingCachePrefix, discardPrefix, incomingPrefix})
+        if (name.startsWith(prefix))
+            return QFile::decodeName(name.mid(qsizetype(std::strlen(prefix))));
+    return {};
+}
 // The staged tree's record of every file placed with proven content: one
 // line per file, "<device> <inode> <size> <mtimeNs> <md5> <path>", so a
 // resume keeps a staged file only while it is the same inode, size and time
@@ -248,7 +263,12 @@ Result<std::optional<SideRecord>> readSideRecord(int side, const QString &where)
     return std::optional<SideRecord>(record);
 }
 
-Status writeSmallFileAt(int directory, const QByteArray &name, const QByteArray &bytes, const QString &where)
+// `bytes` as `directory`/`name`: written to <name>.tavern-part, flushed,
+// renamed over `name`, the directory flushed. `beforeName`, when given, is
+// called once the part file is flushed and before the rename (a kill point:
+// an error from it stops there and leaves the part file, as a kill would).
+Status writeSmallFileAt(int directory, const QByteArray &name, const QByteArray &bytes, const QString &where,
+                        const std::function<Status()> &beforeName = {})
 {
     const QByteArray part = name + ".tavern-part";
     ::unlinkat(directory, part.constData(), 0);
@@ -267,7 +287,15 @@ Status writeSmallFileAt(int directory, const QByteArray &name, const QByteArray 
         }
         done += wrote;
     }
-    if (::fsync(fd.get()) != 0 || ::renameat(directory, part.constData(), directory, name.constData()) != 0) {
+    if (::fsync(fd.get()) != 0) {
+        const int error = errno;
+        ::unlinkat(directory, part.constData(), 0);
+        return fs::ioError(QStringLiteral("cannot write %1").arg(where), error);
+    }
+    if (beforeName)
+        if (const Status stop = beforeName(); !stop)
+            return stop;
+    if (::renameat(directory, part.constData(), directory, name.constData()) != 0) {
         const int error = errno;
         ::unlinkat(directory, part.constData(), 0);
         return fs::ioError(QStringLiteral("cannot write %1").arg(where), error);
@@ -393,8 +421,10 @@ std::optional<TreeId> idOf(int fd)
 }
 
 // The Unity package's cache, S/cache, is a transaction's only with its
-// proof inside: S/cache/install-id, written when the
-// installer made the directory, holds the install id of the side record.
+// proof inside: S/cache/install-id, the install id of the side record. The
+// record is written into S/incoming-cache-<transaction> and flushed before
+// that directory is renamed to S/cache, so no kill leaves an S/cache
+// without it.
 constexpr char cacheRecordName[] = "install-id";
 
 // The identity of S/cache when it is a real directory whose record names
@@ -435,9 +465,13 @@ QString describeIn(const QString &directory, const QList<QByteArray> &names)
 
 // Renames a tree of S to discard-<transaction> and deletes it, so a removal
 // killed half way leaves a name bound to the transaction that made it.
+// A discard- tree of the same transaction left by a deletion killed
+// earlier is deleted first, so the rename never meets it.
 Status discardAt(int side, const QByteArray &name, const QString &transaction, const QString &sidePath)
 {
     const QByteArray discard = QByteArray(discardPrefix) + QFile::encodeName(transaction);
+    if (const Status earlier = fs::removeAt(side, discard, sidePath + u'/' + QFile::decodeName(discard)); !earlier)
+        return earlier;
     if (::renameat(side, name.constData(), side, discard.constData()) != 0 && errno != ENOENT)
         return fs::ioError(QStringLiteral("cannot set %1/%2 aside").arg(sidePath, QFile::decodeName(name)), errno);
     return fs::removeAt(side, discard, sidePath + u'/' + QFile::decodeName(discard));
@@ -610,13 +644,11 @@ Result<std::optional<SideRecord>> recover(const Paths &paths, int parent, int si
             return removed.error();
     }
     for (const QByteArray &name : std::as_const(work)) {
-        const QByteArray prefix = name.startsWith(discardPrefix) ? QByteArray(discardPrefix)
-                                  : name.startsWith(incomingPrefix) ? QByteArray(incomingPrefix)
-                                                                    : QByteArray();
+        const QString transaction = transactionOfName(name);
         struct stat there{};
-        if (prefix.isEmpty() || !fs::statAt(side, name, there))
+        if (transaction.isEmpty() || !fs::statAt(side, name, there))
             continue;
-        if (QFile::decodeName(name.mid(prefix.size())) != record->transaction)
+        if (transaction != record->transaction)
             return foreign(QStringLiteral("%1 belongs to another transaction").arg(QFile::decodeName(name)));
         if (const Status removed = fs::removeAt(side, name, paths.side + u'/' + QFile::decodeName(name)); !removed)
             return removed.error();
@@ -779,6 +811,9 @@ private:
     // S/cache for the Unity package: the one recovery proved this
     // install's, or a new one with its record.
     Status prepareCache();
+    // Whether an S/cache without this install's record was removed as one
+    // that holds nothing to lose (the rule is in the definition).
+    Result<bool> takeOverUnrecordedCache(const QByteArray &id);
     // Whether S/next names the tree this transaction staged (m_nextId).
     bool nextIsStaged() const;
     Error notStaged() const;
@@ -934,7 +969,11 @@ void Run::readJournal()
     if (!file.open(fd.get(), QIODevice::ReadOnly, QFileDevice::DontCloseHandle))
         return;
     const QByteArray bytes = file.read(maxStateBytes);
-    for (const QByteArray &line : bytes.split('\n')) {
+    // Only whole lines: the last element is empty or a line a kill cut
+    // short.
+    QList<QByteArray> lines = bytes.split('\n');
+    lines.removeLast();
+    for (const QByteArray &line : std::as_const(lines)) {
         const QList<QByteArray> fields = line.split(' ');
         if (fields.size() < 6)
             continue;
@@ -1429,35 +1468,94 @@ Status Run::writeClientConfig(game::Region region)
 
 Status Run::prepareCache()
 {
-    struct stat there{};
-    // An empty directory there holds nothing to lose (an earlier Tavern's
-    // cache after its clean-up): it is removed and made again.
-    if (fs::statAt(m_side.get(), "cache", there) && !(m_cacheId && treeIdAt(m_side.get(), "cache") == m_cacheId)
-        && S_ISDIR(there.st_mode) && ::unlinkat(m_side.get(), "cache", AT_REMOVEDIR) == 0)
+    const QByteArray id = m_record->installId.toUtf8() + '\n';
+    // The one recovery proved this install's (its record names the
+    // install, not the transaction: a later transaction of the same install,
+    // another build, keeps the package), as it is.
+    if (!(m_cacheId && treeIdAt(m_side.get(), "cache") == m_cacheId)) {
         m_cacheId.reset();
-    if (fs::statAt(m_side.get(), "cache", there)) {
-        if (!(m_cacheId && treeIdAt(m_side.get(), "cache") == m_cacheId))
-            return makeError(ErrorKind::Unsupported, QStringLiteral("%1 is there, but it is not the Unity package cache of this install (it "
-                                                                    "holds no record of it); nothing in it was changed. Move it out of %2 "
-                                                                    "and run again")
-                                                         .arg(m_paths.cache, m_paths.side));
-    } else if (::mkdirat(m_side.get(), "cache", 0700) != 0) {
-        return fs::ioError(QStringLiteral("cannot create %1").arg(m_paths.cache), errno);
+        struct stat there{};
+        if (fs::statAt(m_side.get(), "cache", there)) {
+            const auto taken = takeOverUnrecordedCache(id);
+            if (!taken)
+                return taken.error();
+            if (!*taken)
+                return makeError(ErrorKind::Unsupported, QStringLiteral("%1 is there, but it is not the Unity package cache of this install (it "
+                                                                        "holds no record of it); nothing in it was changed. Move it out of %2 "
+                                                                        "and run again")
+                                                             .arg(m_paths.cache, m_paths.side));
+        }
+        // Made under a name bound to this transaction, with its record
+        // written and flushed inside, and only then given its name: a kill at
+        // any moment leaves either that name, which recovery deletes, or
+        // S/cache with its record.
+        const QByteArray building = QByteArray(incomingCachePrefix) + QFile::encodeName(m_record->transaction);
+        const QString buildingPath = m_paths.side + u'/' + QFile::decodeName(building);
+        if (const Status earlier = fs::removeAt(m_side.get(), building, buildingPath); !earlier)
+            return earlier;
+        if (::mkdirat(m_side.get(), building.constData(), 0700) != 0)
+            return fs::ioError(QStringLiteral("cannot create %1").arg(buildingPath), errno);
+        auto made = fs::openDirectoryBeneath(m_side.get(), QFile::decodeName(building), buildingPath);
+        if (!made)
+            return made.error();
+        if (const Status written = writeSmallFileAt(made->get(), cacheRecordName, id, buildingPath + u'/' + QLatin1String(cacheRecordName),
+                                                    [this] { return point(u"cache-record"); });
+            !written)
+            return written;
+        if (::renameat2(m_side.get(), building.constData(), m_side.get(), "cache", RENAME_NOREPLACE) != 0)
+            return fs::ioError(QStringLiteral("cannot make %1").arg(m_paths.cache), errno);
+        if (const Status synced = fs::syncHandle(m_side.get(), m_paths.side); !synced)
+            return synced;
+        m_cacheId = idOf(made->get());
     }
     auto cache = fs::openDirectoryBeneath(m_side.get(), QStringLiteral("cache"), m_paths.cache);
     if (!cache)
         return cache.error();
-    const auto id = idOf(cache->get());
-    if (!id || (m_cacheId && !(*id == *m_cacheId)))
+    const auto there = idOf(cache->get());
+    if (!there || !m_cacheId || !(*there == *m_cacheId))
         return makeError(ErrorKind::Io, QStringLiteral("%1 changed while the install prepared it").arg(m_paths.cache));
-    // The record names the install, not the transaction: a later
-    // transaction of the same install (another build) keeps the package.
-    if (const Status written = writeSmallFileAt(cache->get(), cacheRecordName, m_record->installId.toUtf8() + '\n',
-                                                m_paths.cache + u'/' + QLatin1String(cacheRecordName));
-        !written)
-        return written;
-    m_cacheId = id;
     return {};
+}
+
+Result<bool> Run::takeOverUnrecordedCache(const QByteArray &id)
+{
+    // S/cache without a record naming this install is taken over (deleted,
+    // to be made again) only when it holds nothing anyone could lose:
+    //   - nothing at all (an earlier Tavern's cache after its clean-up), or
+    //   - nothing but install-id.tavern-part, a regular file whose bytes are
+    //     a beginning of this install's record (none, some or all of
+    //     "<install id>\n"): what an earlier Tavern, which wrote the record
+    //     into S/cache itself, left when it was killed before the rename.
+    // Any other entry, a link, a file of other bytes: false, and nothing
+    // is touched. Only that one file is unlinked and the directory removed
+    // with rmdir, which fails on anything that appeared meanwhile.
+    const fs::Fd cache(fs::openBeneath(m_side.get(), "cache", O_RDONLY | O_DIRECTORY));
+    if (!cache.valid())
+        return false;
+    const auto names = fs::namesIn(cache.get(), m_paths.cache);
+    if (!names)
+        return names.error();
+    const QByteArray part = QByteArray(cacheRecordName) + ".tavern-part";
+    if (*names == QList<QByteArray>{part}) {
+        const fs::Fd file(fs::openBeneath(cache.get(), part, O_RDONLY | O_NOFOLLOW));
+        struct stat opened{}, named{};
+        if (!file.valid() || ::fstat(file.get(), &opened) != 0 || !S_ISREG(opened.st_mode) || opened.st_size > id.size())
+            return false;
+        QByteArray bytes(id.size() + 1, Qt::Uninitialized);
+        const ssize_t got = ::pread(file.get(), bytes.data(), std::size_t(bytes.size()), 0);
+        if (got < 0 || got != opened.st_size || !id.startsWith(QByteArrayView(bytes.constData(), got)))
+            return false;
+        if (!fs::statAt(cache.get(), part, named) || named.st_dev != opened.st_dev || named.st_ino != opened.st_ino)
+            return false;
+        if (::unlinkat(cache.get(), part.constData(), 0) != 0)
+            return fs::ioError(QStringLiteral("cannot delete %1/%2").arg(m_paths.cache, QFile::decodeName(part)), errno);
+    } else if (!names->isEmpty()) {
+        return false;
+    }
+    if (::unlinkat(m_side.get(), "cache", AT_REMOVEDIR) != 0)
+        return errno == ENOTEMPTY || errno == EEXIST ? Result<bool>(false)
+                                                     : Result<bool>(fs::ioError(QStringLiteral("cannot delete %1").arg(m_paths.cache), errno));
+    return true;
 }
 
 bool Run::nextIsStaged() const
@@ -1722,9 +1820,8 @@ Status Run::cleanSide()
                 const auto marker = opened ? readStagingMarkerAt(opened->get()) : std::nullopt;
                 ours = marker && marker->transaction == m_record->transaction && idOf(opened->get()) == id;
             }
-        } else if (m_record && (name.startsWith(discardPrefix) || name.startsWith(incomingPrefix))) {
-            const QByteArray prefix = name.startsWith(discardPrefix) ? QByteArray(discardPrefix) : QByteArray(incomingPrefix);
-            ours = QFile::decodeName(name.mid(prefix.size())) == m_record->transaction;
+        } else if (m_record && !transactionOfName(name).isEmpty()) {
+            ours = transactionOfName(name) == m_record->transaction;
         } else if (name == "cache") {
             ours = id && m_cacheId && *id == *m_cacheId;
             // An empty one is no one's loss (rmdir removes only that).
@@ -1735,7 +1832,14 @@ Status Run::cleanSide()
             left.append(name);
             continue;
         }
-        if (const Status removed = fs::removeAt(m_side.get(), name, where); !removed)
+        // A tree proven by what is inside it (the staged tree by its
+        // marker, the cache by its record) is set aside under the
+        // transaction's discard- name first: a deletion killed half way
+        // may have taken that proof and left the rest.
+        const bool provenTree = (name == "next" || name == "previous" || name == "cache") && m_record;
+        if (const Status removed = provenTree ? discardAt(m_side.get(), name, m_record->transaction, m_paths.side)
+                                              : fs::removeAt(m_side.get(), name, where);
+            !removed)
             return removed;
     }
     if (!left.isEmpty())

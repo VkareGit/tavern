@@ -644,6 +644,8 @@ private slots:
     void myFilesUnderTavernAndPluginsAreReconciled();
     void theSwitchPublishesOnlyTheTreeItStaged();
     void aCacheOfMineBesideTheGameIsLeftAlone();
+    void aKillWhileTheCacheGetsItsRecordIsResumed();
+    void aCacheLeftWithoutItsRecordIsTakenOnlyWhenProvablyMine();
     void theStagedTreeIsPrivateFromItsFirstEntry();
     void aLegacyEmptySelectionIsSound();
     void aStateThatLostItsRowsIsRepairedAsRecorded();
@@ -2916,6 +2918,81 @@ void TestInstall::aCacheOfMineBesideTheGameIsLeftAlone()
     VERIFY_INSTALLED(installGame(world.settings()));
     checkInstalledBuild(world, world.second);
     VERIFY_NOTHING_BESIDE(world, "after the update");
+}
+
+void TestInstall::aKillWhileTheCacheGetsItsRecordIsResumed()
+{
+    // Stopped after the cache's record is written and flushed but before it
+    // has its name (the point "cache-record", the moment a kill inside the
+    // record's write hits): the next run finishes, on a first install and on
+    // an update, and leaves nothing beside the game.
+    World world;
+    InstallSettings stopped = world.settings();
+    stopped.checkpoint = [](QStringView name) { return stopAt(name, u"cache-record"); };
+    const InstallOutcome first = installGame(stopped);
+    QVERIFY2(!first.ok() && first.error.message.contains(QStringLiteral("cache-record")), qPrintable(first.error.message));
+    VERIFY_INSTALLED(installGame(world.settings()));
+    checkInstalledBuild(world, world.first);
+    VERIFY_NOTHING_BESIDE(world, "first install after a stop at cache-record");
+
+    serveBuild(world.server, world.second);
+    const InstallOutcome update = installGame(stopped);
+    QVERIFY2(!update.ok() && update.error.message.contains(QStringLiteral("cache-record")), qPrintable(update.error.message));
+    VERIFY_INSTALLED(installGame(world.settings()));
+    checkInstalledBuild(world, world.second);
+    VERIFY_NOTHING_BESIDE(world, "update after a stop at cache-record");
+}
+
+void TestInstall::aCacheLeftWithoutItsRecordIsTakenOnlyWhenProvablyMine()
+{
+    // What an earlier Tavern left when it was killed while writing the
+    // cache's record: S/cache holding only install-id.tavern-part, empty or
+    // a beginning of the install's id. That is taken over; a part file with
+    // other bytes, or anything else beside it, is not, and nothing in it is
+    // changed.
+    World world;
+    VERIFY_INSTALLED(installGame(world.settings()));
+    const QString installId = readInstallState(world.game())->value().installId;
+    QVERIFY(!installId.isEmpty());
+    const QString cache = world.side() + QStringLiteral("/cache");
+    const QString part = cache + QStringLiteral("/install-id.tavern-part");
+    serveBuild(world.server, world.second);
+    InstallSettings stopped = world.settings();
+    stopped.checkpoint = [](QStringView name) { return stopAt(name, u"carried"); };
+
+    const QList<QByteArray> refused{QByteArray("someone else's\n"), installId.toUtf8() + "\nmore", installId.toUtf8() + "x"};
+    for (const QByteArray &bytes : refused) {
+        QVERIFY(!installGame(stopped).ok());
+        QVERIFY(writeFile(part, bytes));
+        const InstallOutcome outcome = installGame(world.settings());
+        QVERIFY2(!outcome.ok() && outcome.error.message.contains(cache), qPrintable(bytes));
+        QCOMPARE(readFile(part), bytes);
+        QVERIFY(QFile::remove(part));
+        QVERIFY(QDir().rmdir(cache));
+    }
+    // The part file with a file of mine beside it.
+    QVERIFY(!installGame(stopped).ok());
+    QVERIFY(writeFile(part, installId.toUtf8().left(3)));
+    QVERIFY(writeFile(cache + QStringLiteral("/notes.txt"), "mine"));
+    QVERIFY(!installGame(world.settings()).ok());
+    QCOMPARE(readFile(cache + QStringLiteral("/notes.txt")), QByteArray("mine"));
+    QVERIFY(QFile::remove(cache + QStringLiteral("/notes.txt")));
+    QVERIFY(QFile::remove(part));
+    QVERIFY(QDir().rmdir(cache));
+
+    // Empty, part of the id, the whole id without its record's name.
+    const QList<QByteArray> taken{QByteArray(), installId.toUtf8().left(7), installId.toUtf8() + '\n'};
+    for (const QByteArray &bytes : taken) {
+        QVERIFY(!installGame(stopped).ok());
+        QVERIFY(writeFile(part, bytes));
+        VERIFY_INSTALLED(installGame(world.settings()));
+        checkInstalledBuild(world, world.second);
+        VERIFY_NOTHING_BESIDE(world, "a cache left without its record");
+        // Back to the first build for the next case.
+        serveBuild(world.server, world.first);
+        VERIFY_INSTALLED(installGame(world.settings()));
+        serveBuild(world.server, world.second);
+    }
 }
 
 void TestInstall::theStagedTreeIsPrivateFromItsFirstEntry()
