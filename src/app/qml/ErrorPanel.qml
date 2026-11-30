@@ -19,7 +19,7 @@ Rectangle {
     signal fix()
     signal dismissed()
     // The parts' names for the tests: the main page's panel keeps the
-    // plain ones; another panel (the folder's, task 70) prefixes its own.
+    // plain ones; another panel (the folder's) prefixes its own.
     readonly property string part: objectName === "" || objectName === "errorPanel" ? "error" : objectName
 
     // A new failure starts folded.

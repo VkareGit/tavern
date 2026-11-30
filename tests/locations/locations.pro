@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Tests of the Tavern folder (src/locations, task 70): the resolver, every
+# Tests of the Tavern folder (src/locations): the resolver, every
 # refusal of the folder check, keeping an earlier install, the move on one
 # file system and across two (/dev/shm and /tmp), kills at each named point
 # of the move, and the whole journey through the tavern command (choose,

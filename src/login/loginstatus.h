@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
-// `tavern login --status` (task 57): whether a login is saved for the
+// `tavern login --status`: whether a login is saved for the
 // Tavern folder in use and whether it can be read for this user, without
-// printing it or any part of it. Written from card doc-7 ("Karta: logowanie
-// Battle.net i token"), facts 4 and 8, and src/game/tokenplace.h
-// savedLogin(), which the window asks too (DRAFT-80: one answer for both).
+// printing it or any part of it. Written from src/game/tokencipher.h (how
+// the token is encrypted for a user name) and src/game/tokenplace.h
+// savedLogin(), which the window asks too, so both give one answer.
 //
 // Exit status, so a script tells the three answers apart without --json:
 //   0  saved: a login Tavern saved for this user, which the game reads

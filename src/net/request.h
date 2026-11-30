@@ -2,17 +2,17 @@
 #pragma once
 
 // What a download asks for, and the knobs of the Downloader that runs it.
-// Uses: the config files and indexes of doc-2 (small, whole, to memory, MD5
+// Uses: the config files and indexes of TACT (small, whole, to memory, MD5
 // of the whole body known), the encoding and install manifests (a few MB,
 // size known), and objects cut out of CDN archives of hundreds of MB with a
-// byte range (doc-3, archive index step 3), written to memory or a file.
+// byte range (the archive index gives offset and size), written to memory or
+// a file.
 //
-// Written from cards doc-2 ("Karta: usługa wersji, CDN i pliki
-// konfiguracyjne", facts 3 and 5) and doc-3 (the archive index), with byte
-// ranges as RFC 9110 section 14 defines them
-// (https://www.rfc-editor.org/rfc/rfc9110#name-range-requests); the knobs
-// (timeouts, retries, limits) are the project's own design for task 22, the
-// speed floor (task 59) and resuming (task 60) are explained at their
+// Written from https://wowdev.wiki/TACT (a config's name is the MD5 of its
+// bytes; the archive index), with byte ranges as RFC 9110 section 14 defines
+// them (https://www.rfc-editor.org/rfc/rfc9110#name-range-requests); the
+// knobs (timeouts, retries, limits) are the project's own design, the
+// speed floor and resuming are explained at their
 // settings below.
 
 #include "md5.h"
@@ -29,7 +29,7 @@
 namespace tavern::net {
 
 // Takes a body as it arrives, instead of memory or a file: the installer
-// decodes and proves each object while it streams (task 24), so no object
+// decodes and proves each object while it streams, so no object
 // is ever held whole in memory or written twice. Each function returns
 // NetError::None or the kind the attempt fails with: Mismatch for bytes
 // that are wrong (the attempt is retried and the host demoted, like a
@@ -83,7 +83,7 @@ struct Request {
     // For a whole object: the exact body length. Any other length is a
     // LengthMismatch, a longer body is cut off as soon as it overruns.
     std::optional<qint64> expectedSize;
-    // MD5 of the whole body (a config file's name, doc-2 fact 5).
+    // MD5 of the whole body (a config file's name).
     std::optional<Md5> expectedMd5;
     // Empty: the body is returned in memory. Otherwise the body is streamed
     // to this file, which appears only once the whole body arrived and
@@ -121,13 +121,13 @@ struct Settings {
     std::chrono::milliseconds maxRetryDelay{30'000};
     double retryJitter = 0.2;
     // Cap on any one body. The largest object Tavern fetches whole is a
-    // CDN archive of a few hundred MB (doc-3).
+    // CDN archive of a few hundred MB.
     qint64 maxBodyBytes = qint64(2) * 1024 * 1024 * 1024;
     // Cap on a body kept in memory; larger ones must go to a file.
     qint64 maxMemoryBytes = qint64(64) * 1024 * 1024;
     // Redirects followed per attempt (never from https to http).
     int maxRedirects = 3;
-    // The speed floor (task 59). The stall timer alone lets a server that
+    // The speed floor. The stall timer alone lets a server that
     // sends one byte just before each stallTimeout hold a request for
     // cap * stallTimeout. So the body of every attempt must also keep an
     // average: over every minSpeedWindow (a sliding window, judged once a
@@ -169,7 +169,7 @@ struct Settings {
     // instead of counting against the servers. 0 turns it off.
     qint64 minLineSpeed = 8'000;
     std::chrono::milliseconds minSpeedWindow{30'000};
-    // Resuming (task 60). When a connection breaks (a reset, a stall, the
+    // Resuming. When a connection breaks (a reset, a stall, the
     // speed floor, a body that ends early) after at least this many bytes
     // of the body arrived, the next attempt asks only for the rest: a Range
     // from the next byte (of the object, or of the archive range the

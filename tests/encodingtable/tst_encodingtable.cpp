@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The encoding table parser, checked against the recorded table and the
-// numbers of behaviour card doc-3 (its "Jak sprawdzić" table, which
-// tools/verify_fixture_formats.py prints: "EN pages=433+285 MD5 OK;
+// numbers an independent reader gives (tools/verify_fixture_formats.py
+// prints: "EN pages=433+285 MD5 OK;
 // CKeys=46320 EKeys=46320 ESpecs=6"), against every entry of the recorded
 // install manifest, and against small tables built here to reach each
 // refusal: header variants, sections past the end, page checksums, first
@@ -227,7 +227,7 @@ private slots:
         QCOMPARE(m_recorded.size(), 2964085);
     }
 
-    // The card's numbers for the recorded table.
+    // The measured numbers for the recorded table.
     void recordedTable()
     {
         const auto table = parseEncodingTable(m_recorded);
@@ -246,7 +246,7 @@ private slots:
         QCOMPARE(table->especs().at(1), QStringLiteral("b:64K*=n"));
         QCOMPARE(table->tableEspec(), QByteArray("b:{22=n,106=z,13856=n,1773568=n,9120=n,1167360=n,*=z}"));
         QCOMPARE(table->tableEspec().size(), 53);
-        // The section offsets of the card follow from the counts:
+        // The section offsets follow from the counts:
         // 22 + 106 = 128, + 433 * 32 = 13 984, + 433 * 4096 = 1 787 552,
         // + 285 * 32 = 1 796 672, + 285 * 4096 = 2 964 032, + 53 = the end.
         QCOMPARE(22 + 106 + 433 * 32 + 433 * 4096 + 285 * 32 + 285 * 4096 + 53, m_recorded.size());

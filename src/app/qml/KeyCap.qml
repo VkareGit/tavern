@@ -3,7 +3,7 @@ import QtQuick
 import QtQuick.Controls
 
 // A keyboard key as a small rounded cap; only the shortcut list shows these
-// (decision 11: shortcuts are the second way, not the first).
+// (shortcuts are the second way, not the first).
 Rectangle {
     id: cap
     property string text

@@ -119,7 +119,8 @@ Rectangle {
             onClicked: panel.useSuggestion()
         }
         ActionButton {
-            objectName: "useRealPathButton"
+            // One per panel, as above.
+            objectName: panel.objectName === "" ? "useRealPathButton" : panel.objectName + "UseRealPath"
             Layout.leftMargin: 32
             visible: panel.finding === FolderState.ThroughLink && panel.realPath !== ""
             text: qsTr("Use the real place")

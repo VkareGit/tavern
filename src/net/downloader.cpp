@@ -390,7 +390,7 @@ void Downloader::startAttempt(Job &job, Slot &slot)
     QNetworkRequest request(a.url);
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
     request.setMaximumRedirectsAllowed(m_settings.maxRedirects);
-    // Plain HTTP/1.1: the CDN speaks it (doc-2), and one connection per
+    // Plain HTTP/1.1: the CDN speaks it (every recorded response), and one connection per
     // request keeps the timers' meaning simple.
     request.setAttribute(QNetworkRequest::Http2AllowedAttribute, false);
     request.setAttribute(QNetworkRequest::CacheLoadControlAttribute, QNetworkRequest::AlwaysNetwork);

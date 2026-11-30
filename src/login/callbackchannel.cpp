@@ -143,7 +143,7 @@ Delivery deliverCallback(std::span<const unsigned char> encodedUrl, const QStrin
         delivery.detail = QStringLiteral("the session has no XDG_RUNTIME_DIR");
         return delivery;
     }
-    // DRAFT-48: who receives the address is checked before any of it is
+    // Who receives the address is checked before any of it is
     // sent.
     if (const QString refused = checkCallbackPlace(socketPath, true); !refused.isEmpty()) {
         delivery.status = Delivery::Status::Refused;
@@ -305,7 +305,7 @@ bool someoneListens(const QByteArray &path)
     return connected || (error != ECONNREFUSED && error != ENOENT);
 }
 
-// The lock file's record (third review T20): written into every lock this
+// The lock file's record: written into every lock this
 // listener makes, before the file has its name, so an existing file is
 // this Tavern's only when it holds it (or nothing at all: the lock files of
 // earlier Tavern windows were empty, and an empty file holds nothing to
@@ -378,7 +378,7 @@ bool CallbackListener::listen(const QString &path, QString *error)
     };
     if (path.isEmpty())
         return fail(QStringLiteral("the session has no XDG_RUNTIME_DIR"));
-    // Not in a directory others may use (DRAFT-48).
+    // Not in a directory others may use.
     if (const QString refused = checkCallbackPlace(path, false); !refused.isEmpty())
         return fail(refused);
     const QByteArray native = QFile::encodeName(path);
@@ -423,8 +423,8 @@ bool CallbackListener::listen(const QString &path, QString *error)
             ::close(fd);
             continue;
         }
-        // Third review T20: a file at the name that holds anything but a
-        // lock record is someone's own; it is left as it is.
+        // A file at the name that holds anything but a lock record is
+        // someone's own; it is left as it is.
         if (!fresh) {
             if (!isLockRecord(readLock(fd))) {
                 ::close(fd);
@@ -498,7 +498,7 @@ void CallbackListener::close()
     m_notifier->deleteLater();
     m_notifier = nullptr;
     // Only the socket this listener bound: a socket that took the name
-    // since stays (second review R20).
+    // since stays.
     const QByteArray native = QFile::encodeName(m_path);
     struct stat named{};
     if (::lstat(native.constData(), &named) == 0 && named.st_dev == m_socketDevice && named.st_ino == m_socketInode)
@@ -508,7 +508,7 @@ void CallbackListener::close()
     // The name is free for the next window once the socket is gone; the
     // lock file is removed while still held (listen() checks that the file
     // it locked is the one at the name), so nothing is left behind. Only
-    // the file this listener holds (third review T20): an entry that took
+    // the file this listener holds: an entry that took
     // the name since stays.
     struct stat lockHeld{}, lockNamed{};
     const QByteArray lockPath = native + ".lock";

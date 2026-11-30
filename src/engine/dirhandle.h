@@ -4,7 +4,8 @@
 // Directory work through open directory handles, for every place that
 // creates, replaces, renames or removes something under a directory the
 // user or the network names (the store, the game directory, the side
-// directory beside it). Written for task 67 (review drafts 34, 35 and 36).
+// directory beside it), so that a link or a mount swapped in under a path
+// that was checked cannot send a removal or a write elsewhere.
 //
 // The rule: a path is resolved once, to a handle on a directory that was
 // checked; everything below it is reached relative to that handle, one
@@ -20,8 +21,8 @@
 //   5.6) the same walk is made with openat(2) and O_NOFOLLOW component by
 //   component, comparing mount ids (statx STATX_MNT_ID, or the mount id
 //   name_to_handle_at(2) gives), and st_dev only where neither is there.
-//   st_dev alone does not see a bind mount: it has its parent's device
-//   (second review R3). Every removal and every directory made below a
+//   st_dev alone does not see a bind mount: it has its parent's device.
+//   Every removal and every directory made below a
 //   handle opens its directories this way.
 //
 // Written from the Linux man pages: openat2(2) for the resolve flags and
@@ -32,8 +33,7 @@
 // open_by_handle_at(2) for the mount id of name_to_handle_at
 // (https://man7.org/linux/man-pages/man2/open_by_handle_at.2.html) and
 // unlinkat(2) (https://man7.org/linux/man-pages/man2/unlinkat.2.html). The
-// rule itself is the project's own design (task 67, the second review's R3
-// and R8); tests/store and tests/install check it with links and the walk
+// rule itself is the project's own design; tests/store and tests/install check it with links and the walk
 // by hand.
 //
 // Header only, so that the engine, the installer and the Unity player
@@ -194,8 +194,7 @@ inline bool kernelMountIdOf(int fd, quint64 &id)
     return false;
 }
 
-// The "mnt_id:" line of /proc/self/fdinfo/<fd> (Linux 3.15; third review,
-// R3): so st_dev, blind to a bind mount of the same file system, is left
+// The "mnt_id:" line of /proc/self/fdinfo/<fd> (Linux 3.15): so st_dev, blind to a bind mount of the same file system, is left
 // only where /proc is not there either.
 inline bool procMountIdOf(int fd, quint64 &id)
 {
@@ -407,7 +406,7 @@ inline Status removeAt(int dir, const QByteArray &name, const QString &where)
 
 // Removes `relative` (a path below `root`) as removeAt does, its parent
 // opened beneath `root` (openBeneath: no link and no mount point on the
-// way, second review R8). An absent path, or an absent parent, is fine.
+// way). An absent path, or an absent parent, is fine.
 inline Status removeBeneath(int root, const QString &relative, const QString &where)
 {
     bool ok = false;

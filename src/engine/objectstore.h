@@ -3,11 +3,11 @@
 
 // The content-addressed store: where downloaded objects wait until the
 // installer places them, so an interrupted install resumes without fetching
-// again, and where the small metadata of a build is kept. Written for task 23
-// from behaviour cards doc-2 (a config's name is the MD5 of its bytes, fact
-// 5), doc-3 (an encoding key proves a whole BLTE object through its header
-// and chunk checksums; an archive index proves itself through its footer and
-// TOC) and doc-4 (a content key is the MD5 of a file as installed).
+// again, and where the small metadata of a build is kept. Written from the
+// public TACT documentation (https://wowdev.wiki/TACT): a config's name is
+// the MD5 of its bytes, an encoding key proves a whole BLTE object through
+// its header and chunk checksums, an archive index proves itself through its
+// footer and TOC, and a content key is the MD5 of a file as installed.
 //
 // The layout, the lock and the write rule below are the project's own design,
 // built on flock(2) (https://man7.org/linux/man-pages/man2/flock.2.html: the
@@ -34,7 +34,8 @@
 // Writing: the bytes go to a new file in tmp/ (O_EXCL), are proven, flushed
 // to the disk (fsync) and renamed to their name; then the directory is
 // flushed too (for streamed content once per fetch, by sync(): a per-object
-// directory flush cost 35 % of the throughput on btrfs, task 24 report). A crash before the rename leaves only a file in tmp/, which
+// directory flush cost 35 % of the throughput on btrfs, measured with
+// tests/fetchbench). A crash before the rename leaves only a file in tmp/, which
 // is never read and is deleted the next time the store is opened; a crash
 // after it leaves a complete object. Nothing in the store is ever written in
 // place.
@@ -47,14 +48,14 @@
 // manifest of 6.6 MB, 97 archive indexes). It never becomes a second copy of
 // the game.
 //
-// Recognising itself (task 67, review draft 34): <root>/tavern-store.json,
+// Recognising itself, so that a directory of someone else's is never
+// cleaned as a store: <root>/tavern-store.json,
 // {"kind": "tavern-store", "format": 1}, says the directory is a store of
 // this format. open() writes, truncates, cleans or prunes nothing before it
 // has recognised the directory: a missing or empty directory becomes a new
 // store; a store from before the marker (only the names above, every entry
 // shaped like an object, a lock file holding a process number, and the lock
-// with all four areas there: second review R11, a lock file alone is no
-// evidence) is adopted and marked; anything else, or a marker of another
+// with all four areas there: a lock file alone is no evidence) is adopted and marked; anything else, or a marker of another
 // format, is refused and left exactly as it was. The marker is written
 // first, before the lock file is made or rewritten, through a part file of
 // its writer's own that is linked to the marker's name; a part file holding
@@ -73,7 +74,7 @@
 // process holds it. The lock is a flock(2) on that file, which the kernel
 // drops when its process ends in any way, so a process killed at any moment
 // (even while it was taking the lock) never leaves the store locked. The
-// file holds the owner's process number, for the message only. (A QLockFile
+// file holds the process number of the lock's holder, for the message only. (A QLockFile
 // did this before; one killed between creating its file and writing its
 // process number into it left a lock that never went stale, measured by
 // tst_store's killedAtRandomMoments under load: "in use by process 0".)

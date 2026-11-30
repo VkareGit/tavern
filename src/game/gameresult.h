@@ -2,8 +2,7 @@
 #pragma once
 
 // Errors as values for the game area (token, client.config, the game's own
-// home). Written for the cards doc-7 ("Karta: logowanie Battle.net i token")
-// and doc-8 ("Karta: uruchomienie gry").
+// home).
 //
 // The engine's Result (src/engine/result.h) has no kind for a failed file
 // operation and no kind for "this address is not a login callback", and both
@@ -45,10 +44,10 @@ enum class GameError : quint8 {
     CryptoError,
     // A file or directory Tavern did not make is where Tavern would act
     // (a token file it did not write, a directory that is not a game
-    // directory): it is left as it is (DRAFT-41).
+    // directory): it is left as it is.
     NotTavern,
     // The folder of the game directory was moved while the call waited for
-    // its lock (tokenplace.h, third review T13): nothing was changed; the
+    // its lock (tokenplace.h): nothing was changed; the
     // caller resolves the folder again.
     Moved,
 };

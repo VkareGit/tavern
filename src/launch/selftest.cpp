@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Written from card doc-8 F1, F3, F4, F6, F8 and draft-8; see selftest.h.
+// See selftest.h for the sources.
 
 #include "selftest.h"
 
@@ -40,8 +40,8 @@ std::function<void(QStringView, const QString &)> moveCheckpoint;
 
 namespace {
 
-// A sandbox user name: what the game derives the token key from (doc-7
-// fact 4). No token is ever encrypted for it.
+// A sandbox user name: what the game derives the token key from
+// (src/game/tokencipher.h). No token is ever encrypted for it.
 constexpr char sandboxUser[] = "tavern-selftest";
 constexpr int pollMs = 100;
 
@@ -98,8 +98,7 @@ struct AttemptPlan {
 };
 
 // One entry of a source tree that was copied and checked: what it was
-// when it was read, so it is removed only while it still is (second review
-// R22).
+// when it was read, so it is removed only while it still is.
 struct Copied {
     QString path;
     bool directory = false;
@@ -111,7 +110,7 @@ struct Copied {
 
 // Copies the tree at `from` into the new directory `to`, each file read
 // back and compared in pieces of 1 MiB (never two whole copies of a large
-// log in memory; second review R22); false at the first part that is not a
+// log in memory); false at the first part that is not a
 // plain file or directory or does not copy. `copied` gets every source
 // entry copied, in an order a removal can take them (a directory after what
 // is in it).

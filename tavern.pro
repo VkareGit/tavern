@@ -19,11 +19,11 @@ launch.subdir = src/launch
 launch.depends = engine net unity game
 install.subdir = src/install
 install.depends = engine net fetch unity game launch
-# The Tavern folder (task 70): where everything is, choosing the folder and
+# The Tavern folder: where everything is, choosing the folder and
 # moving it; the window and every command ask it.
 locations.subdir = src/locations
 locations.depends = engine net fetch unity game launch install
-# The Battle.net login (task 35): the command line's part without Qt
+# The Battle.net login: the command line's part without Qt
 # WebEngine (the browser's callback), the window's part on Qt WebEngine, and
 # that part as libtavern-login.so, which the window loads at start and the
 # program never links (src/login/loginbridge.h).

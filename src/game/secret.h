@@ -2,9 +2,8 @@
 #pragma once
 
 // Holders for the login token and everything that is as good as the token
-// (the key, the encrypted file contents). Written from card doc-7 ("Karta:
-// logowanie Battle.net i token"), fact 4, and task 34: the token is the only
-// secret Tavern keeps and must never reach a log, an error message, --json
+// (the key, the encrypted file contents; tokencipher.h): the token is the
+// only secret Tavern keeps and must never reach a log, an error message, --json
 // output or a process argument.
 //
 // Both types are move-only, so there is never a second copy to forget to

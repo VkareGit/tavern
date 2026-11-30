@@ -7,7 +7,8 @@
 // (i18n/pl.json), so QML keeps plain qsTr("Play"). A counted string,
 // qsTr("%Ln files", "", count), maps to an object of plural forms keyed by
 // CLDR category ({"one": ..., "few": ..., "many": ...}). Tests construct it
-// with a temporary language file, so nothing reads the user's setting.
+// with a temporary language file, so nothing reads the setting of the
+// person running them.
 
 #include <QFileSystemWatcher>
 #include <QHash>

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
-// The Tavern folder on the command line (task 70). Written from no outside
+// The Tavern folder on the command line. Written from no outside
 // source: the command and its options are the project's own design, in the
 // shape of the engine's commands (src/engine/commandline.h); what they do is
 // foldercheck.h, foldermove.h and resolver.h.

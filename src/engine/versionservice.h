@@ -3,11 +3,10 @@
 
 // The patch service's two tables, read as typed records: `versions` (which
 // build a region runs and its two config keys) and `cdns` (where that
-// region's files are). Written from behaviour card doc-2 ("Karta: usługa
-// wersji, CDN i pliki konfiguracyjne"), facts 1 to 3, checked against
-// fixtures/ngdp/37.0.2.256589.255790-eu/{versions,cdns}; public sources:
+// region's files are). Written from the public sources
 // https://wowdev.wiki/TACT#HTTP_URLs, https://wowdev.wiki/TACT#File_types and
-// https://cascette-rs.readthedocs.io/en/latest/formats/bpsv.html.
+// https://cascette-rs.readthedocs.io/en/latest/formats/bpsv.html, checked
+// against fixtures/ngdp/37.0.2.256589.255790-eu/{versions,cdns}.
 //
 // Only the row for the asked region is turned into a record, so a broken
 // row of another region (an empty key for a mobile build, say) does not stop

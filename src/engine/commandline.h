@@ -2,13 +2,12 @@
 #pragma once
 
 // Tavern's command line. Everything the launcher does is a command here, run
-// without a display, so scripts and the tests drive exactly the code
-// the window will call.
+// without a display, so scripts and the tests drive exactly the code the
+// window will call.
 //
 // Written from no outside source: the command contract is the project's own
-// design, from decision 3 ("Silnik bez okna i cienkie okno": all work is a
-// command of the headless engine with --json, the window only calls it) and
-// task 13 (the skeleton and the gate, `tavern --version` without a display).
+// design: all work is a command of the headless engine with --json, the
+// window only calls it, and `tavern --version` works without a display.
 //
 // The contract every command keeps:
 // - `--json` anywhere on the line switches the output to one JSON object on

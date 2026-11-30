@@ -9,14 +9,14 @@
 // display or a platform plugin. Which one is decided from argv before any
 // Qt application exists.
 //
-// The Battle.net login (src/login, task 35) reaches the program in two
+// The Battle.net login (src/login) reaches the program in two
 // parts. The window's part, on Qt WebEngine, is libtavern-login.so beside
 // the program; only `tavern open` loads it (src/app/loginlibrary.h), before
 // its QGuiApplication, so no other command loads Qt WebEngine. The command
 // line's part (`tavern login --callback URI`, the system browser's way back)
 // is linked in and needs no web engine and no display.
 //
-// Where things are (task 70) is one answer for every command: before a
+// Where things are is one answer for every command: before a
 // command that needs a place runs, src/locations fills in the places it
 // was not given from the Tavern folder (foldercommands.h prepareArguments),
 // or refuses when no folder is chosen yet; `tavern folder` shows, chooses
@@ -98,7 +98,7 @@ constexpr tavern::CommandOption loginOptions[] = {
 };
 
 // tavern login --status [--game-dir DIR | --folder DIR | --settings FILE]
-// (task 57): the game directory as `tavern status` finds it.
+// The game directory as `tavern status` finds it.
 int runLoginStatus(const tavern::CommandContext &context)
 {
     QStringList rest = context.arguments;
@@ -125,7 +125,8 @@ int runLogin(const tavern::CommandContext &context)
     if (context.arguments.contains(QLatin1String("--status")))
         return runLoginStatus(context);
     if (context.arguments == QStringList{QStringLiteral("--dbus-activated")}) {
-        // Task 65: the address comes in a D-Bus call, never in argv.
+        // The address comes in a D-Bus call, never in argv, so no other
+        // user sees it in the process list.
         tavern::login::ActivationOptions options;
         options.socketPath = tavern::login::callbackSocketPath();
         QString message;
@@ -179,7 +180,7 @@ int runLogout(const tavern::CommandContext &context)
     gameDir = QDir::cleanPath(QDir(gameDir).absolutePath());
     // The key the token was saved with follows from the user name the game
     // sees (src/game/gameprofile.h); a file that does not decrypt with it is
-    // not a login Tavern saved, and is left alone (DRAFT-41).
+    // not a login Tavern saved, and is left alone.
     const auto user = tavern::game::currentGameUser();
     if (!user)
         return tavern::commandFailed(context, user.failure().message);
@@ -284,8 +285,8 @@ int openWindow(int argc, char **argv)
             QCoreApplication::setApplicationVersion(QString::fromLatin1(tavern::version));
             if (library) {
                 tavern::login::BridgeOptions bridgeOptions;
-                // The first login's callback shape, field names only, for
-                // card doc-7 (src/login/callbackshape.h).
+                // The first login's callback shape, field names only, as a
+                // record of what the login page returns (src/login/callbackshape.h).
                 bridgeOptions.shapeRecordPath = QStandardPaths::writableLocation(QStandardPaths::GenericStateLocation)
                                               + QStringLiteral("/tavern/login-callback-shape.json");
                 shared->login = std::make_unique<tavern::app::WebLogin>(library->bridge(), bridgeOptions);

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// tavern-kill-test (task 27): kills `tavern install` with SIGKILL at random
+// tavern-kill-test: kills `tavern install` with SIGKILL at random
 // moments and checks that the game directory is always either absent, the
 // complete previous build or the complete new build, and that running the
 // same command again finishes the install. Run through tests/install/kill-test.
@@ -35,8 +35,8 @@
 // what was found. It also counts what a kill cost: objects requested again
 // beyond what an uninterrupted run requests.
 //
-// The process is always started by QProcess (draft 20: no fork after the
-// event loop exists). Every number it prints comes from outside the
+// The process is always started by QProcess (no fork after the event loop
+// exists: a forked Qt event loop breaks both processes). Every number it prints comes from outside the
 // installer: the server's request log, the exit status, verify's report.
 
 #include <QCoreApplication>
@@ -325,7 +325,7 @@ std::optional<Options> parseOptions(const QStringList &arguments, QString *error
 }
 
 // The driver's work directory goes through the repository's one rule set,
-// tools/workdir.py (third review T9; second review R9): the same allowed
+// tools/workdir.py: the same allowed
 // places as the scripts (under build/ or in the temporary directory, its
 // physical path), positive evidence of ownership (its marker, or new or
 // empty), a handle kept while it is emptied and no mount point crossed.

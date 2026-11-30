@@ -32,7 +32,7 @@ What is fetched, following the public TACT/NGDP documentation
 
 and, so that a test can go offline from a path in the install manifest to
 the bytes of that file, a few objects of files the install selects
-(OSX + the locale + Production, as doc-4 describes):
+(OSX + the locale + Production, as src/engine/installlayout.h selects them):
 
   for each encoding spec (ESpec) the selected files use, the smallest
   selected file stored in an archive (ties broken by path):

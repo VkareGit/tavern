@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
-// The way back from the system browser over D-Bus (task 65), so the login
+// The way back from the system browser over D-Bus, so the login
 // address never sits in Tavern's own process arguments.
 //
 // Written from the Desktop Entry Specification, "D-Bus Activation" and the
@@ -36,14 +36,14 @@
 //  - exactly one address, in a login callback scheme (loginpolicy.h
 //    isCallbackScheme), no longer than any callback src/game accepts;
 //  - the socket's directory, the socket and the listening window are this
-//    user's own (deliverCallback, DRAFT-48), and the window takes the
+//    user's own (deliverCallback), and the window takes the
 //    address only while it waits for the browser, and only when
 //    tokenFromCallback accepts its shape (logincontroller.h).
 // Anything else is dropped: the caller gets a D-Bus error with a plain
 // sentence, and the log says why in fixed words, never any part of the
 // address.
 //
-// What this does not hide (said plainly, task 65):
+// What this does not hide (said plainly):
 //  - Tavern's own arguments are "tavern login --dbus-activated", always;
 //    the address is in a D-Bus message and in this process's memory, where
 //    the copies this code holds are wiped after use. Copies inside libdbus

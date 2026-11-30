@@ -4,7 +4,8 @@
 
 Read Option descriptions, ClientOption membership, and OptionDataTables' two
 literal map initializers. Labels, useful ranges and runtime exceptions come
-from the consumers documented in Backlog doc-9. --all-client also lists
+from the code that reads each option (SoundManager, the graphics and options
+menu classes of Assembly-CSharp.dll), read by hand. --all-client also lists
 non-editable/internal keys, for inventory only. JSON goes to stdout.
 """
 

@@ -2,11 +2,11 @@
 #pragma once
 
 // The running game: started from a LaunchSpec, watched without blocking,
-// stopped on request. Written for task 32 from card doc-8 (F2: the program
-// and its output; F8: the game does not end by itself in a test and is
-// stopped from outside) and draft-20 (forking a process that runs a Qt
-// event loop breaks both processes, so the child is started by QProcess,
-// which execs at once and never runs Qt code in the child).
+// stopped on request. Written from our trials with a copy of the game (the
+// program and its output; the game does not end by itself in a test and is
+// stopped from outside) and one rule of our own: forking a process that runs
+// a Qt event loop breaks both processes, so the child is started by
+// QProcess, which execs at once and never runs Qt code in the child.
 //
 // The child gets a session of its own (setsid), for two reasons: a Ctrl+C
 // in Tavern's terminal must not hit the game behind Tavern's back, and a
@@ -21,7 +21,7 @@
 // comes instead of both.
 //
 // A run that ends by itself within earlyExitMs of starting is a failed
-// start (doc-8 F4: without a working setup the game dies about 2 s in); its
+// start (without a working setup the game dies about 2 s in); its
 // report carries the end of Player.log (only if this run wrote it) and of
 // the output log, so the user sees why.
 

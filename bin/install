@@ -54,7 +54,7 @@ lint() {
     for file in src/login/local.tavern.Login.desktop src/login/local.tavern.Login.service; do
         [ -f "$ROOT/$file" ] || fail "the package installs $file, which is missing"
     done
-    # D-Bus activation (task 65): the entry's ID is the bus name, the service
+    # D-Bus activation: the entry's ID is the bus name, the service
     # file names the same bus name and starts the installed program; an entry
     # with DBusActivatable=true and no service file breaks the browser login
     # under GIO (it does not fall back to Exec).

@@ -2,9 +2,10 @@
 #pragma once
 
 // Who and where the game runs as: the user name the game will see and the
-// directories it uses. Written from card doc-7 ("Karta: logowanie Battle.net
-// i token"), fact 4 (Nazwa użytkownika), card doc-8 ("Karta: uruchomienie
-// gry"), F1 and F3, and decision-10 ("Gra dostaje własny katalog domowy").
+// directories it uses. Written from the IL of the game's blizzard.bgsclient.dll (the
+// token's key comes from Environment.UserName), our trials with a copy of the
+// game run under its own Mono, and the project's own decision that the game
+// gets a home directory of its own.
 //
 // The token's key is derived from the game's Environment.UserName, which
 // under the game's Mono is $USER when that variable exists (even empty),
@@ -42,7 +43,7 @@ private:
 // The name the game's Mono would report, from the raw bytes of $USER (absent
 // = nullopt, set but empty = empty) and of the passwd entry's pw_name
 // (nullopt when there is no entry). Bytes that are not UTF-8 are refused as
-// Unsupported: the card leaves open what Mono makes of them, so a key derived
+// Unsupported: what Mono makes of them was not measured, so a key derived
 // from a guess could not be trusted.
 GameResult<GameUser> gameUserFrom(const std::optional<QByteArray> &userVariable,
                                   const std::optional<QByteArray> &passwdName);
@@ -53,7 +54,7 @@ GameResult<GameUser> currentGameUser();
 struct GameProfile {
     // The game's root: Bin/, Data/, Strings/, client.config, token.
     QString gameDirectory;
-    // The root of the game's own HOME and XDG directories (decision-10).
+    // The root of the game's own HOME and XDG directories (gamehome.h).
     QString homeRoot;
     GameUser user;
 };

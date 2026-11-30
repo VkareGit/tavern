@@ -168,20 +168,8 @@ Outcome applyMetadata(int sourceFd, int targetFd, const Entry &entry, const QStr
         return ioFailure(QStringLiteral("cannot inspect %1").arg(shown), errno);
     if (target.st_gid != entry.gid && ::fchown(targetFd, uid_t(-1), gid_t(entry.gid)) != 0)
         return ioFailure(QStringLiteral("cannot give %1 the group it has now").arg(shown), errno);
-    std::map<QByteArray, QByteArray> attributes, inherited;
-    int error = 0;
-    if (!attributesOf(sourceFd, attributes, &error))
-        return ioFailure(QStringLiteral("cannot read the access lists of %1").arg(shown), error);
-    // What the copy got on its own (a default ACL of the directory it was
-    // made in) and the source does not have goes: access is the source's.
-    if (!attributesOf(targetFd, inherited, &error))
-        return ioFailure(QStringLiteral("cannot read the access lists of %1").arg(shown), error);
-    for (const auto &[name, value] : inherited)
-        if (attributes.find(name) == attributes.end() && ::fremovexattr(targetFd, name.constData()) != 0 && errno != ENODATA)
-            return ioFailure(QStringLiteral("cannot remove the %2 %1 got where it was made").arg(shown, QString::fromLatin1(name)), errno);
-    for (const auto &[name, value] : attributes)
-        if (::fsetxattr(targetFd, name.constData(), value.constData(), std::size_t(value.size()), 0) != 0)
-            return ioFailure(QStringLiteral("the disk of %1 cannot keep its %2").arg(shown, QString::fromLatin1(name)), errno);
+    if (Outcome copied = copyAttributes(sourceFd, targetFd, shown); !copied.ok())
+        return copied;
     // The bits last: an ACL written above sets the group bits from its
     // mask, which the source's bits already show.
     if (::fchmod(targetFd, mode_t(entry.mode)) != 0)
@@ -193,6 +181,25 @@ Outcome applyMetadata(int sourceFd, int targetFd, const Entry &entry, const QStr
 }
 
 } // namespace
+
+Outcome copyAttributes(int source, int target, const QString &targetShown)
+{
+    std::map<QByteArray, QByteArray> attributes, inherited;
+    int error = 0;
+    if (!attributesOf(source, attributes, &error))
+        return ioFailure(QStringLiteral("cannot read the access lists of %1").arg(targetShown), error);
+    // What the copy got on its own (a default ACL of the directory it was
+    // made in) and the source does not have goes: access is the source's.
+    if (!attributesOf(target, inherited, &error))
+        return ioFailure(QStringLiteral("cannot read the access lists of %1").arg(targetShown), error);
+    for (const auto &[name, value] : inherited)
+        if (attributes.find(name) == attributes.end() && ::fremovexattr(target, name.constData()) != 0 && errno != ENODATA)
+            return ioFailure(QStringLiteral("cannot remove the %2 %1 got where it was made").arg(targetShown, QString::fromLatin1(name)), errno);
+    for (const auto &[name, value] : attributes)
+        if (::fsetxattr(target, name.constData(), value.constData(), std::size_t(value.size()), 0) != 0)
+            return ioFailure(QStringLiteral("the disk of %1 cannot keep its %2").arg(targetShown, QString::fromLatin1(name)), errno);
+    return {};
+}
 
 QString shownName(const QByteArray &path)
 {

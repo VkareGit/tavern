@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Written from card doc-7, facts 3, 4 and 7 and check 5, and draft DRAFT-41
-// (logout acts only on a game directory and a login Tavern saved); see
-// tokenfile.h.
+// See tokenfile.h for the sources; logout acts only on a game directory and
+// a login Tavern saved.
 
 #include "tokenfile.h"
 
@@ -128,7 +127,7 @@ struct TokenPlace {
     QByteArray name;
     // The text of the token's link, when a link is expected there: that
     // link is not a token and is passed over; any other link is Other
-    // (second review R19: a link that leads to another saved login is not
+    // (a link that leads to another saved login is not
     // "no token").
     QByteArray link;
 };
@@ -197,7 +196,7 @@ GameResult<bool> removeTokenFile(const QString &gameDirectory, QStringView userN
         break;
     }
     // Under the token lock (tokenplace.h): no login or adoption replaces
-    // a file between its check and its removal (second review R19).
+    // a file between its check and its removal.
     const auto lock = TokenLock::take(gameDirectory);
     if (!lock) {
         if (lock.failure().kind == GameError::NotFound)
@@ -235,8 +234,8 @@ GameResult<bool> removeTokenFile(const QString &gameDirectory, QStringView userN
     // What was removed, not what was found: the result says whether a
     // login was taken away.
     bool removed = false;
-    // Second review R19, the rest: when the second of two cannot go, the
-    // message says that the first one did.
+    // When the second of two cannot go, the message says that the first one
+    // did, so nobody is told a login stayed that is gone.
     QStringList gone;
     const auto partly = [&gone](Failure failure) {
         if (!gone.isEmpty()) {

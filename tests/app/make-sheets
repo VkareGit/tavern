@@ -1,8 +1,8 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Builds the overview sheets of the window from the screenshots that
-# tests/app/run saves, for review: every main state, the settings
-# page, the login page (task 35), the window at scale 2, and a before/after
+# tests/app/run saves, for a review by eye: every main state, the settings
+# page, the login page, the window at scale 2, and a before/after
 # pair against the first window (kept in SHEETS/old by whoever replaced it).
 #
 #   tests/app/make-sheets [--dir DIR]   (default build/app; reads DIR/screenshots,

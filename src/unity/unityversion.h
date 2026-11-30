@@ -2,8 +2,7 @@
 #pragma once
 
 // The Unity version a game was built with, read from the header of one of
-// its serialized files. Written from behaviour card doc-5 ("Karta: odtwarzacz
-// Unity"), fact F1, measured on
+// its serialized files. Measured on
 // reference/game/Bin/Hearthstone_Data/globalgamemanagers (format 22, version
 // 6000.3.11f1, platform 2); public description of the same header:
 // https://github.com/Perfare/AssetStudio/blob/master/AssetStudio/SerializedFile.cs
@@ -23,8 +22,8 @@
 //
 // Older formats keep the version at offset 20 according to the public
 // description, but no Hearthstone file has one, so they are refused as
-// Unsupported instead of being read on trust (card doc-5, open questions).
-// The game is a macOS build paired with the Linux player (decision 7), so a
+// Unsupported instead of being read on trust.
+// The game is a macOS build paired with the Linux player (releaseapi.h), so a
 // platform other than 2 is refused too.
 
 #include <QByteArrayView>

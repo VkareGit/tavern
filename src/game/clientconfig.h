@@ -2,9 +2,11 @@
 #pragma once
 
 // client.config, the game's connection settings, read from its working
-// directory. Written from card doc-8 ("Karta: uruchomienie gry"), F5, card
-// doc-7 fact 6 and card doc-4 (it is one of the 17 files of the install
-// that do not come from Blizzard).
+// directory. Written from our trials with a copy of the game (the reference install's
+// client.config logged in on eu; without the file the game does not reach
+// Battle.net), the keys and hosts named in the game's Assembly-CSharp.dll,
+// and the reference install (it is one of the 17 files of the install that
+// do not come from Blizzard).
 //
 // Tavern owns four keys and writes them first, in this order, one per line
 // with LF and no other text (the format is Key=Value lines; nothing shows
@@ -45,7 +47,7 @@ enum class Region : quint8 { Eu, Us, Kr };
 // "eu", "us", "kr" (lower case, as the version service names regions).
 std::optional<Region> regionFromName(QStringView name);
 QString nameOf(Region region);
-// The game's connection host for the region (doc-8 F5).
+// The game's connection host for the region.
 QString hostOf(Region region);
 
 // The locales the game knows (its Assembly-CSharp.dll names these 15).
@@ -65,7 +67,7 @@ GameStatus writeClientConfig(const QString &gameDirectory, Region region, QStrin
 QString clientConfigPath(const QString &gameDirectory);
 
 // What is wrong with the managed entries of an existing client.config, for
-// the launch check (second review R15): each of Tavern's four keys must be
+// the launch check: each of Tavern's four keys must be
 // there exactly once (a key matched as hasKey does: case and spaces aside)
 // with the value clientConfigText writes for `region` and `locale`; with no
 // region (or an empty locale) any of the three hosts (or a locale the game

@@ -30,7 +30,7 @@ Backend::Backend(QObject *parent)
     // The first run and a move decide which actions are allowed.
     connect(m_folder, &FolderState::changed, this, [this] {
         // A missing folder too: nothing is installed into a place that may
-        // only be a disk not connected (fourth review F3).
+        // only be a disk not connected.
         const bool blocked = m_folder->firstRun() || m_folder->moving() || m_folder->missing();
         if (blocked != m_folderBlocked) {
             m_folderBlocked = blocked;

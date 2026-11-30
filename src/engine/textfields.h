@@ -2,9 +2,8 @@
 #pragma once
 
 // Shared pieces of the text formats TACT serves: the patch-service tables
-// (BPSV) and the config files. Written from behaviour card doc-2 ("Karta:
-// usługa wersji, CDN i pliki konfiguracyjne"), facts 2, 3 and 5; public
-// sources: https://cascette-rs.readthedocs.io/en/latest/formats/bpsv.html and
+// (BPSV) and the config files. Written from the public sources
+// https://cascette-rs.readthedocs.io/en/latest/formats/bpsv.html and
 // https://cascette-rs.readthedocs.io/en/latest/formats/config-formats.html.
 //
 // These are small, strict checks on single fields. They are in one place so

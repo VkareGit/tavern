@@ -65,7 +65,7 @@ QByteArray blizzardLikePage(const QByteArray &extraBody = {})
 FakeSite::FakeSite(QObject *parent) : QObject(parent)
 {
     // One made-up token per variant; "plus" carries a %2B that must arrive
-    // as "+" (doc-7 check 2).
+    // as "+", as the URL's percent-decoding gives it.
     for (const char *variant : {"redirect302", "redirectjs", "windowopen", "linkclick", "idp", "plus", "accountb",
                                 "browser", "wtcg", "twost", "frame", "dbus", "gio", "https"}) {
         const QByteArray token = "EU-FAKE-" + QByteArray(variant).toUpper() + "-" + randomHex(12);

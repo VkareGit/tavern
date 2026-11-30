@@ -1,6 +1,7 @@
 [Desktop Entry]
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Receives the Battle.net login's callback when the login was finished in the
-# system browser (tasks 35 and 65, src/login/callbackchannel.h and
+# system browser (src/login/callbackchannel.h and
 # dbusactivation.h). Installed next to tavern.desktop. The file's name is the
 # D-Bus name local.tavern.Login plus ".desktop", as DBusActivatable needs
 # (Desktop Entry Specification, "D-Bus Activation"): a launcher that honours

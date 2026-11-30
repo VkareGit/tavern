@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
-// What the user can change outside the game (task 39), as the window sees
+// What the user can change outside the game, as the window sees
 // it: typed values, a problem for an input that cannot be used, and whether
 // the last change reached the disk.
 //
@@ -22,7 +22,7 @@
 //    file the user may still repair is never overwritten by defaults.
 //  - Regions, frame rate limits and illustrations are fixed lists; the game
 //    locales come from the backend (the game names its own 15).
-//  - The game's own options (task 62, card doc-9) are written into the
+//  - The game's own options (src/game/gameoptions.h) are written into the
 //    game's options file only when Tavern starts the game, so never while it
 //    runs. Screen mode and window size are not in that file (the game
 //    overwrites a size written there before it starts); they become the
@@ -83,7 +83,8 @@ public:
     QString region = "eu";
     QString gameLocale = "enUS";
     bool updateBeforePlaying = true;
-    // Low is what the game is known to draw right on Linux (doc-8 F7).
+    // Low is what the game is known to draw right on Linux: in our trials
+    // even Low logs one unsupported shader, and the game still played.
     GraphicsQuality graphicsQuality = GraphicsQuality::Low;
     // Frames per second; 0 leaves the limit to the game.
     int frameRateLimit = 0;
@@ -106,7 +107,7 @@ public:
     bool operator==(const SettingsValues &) const = default;
 };
 
-// One of the game's options on the settings page (task 62), by the name
+// One of the game's options on the settings page, by the name
 // Tavern keeps it under. The values are Tavern's own: a volume in percent, a
 // switch 0 or 1, a choice its number; src/game/gameoptions.cpp turns them
 // into the game's spelling.

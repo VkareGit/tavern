@@ -11,9 +11,10 @@
 //
 // Written from: RFC 9110 sections 14 and 15
 // (https://www.rfc-editor.org/rfc/rfc9110) for the status codes and byte
-// ranges each kind stands for, RFC 6585 section 4 for 429, and card doc-2
-// fact 3 for what a failed host means ("try the next host"); the grouping
-// into kinds is the project's own design for task 22.
+// ranges each kind stands for, RFC 6585 section 4 for 429, and the cdns
+// table of https://wowdev.wiki/TACT#HTTP_URLs for what a failed host means
+// (another host of the region serves the same files); the grouping into
+// kinds is the project's own design.
 
 #include <QByteArray>
 #include <QMetaType>

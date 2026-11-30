@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
-// Where Tavern keeps things (task 70): one folder, the Tavern folder, chosen
+// Where Tavern keeps things: one folder, the Tavern folder, chosen
 // on the first run, holds everything Tavern downloads or writes for the
 // game; only the settings file, which names that folder, stays in the
 // configuration directory.
@@ -17,7 +17,7 @@
 //     .hearthstone.tavern/         the installer's side directory and the
 //                                  lock, only while they are needed
 //                                  (src/launch/installlock.h)
-//     game-home/                   the game's own HOME (decision 10)
+//     game-home/                   the game's own HOME
 //     store/                       the download store (src/engine/objectstore.h)
 //
 // The chosen folder is always the parent of the game directory, never the
@@ -34,7 +34,7 @@
 //
 //   the settings file        $XDG_CONFIG_HOME/tavern/settings.json
 //   the proposed folder      $XDG_DATA_HOME/tavern
-//   before task 70 the store $XDG_CACHE_HOME/tavern/store (found and moved
+//   before the folder, the store $XDG_CACHE_HOME/tavern/store (found and moved
 //                            into the folder when an older install is kept)
 
 #include <QString>
@@ -82,8 +82,8 @@ bool isSameOrBelow(const QString &inner, const QString &outer);
 // What a folder holds that shows it is Tavern's (an empty folder is none of
 // these): the marker, a game directory with Tavern's install state, a store
 // with its own marker, or a saved login beside the game directory. Each is
-// looked at without following links: a link named like one is no evidence
-// (third review T6). A directory that merely has one of Tavern's names
+// looked at without following links: a link named like one is no evidence.
+// A directory that merely has one of Tavern's names
 // ("hearthstone", "game-home", "store") is no evidence either.
 struct FolderContents {
     bool exists = false;

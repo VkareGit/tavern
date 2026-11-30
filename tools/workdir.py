@@ -24,7 +24,7 @@ there is one set of rules:
      module when it created or took over the directory); a missing one
      (created, with the marker); an empty one (taken over, the marker
      written); and, for the directories under build/ that predate the
-     marker (third review T9: never a directory merely for being there):
+     marker (never a directory merely for being there):
        - build/<name> where <name> is the default directory of one of the
          repository's scripts (DEFAULTS: build/check of bin/check, build/app
          of tests/app/run, ...), which only those scripts make;

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The patch-service tables, the two config files and the CDN URLs, checked
-// against the recorded build and the numbers of behaviour card doc-2 (its
-// "Jak sprawdzić" table, which tools/verify_fixture_formats.py prints), and
+// against the recorded build and the numbers an independent reader gives
+// (tools/verify_fixture_formats.py prints them), and
 // against broken input that must give an error, never a crash.
 
 #include <QtTest>

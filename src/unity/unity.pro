@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# The Unity player installer (task 29, card doc-5, decision 7): reads the
+# The Unity player installer: reads the
 # Unity version the game needs, finds the linux-mono module of the macOS
 # editor in Unity's release API, downloads it and extracts the six player
 # files into the game directory. A static library of its own, next to the

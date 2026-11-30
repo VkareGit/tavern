@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
-// The window's way into the login area (task 35) without linking Qt
+// The window's way into the login area without linking Qt
 // WebEngine into the tavern program.
 //
 // Qt WebEngine is large: linked into `tavern`, the dynamic loader maps and

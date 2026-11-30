@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Tests of the game area: the login token (task 34, card doc-7) and
-// client.config with the game's own home (task 31, card doc-8, doc-4).
+// Tests of the game area: the login token and client.config with the
+// game's own home.
 //
 // Evidence from outside this code: the token vectors come from
 // tools/token_vector.py (tests/game/token-vectors.json, regenerated and
-// compared by tests/game/run), a few keys were measured by the card under
-// the game's own Mono, and client.config is compared with the reference
+// compared by tests/game/run), a few keys were measured under the game's
+// own Mono, and client.config is compared with the reference
 // install's file. Every name and token is fictitious.
 
 #include "clientconfig.h"
@@ -218,7 +218,7 @@ private slots:
     void initTestCase();
     void cleanupTestCase();
 
-    // Task 34: the token.
+    // The token.
     void tokenVectors_data();
     void tokenVectors();
     void keysMeasuredUnderMono();
@@ -232,7 +232,7 @@ private slots:
     void tokenFileFailureKeepsOldFile();
     void accountChangeReplacesFile();
     void logoutAndPresence();
-    // Task 74 (second review R5, R6, R19, R23).
+    // The token's three writers: the installer, a login and a logout.
     void adoptionTakesOnlyThisUsersToken();
     void adoptionNeverReplacesANewerLogin();
     void loginAndAdoptionKeepOneOrder();
@@ -240,14 +240,15 @@ private slots:
     void logoutRefusesAForeignLink();
     void logoutRemovesTokensOfTheEarlierLimit();
     void savedLoginDecryptsWhatItReports();
-    // Task 77 (third review T13, T19; second review R19, the rest).
+    // The file beside the game directory, a login during a folder move and a
+    // logout that stops half way.
     void adoptionAndLoginRecogniseTheFileBesideTheGame();
     void aLoginThatWaitedForAMovedFolderChangesNothing();
     void aLogoutThatStopsHalfWaySaysWhatWent();
     void longestTokenFitsTheStandIn();
     void noTokenInAnyEmittedString();
 
-    // Task 31: client.config and the game's home.
+    // client.config and the game's home.
     void clientConfigMatchesReference();
     void clientConfigRegions();
     void clientConfigRefusesUnknownValues();
@@ -280,7 +281,7 @@ void TestGame::cleanupTestCase()
     }
 }
 
-// --- Task 34 ------------------------------------------------------------
+// --- The token ----------------------------------------------------------
 
 void TestGame::tokenVectors_data()
 {
@@ -344,9 +345,8 @@ void TestGame::tokenVectors()
 
 void TestGame::keysMeasuredUnderMono()
 {
-    // Values card doc-7 measured by running the game's own GetEncryptionKey
-    // and EncryptStringToBytes under its Mono (checks 3 and 6), independent
-    // of the Python script.
+    // Values measured by running the game's own GetEncryptionKey and
+    // EncryptStringToBytes under its Mono, independent of the Python script.
     const struct {
         const char *user;
         const char *key;
@@ -385,7 +385,7 @@ void TestGame::callbackAccepted_data()
     QTest::addColumn<QByteArray>("url");
     QTest::addColumn<QString>("token");
 
-    // Card doc-7, check 2.
+    // The shape of a recorded login's callback, with made-up values.
     QTest::newRow("card example")
         << QByteArray("blizzard-hearthstone://localhost:0/?accountId=17&ST=EU-FICTIONAL%2BONLY&flow_type=hard_account_login")
         << QStringLiteral("EU-FICTIONAL+ONLY");
@@ -446,7 +446,7 @@ void TestGame::callbackRefused_data()
     QTest::newRow("token too long") << base + "ST=" + QByteArray(int(maxTokenLength) + 1, 'A') << GameError::TooLarge;
     QTest::newRow("address too long") << base + "x=" + QByteArray(int(maxCallbackLength), 'A') + "&ST=EU-A"
                                       << GameError::TooLarge;
-    // Card doc-7, check 2: a foreign host, the HTTPS login page with the
+    // A foreign host, the HTTPS login page with the
     // same parameter, and the account-linking page are no callbacks.
     QTest::newRow("foreign host") << QByteArray("blizzard-hearthstone://evil.example:0/?ST=EU-A")
                                   << GameError::NotCallback;
@@ -475,7 +475,8 @@ void TestGame::callbackRefused()
 
 void TestGame::gameUserResolution()
 {
-    // Card doc-7, fact 4: USER when set (even empty), else pw_name, else
+    // As the game's Mono reads Environment.UserName: USER when set (even
+    // empty), else pw_name, else
     // "somebody"; USERNAME plays no part (it is not even an input).
     auto fromUser = gameUserFrom(QByteArray("fixture-11"), QByteArray("passwd-name"));
     QVERIFY(fromUser.ok());
@@ -607,7 +608,7 @@ void TestGame::tokenFileFailureKeepsOldFile()
 
 void TestGame::accountChangeReplacesFile()
 {
-    // Card doc-7, check 5: a successful login for account B replaces A's
+    // A successful login for account B replaces A's
     // file in one step; a cancelled one (no callback, so no token) leaves it.
     GameDir game;
     const GameProfile profile = profileFor(game.path, game.path, QStringLiteral("fixture-11"));
@@ -653,7 +654,7 @@ void TestGame::logoutAndPresence()
     QVERIFY(tokenFilePresent(game.path));
     QVERIFY(QFile::setPermissions(game.store(), QFileDevice::ReadOwner | QFileDevice::WriteOwner));
 
-    // DRAFT-41: a token for another user is not removed.
+    // A token for another user is not removed.
     auto refused = removeTokenFile(game.path, u"someone-else");
     QVERIFY(!refused.ok());
     QCOMPARE(refused.failure().kind, GameError::NotTavern);
@@ -673,7 +674,7 @@ void TestGame::logoutAndPresence()
     QVERIFY(QFile::remove(path));
 
     // A regular <game>/token, as saved before tokenplace.h: what is not a
-    // token is not one, and is left as it is (DRAFT-41).
+    // token is not one, and is left as it is.
     QVERIFY(writeRaw(path, QByteArray()));
     QVERIFY(!tokenFilePresent(game.path));
     QVERIFY(writeRaw(path, QByteArray(17, 'x')));
@@ -709,7 +710,7 @@ void TestGame::logoutAndPresence()
     QVERIFY(!removeTokenFile(game.path, user).ok());
     QVERIFY(QDir(game.path).rmdir(QStringLiteral("token")));
 
-    // DRAFT-41: a directory that is not a game directory is not touched,
+    // A directory that is not a game directory is not touched,
     // even when its token is a real login: a mistyped --game-dir.
     GameDir other;
     QVERIFY(writeRaw(other.path + QStringLiteral("/notes.txt"), "mine\n"));
@@ -831,7 +832,7 @@ void TestGame::noTokenInAnyEmittedString()
     }
 }
 
-// --- Task 74: the token's three writers ----------------------------------
+// --- The token's three writers -------------------------------------------
 
 namespace {
 
@@ -887,7 +888,7 @@ struct CheckpointScope {
 
 void TestGame::adoptionTakesOnlyThisUsersToken()
 {
-    // Second review R5: the installer adopts a regular <game>/token only
+    // The installer adopts a regular <game>/token only
     // when it is a login Tavern saved for this user. Anything else is left
     // where it is and the adoption says so; nothing beside the game
     // directory is written.
@@ -924,7 +925,7 @@ void TestGame::adoptionTakesOnlyThisUsersToken()
 
 void TestGame::adoptionNeverReplacesANewerLogin()
 {
-    // Second review R6: a token file beside the game directory newer than
+    // A token file beside the game directory newer than
     // the regular <game>/token (a login that was interrupted before it put
     // its link) is the current login; the adoption keeps it and only puts
     // the link in place of the older file.
@@ -949,7 +950,7 @@ void TestGame::adoptionNeverReplacesANewerLogin()
 
 void TestGame::loginAndAdoptionKeepOneOrder()
 {
-    // Second review R6: the user is logged in as A by the earlier rule (a
+    // The user is logged in as A by the earlier rule (a
     // regular <game>/token) and logs in as B while an install adopts the old
     // file. The install's adoption runs exactly while the login is between
     // writing B and putting the link; whatever the order, B must be what
@@ -983,7 +984,7 @@ void TestGame::loginAndAdoptionKeepOneOrder()
 
 void TestGame::logoutAndLoginKeepOneOrder()
 {
-    // Second review R19: a login runs while logout is between checking the
+    // A login runs while logout is between checking the
     // file and removing it. The two happen one after the other: logout
     // removes the file it checked and says so, the login's token stays.
     const QString user = QStringLiteral("fixture-11");
@@ -1016,7 +1017,7 @@ void TestGame::logoutAndLoginKeepOneOrder()
 
 void TestGame::logoutRefusesAForeignLink()
 {
-    // Second review R19: <game>/token is a link, but not the one Tavern
+    // <game>/token is a link, but not the one Tavern
     // makes: it leads to another saved login. With no token file of its
     // own beside the game directory, logout must not report a clean logout
     // while the game still reads a token; it refuses and removes nothing.
@@ -1042,7 +1043,7 @@ void TestGame::logoutRefusesAForeignLink()
 
 void TestGame::savedLoginDecryptsWhatItReports()
 {
-    // Task 57 and DRAFT-80: the one answer for `tavern login --status` and
+    // The one answer for `tavern login --status` and
     // the window. A file of a token's size is not yet a login: it must
     // decrypt for this user, at the place the game reads.
     const QString user = QStringLiteral("fixture-11");
@@ -1083,7 +1084,7 @@ void TestGame::savedLoginDecryptsWhatItReports()
     QVERIFY(check(game.path, SavedLoginState::Damaged, QStringLiteral("unreadable"), game.store()));
     QVERIFY(writeRaw(game.store(), QByteArray()));
     QVERIFY(check(game.path, SavedLoginState::Damaged, QStringLiteral("cut-short"), game.store()));
-    // Bytes of a token's size that are no token (DRAFT-80's case).
+    // Bytes of a token's size that are no token.
     QVERIFY(writeRaw(game.store(), QByteArray(32, 'x')));
     QVERIFY(tokenFilePresent(game.path));
     QVERIFY(check(game.path, SavedLoginState::Damaged, QStringLiteral("unreadable"), game.store()));
@@ -1137,7 +1138,7 @@ void TestGame::savedLoginDecryptsWhatItReports()
 
 void TestGame::logoutRemovesTokensOfTheEarlierLimit()
 {
-    // Second review R23: the earlier limit let a login save up to 4096
+    // The earlier limit let a login save up to 4096
     // bytes of token (4112 encrypted); logout must still recognise and
     // remove such a file, in both places.
     const QString user = QStringLiteral("fixture-11");
@@ -1163,7 +1164,7 @@ void TestGame::logoutRemovesTokensOfTheEarlierLimit()
 
 void TestGame::adoptionAndLoginRecogniseTheFileBesideTheGame()
 {
-    // Third review T19: the name beside the game directory holds something
+    // The name beside the game directory holds something
     // that is not a login of this user (a file of mine, bytes of a token's
     // size, someone else's token, a link) while <game>/token is a valid
     // login of the earlier rule. Neither adoption nor login changes either
@@ -1205,7 +1206,7 @@ void TestGame::adoptionAndLoginRecogniseTheFileBesideTheGame()
 
 void TestGame::aLoginThatWaitedForAMovedFolderChangesNothing()
 {
-    // Third review T13: a login waits for the token lock while the folder
+    // A login waits for the token lock while the folder
     // is moved; the mover holds the old folder's lock until the old
     // contents are gone. Once the login has the lock it must not write into
     // the old place: it fails with Moved, and the login in the folder's new
@@ -1262,7 +1263,7 @@ void TestGame::aLoginThatWaitedForAMovedFolderChangesNothing()
 
 void TestGame::aLogoutThatStopsHalfWaySaysWhatWent()
 {
-    // Second review R19, the rest: logout finds a login in both places and
+    // Logout finds a login in both places and
     // removes the one beside the game directory, but cannot remove the one
     // in it. The message must say that the first one is gone, not that
     // nothing was removed.
@@ -1298,7 +1299,7 @@ void TestGame::aLogoutThatStopsHalfWaySaysWhatWent()
     }
 }
 
-// --- Task 31 ------------------------------------------------------------
+// --- client.config and the game's home ----------------------------------
 
 void TestGame::clientConfigMatchesReference()
 {
@@ -1467,10 +1468,10 @@ void TestGame::gameHomeLayout()
 void TestGame::gameLaunchEnvironment()
 {
     QProcessEnvironment session;
-    session.insert(QStringLiteral("HOME"), QStringLiteral("/home/owner"));
-    session.insert(QStringLiteral("XDG_CONFIG_HOME"), QStringLiteral("/home/owner/.config"));
-    session.insert(QStringLiteral("XDG_STATE_HOME"), QStringLiteral("/home/owner/.local/state"));
-    session.insert(QStringLiteral("USER"), QStringLiteral("owner"));
+    session.insert(QStringLiteral("HOME"), QStringLiteral("/home/player"));
+    session.insert(QStringLiteral("XDG_CONFIG_HOME"), QStringLiteral("/home/player/.config"));
+    session.insert(QStringLiteral("XDG_STATE_HOME"), QStringLiteral("/home/player/.local/state"));
+    session.insert(QStringLiteral("USER"), QStringLiteral("player"));
     session.insert(QStringLiteral("DISPLAY"), QStringLiteral(":0"));
     session.insert(QStringLiteral("WAYLAND_DISPLAY"), QStringLiteral("wayland-1"));
     session.insert(QStringLiteral("XDG_RUNTIME_DIR"), QStringLiteral("/run/user/1000"));

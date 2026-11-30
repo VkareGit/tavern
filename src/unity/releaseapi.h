@@ -2,10 +2,9 @@
 #pragma once
 
 // Unity's public release API: which package carries the Linux player of a
-// given Unity version. Written from behaviour card doc-5 ("Karta:
-// odtwarzacz Unity"), fact F2, and decision 7 (take the "Linux Build Support
-// (Mono)" module of the macOS editor, 81 MB, instead of the 4.2 GB Linux
-// editor); checked against the recorded answer for 6000.3.11f1
+// given Unity version. Written from the API's answers and the project's own
+// choice to take the "Linux Build Support (Mono)" module of the macOS
+// editor, 81 MB, instead of the 4.2 GB Linux editor; checked against the recorded answer for 6000.3.11f1
 // (tests/unity/data/api-6000.3.11f1.json); public source: the API itself,
 // https://services.api.unity.com/unity/editor/release/v1/releases?version=6000.3.11f1
 //
@@ -15,7 +14,7 @@
 // with "id": "linux-mono" is the package: "url", "type" ("PKG"),
 // "downloadSize" {"value", "unit": "BYTE"} and "integrity" ("md5-" and the
 // base64 MD5 of the file). The Linux editor has no linux-mono module and the
-// Windows ones are installers (.exe) this code does not read (doc-5 F6), so
+// Windows ones are installers (.exe) this code does not read, so
 // only MAC_OS counts. When both architectures list the module, they must
 // name the same file; two different answers are Ambiguous rather than a
 // guess.

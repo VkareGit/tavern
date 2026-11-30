@@ -4,10 +4,9 @@
 // The BLTE decoder of blte.h, as a stream: the object is fed in pieces of
 // any size as it arrives from the network, and the content goes out to a
 // sink piece by piece, so a file of hundreds of MB passes through a few
-// hundred KB of memory. Written from the same behaviour card, doc-3 ("Karta:
-// BLTE, tabela kodowania, manifest instalacji, indeks archiwum"), section
-// "BLTE — od obiektu CDN do treści"; public sources: https://wowdev.wiki/BLTE
-// and https://cascette-rs.readthedocs.io/en/latest/compression/blte.html.
+// hundred KB of memory. Written from the same public sources:
+// https://wowdev.wiki/BLTE and
+// https://cascette-rs.readthedocs.io/en/latest/compression/blte.html.
 //
 // It accepts exactly what decodeBlte accepts (the fuzz harness for BLTE
 // checks the two against each other on every input) and checks the same

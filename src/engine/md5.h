@@ -2,10 +2,8 @@
 #pragma once
 
 // MD5 keys, the names of almost everything in TACT: content keys, encoding
-// keys, config and archive names. Written from the behaviour cards doc-2
-// ("Karta: usługa wersji, CDN i pliki konfiguracyjne") and doc-3 ("Karta:
-// BLTE, tabela kodowania, manifest instalacji, indeks archiwum"); public
-// source: https://wowdev.wiki/TACT#Glossary.
+// keys, config and archive names. Written from the public source
+// https://wowdev.wiki/TACT#Glossary.
 //
 // A key is kept as its 16 raw bytes, not as text, so two spellings of the
 // same key (upper and lower case hex) compare equal, and the ordering used

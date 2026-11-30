@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
-// Whether a folder can be the Tavern folder (task 70), checked before
+// Whether a folder can be the Tavern folder, checked before
 // anything is created there. Written from no outside source: the findings
 // and their order are the project's own design; the probe asks the file
 // system itself through link(2), symlink(2) and renameat2(2)
@@ -10,7 +10,7 @@
 // https://man7.org/linux/man-pages/man2/rename.2.html) and the room through
 // statvfs(3) (https://man7.org/linux/man-pages/man3/statvfs.3.html), against
 // the measured sizes of space.h. Each finding has a kind the window turns into
-// one plain sentence (src/app/qml/FolderPage.qml) and the command line into
+// one plain sentence (src/app/qml/FolderCheckPanel.qml) and the command line into
 // another; nothing here is shown as it is.
 //
 // Refused, in this order (the first that applies is the answer):

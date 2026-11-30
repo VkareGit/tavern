@@ -3,9 +3,9 @@
 
 // The command the engine calls before starting the game: make sure the game
 // directory holds the Linux Unity player of exactly the Unity version the
-// game's files name, and install or replace it when not. Written from
-// behaviour card doc-5 ("Karta: odtwarzacz Unity") and decision 7; task 29,
-// acceptance criteria 1 to 4.
+// game's files name, and install or replace it when not. Written from our
+// own measurements of the game's files and of Unity's packages (see
+// unityversion.h, releaseapi.h, xar.h and playerfiles.h for each source).
 //
 // What ensurePlayer does, in order:
 //
@@ -15,7 +15,8 @@
 //     and mode of each of the six files). If the marker names the required
 //     version and every file on disk still has its size, mode and MD5, it
 //     returns AlreadyInstalled without touching the network. The marker is
-//     Tavern's own record, never a source of the version (doc-5 F1);
+//     Tavern's own record, never a source of the version (that is the
+//     game's own files);
 //  3. otherwise asks Unity's release API for the version (releaseapi.h);
 //  4. downloads the package into <cache>/unity-player/<version>/ in byte
 //     ranges of rangeBytes appended to a ".part" file, so an interrupted
@@ -81,7 +82,7 @@ struct EnsureOptions {
     // Stops the call: checked between the steps and between ranges, and a
     // download in flight is cancelled at once; the call then fails with
     // network Cancelled. The .part file keeps what arrived, so the next
-    // call resumes (draft 18).
+    // call resumes.
     const CancelToken *cancel = nullptr;
     // Package bytes on disk so far (resumed ones included) and the
     // package's size, as the download goes.

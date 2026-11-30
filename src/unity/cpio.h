@@ -3,8 +3,7 @@
 
 // A streaming reader for cpio archives in the POSIX "odc" format (portable
 // ASCII, magic "070707"), the format of the Unity package's Payload once it
-// is inflated. Written from behaviour card doc-5 ("Karta: odtwarzacz
-// Unity"), fact F3, and the measured payload of 6000.3.11f1 (545 entries
+// is inflated. Written from the measured payload of 6000.3.11f1 (545 entries
 // with the trailer, 516 regular files, 28 directories, no links, 508 zero
 // bytes after the trailer); public sources: POSIX.1-2008, pax, "cpio
 // Interchange Format",

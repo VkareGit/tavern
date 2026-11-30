@@ -2,10 +2,8 @@
 #pragma once
 
 // Where the engine gets TACT files from: the patch service's two tables and
-// the objects a CDN serves by key. Written from behaviour card doc-2
-// ("Karta: usługa wersji, CDN i pliki konfiguracyjne"), facts 1 and 4 (what
-// is fetched and by which key) and doc-3, section "Zwykły indeks archiwum CDN"
-// (an object inside an archive is a byte range of it); public sources:
+// the objects a CDN serves by key (an object inside an archive is a byte
+// range of it). Written from the public sources
 // https://wowdev.wiki/TACT#HTTP_URLs and https://wowdev.wiki/TACT#Data_Files.
 //
 // A source only hands over bytes; every check (a config's MD5, a BLTE

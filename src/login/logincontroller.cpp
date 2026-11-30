@@ -515,7 +515,7 @@ void LoginController::handleNewWindow(QWebEngineNewWindowRequest *request)
     const QUrl url = request->requestedUrl();
     const Verdict verdict = classify(m_options.policy, url, true);
     if (verdict == Verdict::Callback) {
-        // DRAFT-47: a new window's request does not say which frame asked
+        // A new window's request does not say which frame asked
         // for it, so a frame of another site could hand in a token of its
         // choice this way. The login goes on; the page's own redirect or
         // the system browser ends it.

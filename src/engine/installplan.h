@@ -4,14 +4,11 @@
 // The install plan: for one region and locale, the build to install and
 // every file it needs, with its target path in the game directory, its size,
 // its content key and the encoding key it is fetched by. Nothing is
-// downloaded or written. Written from behaviour cards doc-2 ("Karta: usługa
-// wersji, CDN i pliki konfiguracyjne": versions row, cdns row, the two
-// configs), doc-3 ("Karta: BLTE, tabela kodowania, manifest instalacji,
-// indeks archiwum": decoding the encoding table and the install manifest,
-// the tag filter, the size check against the encoding table) and doc-4
-// ("Karta: układ plików po instalacji": the target paths, see
-// installlayout.h); public sources: https://wowdev.wiki/TACT and
-// https://cascette-rs.readthedocs.io/en/latest/.
+// downloaded or written. Written from the public sources
+// https://wowdev.wiki/TACT and https://cascette-rs.readthedocs.io/en/latest/
+// (the versions and cdns rows, the two configs, decoding the encoding table
+// and the install manifest, the tag filter, the size check against the
+// encoding table) and installlayout.h (the target paths).
 //
 // The steps, each checked before the next uses it:
 //

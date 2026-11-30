@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
-// The Key=Value line files the game reads: client.config (card doc-8 F5) and
-// its options.txt (doc-8 F7). Both are edited by keeping the user's lines
+// The Key=Value line files the game reads: client.config (clientconfig.h)
+// and its options.txt (gameoptions.h). Both are edited by keeping the user's lines
 // and changing only named keys, so both need the same splitting and the
 // same notion of a line's key.
 

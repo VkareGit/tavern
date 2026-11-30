@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
-// What the window knows about the Tavern folder (task 70), for the first-run
+// What the window knows about the Tavern folder, for the first-run
 // page and the settings page's "Game folder" section. Like Settings it only
 // holds state and passes requests on: the backend checks folders, chooses,
 // keeps an earlier install and moves (RealBackend through src/locations,
@@ -25,11 +25,11 @@ class FolderState : public QObject {
     Q_OBJECT
     // No folder chosen yet: the window shows the first-run page.
     Q_PROPERTY(bool firstRun READ firstRun NOTIFY changed)
-    // The settings name separate places (the shape before task 70).
+    // The settings name separate places (the shape before the Tavern folder).
     Q_PROPERTY(bool custom READ custom NOTIFY changed)
     Q_PROPERTY(QString current READ current NOTIFY changed)
     // The folder shown was given with --folder for this run only: it is
-    // not the saved one and is not moved from the window (third review T10).
+    // not the saved one and is not moved from the window.
     Q_PROPERTY(bool temporary READ temporary NOTIFY changed)
     Q_PROPERTY(QString proposed READ proposed NOTIFY changed)
 
@@ -84,7 +84,7 @@ class FolderState : public QObject {
     Q_PROPERTY(QString movedFrom READ movedFrom NOTIFY changed)
 
     // A move whose record is kept because a place it wrote to cannot be
-    // reached (src/locations/foldermove.h, fourth review F1, F2): the place
+    // reached (src/locations/foldermove.h): the place
     // Tavern waits for, what stays there if the move is forgotten, and the
     // engine's whole sentence for the details. The folder in use works.
     Q_PROPERTY(bool pendingMove READ pendingMove NOTIFY changed)
@@ -92,7 +92,7 @@ class FolderState : public QObject {
     Q_PROPERTY(QString pendingLeftBehind READ pendingLeftBehind NOTIFY changed)
     Q_PROPERTY(QString pendingDetail READ pendingDetail NOTIFY changed)
     // The folder the settings name is not there, or another folder is in
-    // its place (F3): nothing can be installed or played until it is found
+    // its place: nothing can be installed or played until it is found
     // again (only the folder Tavern chose is taken back) or replaced.
     Q_PROPERTY(bool missing READ missing NOTIFY changed)
     Q_PROPERTY(QString missingDetail READ missingDetail NOTIFY changed)
@@ -191,8 +191,13 @@ public:
     Q_INVOKABLE void consider(const QString &path, tavern::app::FolderState::Purpose purpose);
     Q_INVOKABLE void considerUrl(const QUrl &url, tavern::app::FolderState::Purpose purpose);
     // Looks at the suggested subfolder instead, for the same purpose; the
-    // flow goes on as for any folder looked at (its confirmation too).
+    // flow goes on as for any folder looked at (its confirmation too). A
+    // folder refused for starting over (Replace) is not looked at first: its
+    // suggestion is chosen at once, as the start over was confirmed already.
     Q_INVOKABLE void useSuggestion();
+    // The same for the real place of a folder refused as reached through a
+    // link.
+    Q_INVOKABLE void useRealPath();
     Q_INVOKABLE void choose();
     Q_INVOKABLE void keepFound();
     Q_INVOKABLE void move();
@@ -257,6 +262,9 @@ signals:
     void changed();
 
 private:
+    void clearCandidate();
+    void replaceMissing(const QString &path);
+
     Actions m_actions;
     bool m_firstRun = false;
     bool m_custom = false;

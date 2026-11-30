@@ -9,7 +9,7 @@ python3 tools/similarity/scan.py . OTHER_CHECKOUT \
 
 The historical tree includes the retired login helper. By default the scanner compares tracked working files and non-ignored untracked files. Use stationary checkouts, or pin either tree with `--left-rev REV` and `--right-rev REV`. Additional `--left-history REV:PATH` and `--right-history REV:PATH` options are repeatable. Use `--json` for machine-readable output.
 
-Exit **0** means no candidates, **1** means matches need review, and **2** means the comparison failed. All matches count, including known protocol fields and standard licence wording. Backlog document 10 records the audited revisions and verdicts.
+Exit **0** means no candidates, **1** means matches need review, and **2** means the comparison failed. All matches count, including known protocol fields and standard licence wording.
 
 | Evidence | Threshold |
 | --- | --- |

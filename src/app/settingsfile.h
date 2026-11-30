@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
-// The window's settings file (task 39, task 63). Where it is and where
-// everything else is (the Tavern folder, task 70) is the locations area's
+// The window's settings file. Where it is and where
+// everything else is (the Tavern folder) is the locations area's
 // answer (src/locations/resolver.h): the file lives at
 // $XDG_CONFIG_HOME/tavern/settings.json unless `tavern open --settings`
 // names another, and the keys that say where things are ("tavernFolder",

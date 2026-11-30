@@ -5,8 +5,9 @@
     python3 -I tests/game/make_token_vectors.py > tests/game/token-vectors.json
 
 The vectors come from tools/token_vector.py, the independent implementation
-of the token derivation (card doc-7, check 3): first exactly the vectors its
-main() prints, then the user-name edge cases the card lists, computed with
+of the token derivation (its vectors were reproduced byte for byte by the
+game's own methods under its own Mono): first exactly the vectors its
+main() prints, then user-name edge cases, computed with
 the same script's vector() function. tests/game/run regenerates this output
 and fails if the committed file differs. Every name and token is fictitious.
 """

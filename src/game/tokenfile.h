@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
-// The login token: login writes it, logout removes it. Written from card
-// doc-7 ("Karta: logowanie Battle.net i token"), facts 3, 4 and 7 and check
-// 5, and draft DRAFT-41.
+// The login token: login writes it, logout removes it. Written from the IL of the game's blizzard.bgsclient.dll
+// and Assembly-CSharp.dll (DesktopLoginTokenFetcher), and our trials with a
+// copy of the game; logout acts only on a game directory and a login Tavern
+// saved.
 //
 // The game (through the CoreFoundation stand-in) reads <game dir>/token
-// relative to its working directory, which is the game directory (doc-8
-// F1). Where the bytes live is tokenplace.h: beside the game directory, with
+// relative to its working directory, which is the game directory. Where
+// the bytes live is tokenplace.h: beside the game directory, with
 // <game dir>/token a link to them, so that the installer's swap of trees
 // never brings back or loses a login. The file holds encryptToken()'s bytes
 // for the GameProfile's user, the same user whose name the game's
@@ -30,7 +31,7 @@ QString tokenFilePath(const QString &gameDirectory);
 // directory (tokenplace.h storeToken: never creates the game directory).
 GameStatus writeTokenFile(const GameProfile &profile, const LoginToken &token);
 
-// What a game directory is to logout (DRAFT-41): only a directory Tavern
+// What a game directory is to logout: only a directory Tavern
 // logs in and out of is touched.
 enum class GameDirectoryKind : quint8 {
     // Nothing is there.

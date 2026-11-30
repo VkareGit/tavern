@@ -30,7 +30,8 @@ Result<BpsvColumn> parseColumn(QStringView spec, qsizetype lineNumber)
     column.name = spec.first(bang).toString();
     const QStringView type = spec.sliced(bang + 1, colon - bang - 1);
     quint64 maxWidth = 0;
-    // The card says the type is read without regard to case; the recorded
+    // The type is read without regard to case (as the BPSV description
+    // allows); the recorded
     // `versions` header indeed spells one column `String:0`.
     if (type.compare(u"STRING", Qt::CaseInsensitive) == 0) {
         column.type = BpsvType::String;

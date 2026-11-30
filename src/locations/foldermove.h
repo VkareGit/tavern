@@ -2,7 +2,7 @@
 #pragma once
 
 // Choosing the Tavern folder, keeping an earlier install where it is, and
-// moving the folder later without downloading the game again (task 70).
+// moving the folder later without downloading the game again.
 // Written from no outside source: the journal and its recovery are the
 // project's own design, built on rename(2)
 // (https://man7.org/linux/man-pages/man2/rename.2.html: one step on one file
@@ -14,7 +14,7 @@
 // Moving. Tavern's own entries move (places.h isOwnName: the game
 // directory, the installer's side directory, the saved login, the game's
 // home, the store, the marker); everything else in the folder is the
-// person's and stays where it is (task 79): it is named before the move and
+// person's and stays where it is: it is named before the move and
 // in its result, and it is never opened, renamed or looked below (the scan
 // does not even stat it). The old folder then stays too, without its marker.
 //
@@ -23,14 +23,13 @@
 // (src/launch/installlock.h) from before its first step to its end, and an
 // exclusive flock(2) on the folder itself (the lock a login and a logout
 // take to write or remove the saved login, src/game/tokenplace.h) until the
-// old folder is gone or what is left of it is known (third review T13).
+// old folder is gone or what is left of it is known.
 // Before any lock it refuses: a settings file inside the folder (it would
-// wait on its own lock or move away from under its own path, T14); a
+// wait on its own lock or move away from under its own path); a
 // folder that is not the one chosen (no marker or install state of
-// Tavern's, or a marker whose id is not the settings' "tavernFolderId",
-// T6); an installer side directory that is a link or a mount point
-// (T4); a target inside the folder by identity, through a bind mount or a
-// link too, or a target that is a mount point itself (T18). With the locks
+// Tavern's, or a marker whose id is not the settings' "tavernFolderId");
+// an installer side directory that is a link or a mount point; a target inside the folder by identity, through a bind mount or a
+// link too, or a target that is a mount point itself. With the locks
 // held it scans the folder through directory handles (treecopy.h) and
 // refuses a mount point, a device or another user's entry inside its own
 // entries before anything is written. Its journal is the settings file's
@@ -66,11 +65,11 @@
 //                                7 "tavernFolder" = new; a write that did
 //                                  not happen undoes 6 and 2, one whose
 //                                  flush is uncertain keeps the old folder
-//                                  and the journal for the next start (T17)
+//                                  and the journal for the next start
 //                                8 remove from the old folder what the
 //                                  manifest lists and nothing else, each
-//                                  entry only while it is what was copied
-//                                  (T3); what changed or came in is kept
+//                                  entry only while it is what was copied;
+//                                  what changed or came in is kept
 //                                  and named in the result
 //                                9 journal and manifest removed
 //
@@ -107,9 +106,9 @@
 // token on either side. Cancel works until the switch and leaves the old
 // folder as it was (method entries: every entry renamed back, the old
 // folder's times put back); the copy looks at a stop request between chunks
-// of every file (MoveRequest::stop, T26), the gathering between entries.
+// of every file (MoveRequest::stop), the gathering between entries.
 //
-// Durability (fourth review F3, L6): every rename the move or the store
+// Durability: every rename the move or the store
 // adoption makes is flushed in both parents (fsync(2) of each directory)
 // before the settings say anything about it, and a directory the move had
 // to create is flushed in its own parent; the switch is flushed (the
@@ -119,9 +118,9 @@
 // Over an empty folder that was there before, the copy is placed with
 // renameat2(RENAME_EXCHANGE): the empty folder then waits under the staging
 // name, and is put back as the same directory (inode, permissions, ACL)
-// when the move is undone, or removed once the switch is made (L5).
+// when the move is undone, or removed once the switch is made.
 //
-// The one rule of recovery and of every roll-back (fourth review F1, F2):
+// The one rule of recovery and of every roll-back:
 // the record of a move is dropped only when every place the move wrote to
 // has been reached and is proven clean (nothing of the move's own left, or
 // what is left is named as no longer the move's: changed or added by
@@ -142,8 +141,8 @@
 //     journal recorded; the staging directory goes only if its identity is
 //     the journal's; a copy already placed under the new name (its identity
 //     the staging directory's) goes by its manifest, each entry only while
-//     it is what the copy wrote (L2), and an empty folder that was there
-//     comes back as itself (L5); method rename: the folder found at the new
+//     it is what the copy wrote, and an empty folder that was there
+//     comes back as itself; method rename: the folder found at the new
 //     place by its identity is switched to (its parents flushed first), and
 //     one found at the old place while the settings name the new is
 //     switched back (a rename a power cut took back); method entries: only
@@ -156,7 +155,7 @@
 //     joins it, and then step 7.
 //   - switched: the new folder must open, be the copy (identity and
 //     marker) and hold every entry of the manifest by kind, size and time
-//     (T1, L1) before anything of the old one goes; the old folder must be
+//     before anything of the old one goes; the old folder must be
 //     there, or proven gone inside its recorded parent; then step 8.
 // When a running move holds the lock, nothing is touched and the caller is
 // told a move is running.
@@ -166,7 +165,7 @@
 // ".store.tavern-incoming-<id>" ("storeMove" in the settings), the store's
 // lock held, the old store's entries removed by the manifest; a "store"
 // the folder has already is never replaced and the earlier one then stays
-// where it is (T5).
+// where it is.
 //
 // Kill points (TAVERN_CRASH_AT=<point>[:<n>], as the installer's;
 // tests/locations kills at each one): move-recorded, move-renamed,
@@ -206,7 +205,7 @@ struct MoveRequest {
     QString to;
     // The folder the caller showed and the person confirmed: when set, the
     // move is refused ("folder-changed") unless it is the one the settings
-    // name now (third review T10).
+    // name now.
     QString expectedFrom;
     // The command named in the lock's record (src/launch/installlock.h).
     QString command = QStringLiteral("tavern folder --move");
@@ -303,6 +302,9 @@ struct ChoiceOutcome {
     // A folder refused as it is but whose new subfolder would do
     // (foldercheck.h): that subfolder.
     QString suggestion;
+    // A choice refused by the folder's check: that check whole (its real
+    // place and sizes, for a window that says it as it says any check).
+    FolderCheck check;
 };
 
 // Makes `folder` the Tavern folder: checks it (a warning is accepted only
@@ -313,7 +315,7 @@ struct ChoiceOutcome {
 //
 // While a folder is chosen and there, choosing another is refused
 // ("already-chosen": move it instead). While the chosen one is missing
-// (resolver.h Layout::missing; fourth review F3), `folder` is taken back
+// (resolver.h Layout::missing), `folder` is taken back
 // only when its marker carries the settings' "tavernFolderId" (the folder
 // found at another place); anything else is refused
 // ("not-the-missing-folder") unless `replace` says to start over with it,

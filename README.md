@@ -9,7 +9,7 @@ support it.
 
 Where it stands today: everything below works from the window and from the
 command line (`tavern` opens the window; every other command runs without a
-display). The board (`backlog board`) tracks what is still open.
+display).
 
 ## Commands
 
@@ -47,6 +47,12 @@ seconds, or brings less than about 1 kB/s on average over 30 seconds, is
 dropped and tried again on another server, and a download that broke after
 its first 64 KiB goes on from the byte it reached instead of starting over.
 
+`install` and `verify` print their progress as they go: what is downloaded,
+and while files are checked, how many were compared by size and time and how
+many bytes were read to compare them with Blizzard's checksums (with `--json`,
+`progress` events of phase `fetch`, `check` or `hash`). The window shows the
+same in its progress card.
+
 ## Install
 
 On Arch or Omarchy, from this checkout:
@@ -75,9 +81,12 @@ The package installs:
 | --- | --- |
 | `/usr/bin/tavern` | a link to `/usr/lib/tavern/tavern` |
 | `/usr/lib/tavern/tavern` | the program |
+| `/usr/lib/tavern/libtavern-login.so` | the login page's part of the program, loaded only when the window logs in |
 | `/usr/lib/tavern/stubs/` | the stand-in libraries, built when the package is |
 | `/usr/share/applications/tavern.desktop` | the launcher entry |
-| `/usr/share/icons/hicolor/*/apps/tavern.*` | the icon (`design/icon`) |
+| `/usr/share/applications/local.tavern.Login.desktop` | the entry that hands a login finished in the browser back to Tavern (see "Logging in") |
+| `/usr/share/dbus-1/services/local.tavern.Login.service` | the same through D-Bus activation |
+| `/usr/share/icons/hicolor/*/apps/tavern*` | the icon and its symbolic form (`design/icon`) |
 | `/usr/share/licenses/tavern/LICENSE` | the licence |
 
 `sudo pacman -R tavern tavern-debug` removes only those files and the debug
@@ -93,9 +102,9 @@ keeps them too.
 
 ### Other distributions
 
-For any other x86-64 distribution there is an AppImage, a single file that
-carries Tavern with its Qt and uses the machine's own C library, drivers and
-sound:
+For other x86-64 distributions with glibc 2.43 or newer (checked on Ubuntu
+26.04 and Fedora 45) there is an AppImage, a single file that carries
+Tavern with its Qt and uses the machine's own C library, drivers and sound:
 
 ```sh
 bin/package-appimage           # build build/packaging/Tavern-<version>-x86_64.AppImage
@@ -192,8 +201,10 @@ An install from before the Tavern folder (the game in
 `~/.local/share/tavern/hearthstone`, the store in `~/.cache/tavern/store`) is
 found on the first run and kept where it is; its store moves into the folder.
 A settings file that names separate places keeps working: if they make up one
-folder's layout, that folder is taken as the Tavern folder, otherwise the
-three places are used as they are.
+folder's layout, that folder is taken as the Tavern folder (other files in it
+stay where they are and are named, as long as the folder holds an install,
+the store or the saved login), otherwise the three places are used as they
+are.
 
 Outside the Tavern folder there are only:
 
@@ -270,28 +281,32 @@ xdg-mime default local.tavern.Login.desktop x-scheme-handler/blizzard-hearthston
 
 | Path | Contents |
 | --- | --- |
-| `backlog/` | tasks, decisions and documents (Backlog.md) |
-| `bin/` | scripts: `build`, `test`, `check`, `install`, `reference-manifest`, `record-fixtures` |
+| `bin/` | scripts: `build`, `test`, `check`, `fuzz`, `install`, `compare-install`, `reference-manifest`, `record-fixtures`, `watch-game-version` |
 | `pkgbuild/` | the Arch package: `PKGBUILD` and `tavern.desktop` |
 | `packaging/` | the AppImage for other distributions: pinned downloads, build and check scripts (`bin/package-appimage`) |
 | `design/` | the icon set and the illustrations, drawn for Tavern |
 | `tavern.pro` | top-level qmake project: the engine, the command line, the tests |
 | `common.pri`, `.qmake.conf` | settings every project shares: C++20, warnings as errors, sanitizer switch |
 | `mkspecs/features/` | qmake feature that passes Qt's headers as system headers |
-| `src/engine/` | the headless engine, a static library: byte reader, command line |
-| `src/cli/` | `main.cpp` of the `tavern` command, which only calls the engine |
-| `tests/<area>/` | Qt Test binaries, `tst_<area>`, linked against the engine |
+| `src/engine/` | the headless engine, a static library: the byte reader, Blizzard's file formats, the install plan, the download store, the command line |
+| `src/net/`, `src/fetch/`, `src/install/` | downloading, fetching a build's files, and installing, updating and verifying as one transaction |
+| `src/unity/`, `src/game/`, `src/launch/` | the Unity player, the game's own files (login token, `client.config`, options, its home) and starting the game |
+| `src/locations/` | the Tavern folder: where everything is, choosing and moving it |
+| `src/app/`, `src/login/` | the window and the Battle.net login page, each a static library of its own |
+| `src/cli/` | `main.cpp` of the `tavern` command, which only calls the libraries |
+| `stubs/` | the generator and tests of the stand-in libraries (`stubs/README.md`) |
+| `tests/<area>/` | Qt Test binaries, `tst_<area>`, linked against the libraries they test |
 | `tests/fuzz/` | libFuzzer harnesses, built with clang by `bin/check` |
 | `tests/workdir/` | `run`: every script and test program refuses to empty a directory that is not its own |
 | `tools/` | helpers of the scripts: `workdir.py` and `workdir.sh` (the work-directory check), the referee, the fake patch service |
-| `fixtures/ngdp/` | recorded server responses, one directory per game build |
+| `fixtures/ngdp/` | recorded server responses of Blizzard's patch service and CDN, one directory per game build, for the offline tests (Blizzard's data, see "Licence") |
 | `fixtures/reference-manifest.tsv` | every file of the reference install: MD5, size, path |
 | `reference/` | copy of a working install and the Unity player (not in git) |
 | `build/` | everything the build writes (not in git) |
 
 The code departs from the flat `src/` of the Omarchy app layout in one way:
-the engine is a static library in `src/engine/` that the `tavern` command,
-the tests and, later, the window all link. Everything Tavern does is an
+each area is a static library (the engine in `src/engine/`, the others beside
+it) that the `tavern` command, the tests and the window all link. Everything Tavern does is an
 engine command, so the window stays a thin client and the tests exercise
 exactly the code the command line runs, without compiling the sources a
 second time.
@@ -304,7 +319,7 @@ fuzz stage of the gate.
 ```sh
 bin/build                  # build into build/; the program is build/tavern
 bin/test                   # build, run every Qt Test binary offscreen, smoke-run tavern without a display
-bin/check                  # the gate: work directories, clean -Werror build, tests, tests under ASan+UBSan, 30 s of fuzzing split over every harness
+bin/check                  # the gate: work directories, clean -Werror build, tests, the window's tests and screenshots, the referee, the stand-ins, the package, the kill test, the game files, tests under ASan+UBSan, 30 s of fuzzing split over every harness
 tests/workdir/run          # only the work-directory stage: no script empties a directory that is not its own
 FUZZ_SECONDS=300 bin/check # the same with a longer fuzz run
 FUZZ_EACH=600 bin/fuzz     # only the fuzzers, every harness for 600 s (FUZZ_JOBS at once)
@@ -350,14 +365,9 @@ bin/reference-manifest     # list the reference install with sizes and MD5 sums
 `tools/systemd/` holds a user service and timer that run
 `bin/watch-game-version` once a day (templates; nothing installs them), and
 `tools/fake_patch_service.py` serves a recorded build locally, optionally
-under a new version name, to rehearse a game update without Blizzard.
-
-## Board
-
-```sh
-backlog board              # in the terminal
-backlog browser            # in the browser, http://127.0.0.1:6420
-```
+under a new version name, to rehearse a game update without Blizzard
+(`--file-index` also serves a loose-object index of the recorded loose
+objects, written by the script, since Blizzard's is not recorded).
 
 ## Licence
 
@@ -376,6 +386,14 @@ What Tavern is built on, all compatible with GPL-3.0:
 | Illustrations and icon in `design/` | made for Tavern, same licence as the program | the window, the launcher entry |
 
 None of these is copied into this repository; the package depends on the
-system's libraries. The game's files are Blizzard's: Tavern downloads them
-from Blizzard's servers to your computer and none of them is part of Tavern.
+system's libraries. The game itself is downloaded from Blizzard's servers to
+your computer, and the program ships none of it. The repository does hold
+data for the offline tests that is not Tavern's: `fixtures/ngdp/` keeps
+recorded responses of Blizzard's patch service and CDN for one game build
+(the version tables, the configs, the encoding table, the install manifest,
+archive indexes and a few objects; Blizzard's data),
+`fixtures/reference-manifest.tsv` lists the names, sizes and checksums of a
+working install, and `tests/unity/data/` keeps an answer of Unity's release
+API and the first bytes and the table of contents of Unity's Linux player
+package.
 

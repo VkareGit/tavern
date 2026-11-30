@@ -2,16 +2,16 @@
 #pragma once
 
 // The six files of the Linux Unity player that go into the game directory,
-// and where. Written from behaviour card doc-5 ("Karta: odtwarzacz Unity"),
-// fact F4: the payload's non-development Mono variant
+// and where. Written from our comparison of the package with a working
+// install: the payload's non-development Mono variant
 // (Variations/linux64_player_nondevelopment_mono) gives exactly these files,
 // byte for byte equal to reference/unity-player/6000.3.11f1 and to the
 // working install in reference/game. Nothing else of the package is copied:
 // Data/Managed and "unity default resources" would overwrite the game's own
-// files (F4, "Nie kopiować"), the debug symbols and libdecor are not needed.
+// files, the debug symbols and libdecor are not needed.
 //
 // The executable is renamed: the player looks for "<name>_Data" next to
-// itself, so Bin/Hearthstone.x86_64 reads Bin/Hearthstone_Data (F4).
+// itself, so Bin/Hearthstone.x86_64 reads Bin/Hearthstone_Data.
 
 #include <QString>
 

@@ -240,9 +240,9 @@ private slots:
         const QString gameDir = makeFakeGame(root.path(), "exit 0\n");
         QProcessEnvironment session;
         session.insert(QStringLiteral("PATH"), QStringLiteral("/usr/bin:/bin"));
-        session.insert(QStringLiteral("HOME"), QStringLiteral("/home/owner"));
-        session.insert(QStringLiteral("XDG_CONFIG_HOME"), QStringLiteral("/home/owner/.config"));
-        session.insert(QStringLiteral("USER"), QStringLiteral("owner"));
+        session.insert(QStringLiteral("HOME"), QStringLiteral("/home/player"));
+        session.insert(QStringLiteral("XDG_CONFIG_HOME"), QStringLiteral("/home/player/.config"));
+        session.insert(QStringLiteral("USER"), QStringLiteral("player"));
         session.insert(QStringLiteral("DISPLAY"), QStringLiteral(":0"));
         LaunchSettings settings;
         settings.extraEnvironment = {QStringLiteral("MANGOHUD=1"), QStringLiteral("EMPTY="), QStringLiteral("WITH_EQUALS=a=b")};
@@ -270,7 +270,7 @@ private slots:
         QTest::newRow("bad name") << QStringLiteral("1A=b");
         QTest::newRow("empty name") << QStringLiteral("=b");
         for (const QString &name : managedVariables())
-            QTest::newRow(qPrintable(name)) << name + QStringLiteral("=/home/owner");
+            QTest::newRow(qPrintable(name)) << name + QStringLiteral("=/home/player");
     }
     void specRefusesBadExtras()
     {
@@ -421,7 +421,7 @@ private slots:
         QCOMPARE(run.exit->signal, SIGSEGV);
     }
 
-    // DRAFT-54: the self-test's log move across file systems copies the
+    // The self-test's log move across file systems copies the
     // whole tree (a subdirectory the game made too) and checks it before
     // the source goes; with a part it cannot copy it removes nothing.
     void aLogTreeMovesWholeOrNotAtAll()
@@ -491,7 +491,7 @@ private slots:
 
     void aLogMoveRemovesOnlyWhatItCopied()
     {
-        // Second review R22: the game (or a leftover process) still writes
+        // The game (or a leftover process) still writes
         // its logs while the self-test moves them. A file added after the
         // tree was listed, and bytes added to a file already copied, must
         // stay in the source and be reported, never removed uncopied; and a
@@ -541,7 +541,7 @@ private slots:
         QVERIFY(!QFileInfo::exists(to.path() + QStringLiteral("/Logs-2")));
     }
 
-    // DRAFT-51: a reference names one process (number and start time) and
+    // A reference names one process (number and start time) and
     // signals its group only while that number is still the game's.
     void aProcessReferenceIsBoundToOneProcess()
     {
@@ -574,7 +574,7 @@ private slots:
 
     void aGroupSignalNeverReachesAReusedNumber()
     {
-        // Second review R18: the game's group ends and its number is given
+        // The game's group ends and its number is given
         // to a new group leader between the reference's check and the
         // signal. The signal must not reach the new group. A process
         // number is made to change hands on purpose in a PID namespace of
@@ -1156,7 +1156,7 @@ private slots:
 
     void aForeignLockFileIsLeftAlone()
     {
-        // Second review R4: a file "lock" in the side directory that is not
+        // A file "lock" in the side directory that is not
         // a lock record (someone's own file under that name) is neither
         // truncated nor removed; acquire refuses and leaves it.
         QTemporaryDir root;
@@ -1185,7 +1185,7 @@ private slots:
 
     void aLockFileWithoutARecordIsNotTaverns()
     {
-        // Third review T20: a file "lock" that holds no lock record, only
+        // A file "lock" that holds no lock record, only
         // whitespace, is someone's own file: neither truncated nor removed.
         // A file of no bytes (an earlier Tavern killed between making and
         // writing it) holds nothing to lose and is taken over. A new lock
@@ -1237,7 +1237,7 @@ private slots:
 
     void theLockGoesNoFurtherThanItsSideDirectory()
     {
-        // Third review T4, the lock's half: the side directory is a link to
+        // For the lock: the side directory is a link to
         // a directory of mine, or a mount point. The lock is refused and
         // nothing is made, truncated or removed in that directory.
         QTemporaryDir root;
@@ -1320,7 +1320,7 @@ private slots:
     // --- the launch check: token and client.config -----------------------
     void aMissingTokenLinkIsPutBack()
     {
-        // Second review R13: a saved login and one the game reads are two
+        // A saved login and one the game reads are two
         // facts. With the login saved beside the game directory but the
         // link in it gone, the launch check puts Tavern's link back (no new
         // login needed); a link of someone else's at that name is reported
@@ -1331,7 +1331,7 @@ private slots:
         auto token = game::tokenFromCallback("blizzard-hearthstone://localhost:0/?ST=EU-FICTIONAL-LINK");
         QVERIFY(token.ok());
         // Saved for this process's user: only a file that decrypts for it
-        // is a login the game reads (second review R13).
+        // is a login the game reads.
         QVERIFY(game::writeTokenFile(profileFor(game, root.path(), currentUser().constData()), token.value()).ok());
         const QString link = game + QStringLiteral("/token");
         QVERIFY(QFile::remove(link));
@@ -1359,7 +1359,7 @@ private slots:
 
     void aLoginReachesTheGameOnlyWhenItDecrypts()
     {
-        // Second review R13, the rest: a file of a token's size that does
+        // A file of a token's size that does
         // not decrypt to a login of this user is no saved login, at either
         // place; and something that is not Tavern's at <game>/token is a
         // problem for the self-test too (the installer's up-to-date
@@ -1400,7 +1400,7 @@ private slots:
 
     void anInspectionChangesNothing()
     {
-        // Third review T27: the check of tavern verify --no-repair and
+        // The check of tavern verify --no-repair and
         // tavern launch --check reports a missing token link without
         // putting it back, and does not wait for the token lock.
         QTemporaryDir root;
@@ -1426,7 +1426,7 @@ private slots:
 
     void aClientConfigMustMatchTheInstall()
     {
-        // Second review R15: client.config's four managed entries must be
+        // client.config's four managed entries must be
         // there once each with the values the installer writes for the
         // installed region and locale (.tavern/install.json); any Aurora.Env
         // that is merely not empty is not enough.

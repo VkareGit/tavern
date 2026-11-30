@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Builds Tavern and runs only the Tavern folder's tests (src/locations,
-# tests/locations, task 70) the way bin/test runs them, then the same under
+# tests/locations) the way bin/test runs them, then the same under
 # AddressSanitizer and UndefinedBehaviorSanitizer. The tests start the
 # tavern program built beside them, under a fake HOME in a temporary
 # directory, and move folders between /dev/shm and /tmp (two file systems).

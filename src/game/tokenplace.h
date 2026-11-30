@@ -3,10 +3,11 @@
 
 // Where the login token of a game directory is kept, so that an install, an
 // update, a resume or a recovery can never bring back a token the user
-// logged out of nor lose a newer login (task 67, review drafts 37 and 43).
-// Written from card doc-7 ("Karta: logowanie Battle.net i token"), fact 3
-// (the game reads <game dir>/token relative to its working directory, which
-// is the game directory: card doc-8 F1), and from the installer's
+// logged out of nor lose a newer login.
+// Written from the game's own code (Assembly-CSharp.dll's
+// DesktopLoginTokenFetcher and the CoreFoundation stand-in read
+// <game dir>/token relative to the working directory, which is the game
+// directory, as our trials with a copy of the game showed), and from the installer's
 // transaction (src/install/installer.h), which builds a new tree beside the
 // game directory and swaps the two with one rename.
 //
@@ -15,8 +16,8 @@
 // a token file in the tree is copied (hard-linked) into it; a logout in the
 // meantime removes only the live tree's name and the swap brings the old
 // token back, and a login in the meantime writes a new file into the old
-// tree, which the swap throws away. Measured in the review (doc-11 W4) and
-// in tests/install's tokenChangesDuringAnUpdateAreKept.
+// tree, which the swap throws away. Measured in
+// tests/install's tokenChangesDuringAnUpdateAreKept.
 //
 // The rule: the token's bytes live outside every tree that is swapped,
 //
@@ -39,7 +40,7 @@
 // the game directory's lock, before it builds a tree, and login does it when
 // it writes.
 //
-// One order for the three writers (second review R5, R6, R19): login
+// One order for the three writers: login
 // (storeToken), the installer's adoption (adoptLegacyToken) and logout
 // (forgetToken, tokenfile.h removeTokenFile) each run under one lock, an
 // exclusive flock(2) on the directory that holds the game directory and the
@@ -58,8 +59,8 @@
 // window): it writes with storeToken(), removes with forgetToken() or
 // removeTokenFile() and asks savedLogin(); none of them creates the game
 // directory, so a login during a first install leaves the directory to the
-// installer (draft 43). The launch check asks ensureTokenReachable(), which
-// puts back a missing link (second review R13).
+// installer. The launch check asks ensureTokenReachable(), which
+// puts back a missing link.
 
 #include "atomicfile.h"
 #include "gameresult.h"
@@ -123,7 +124,7 @@ inline QByteArray tokenLinkText(const QString &gameDirectory)
 // (tokenfile.cpp). NotFound when the directory that holds the game
 // directory does not exist.
 //
-// Once it has the lock it proves the place (third review T13): the
+// Once it has the lock it proves the place: the
 // directory it locked must still be the one the path names, and must still
 // hold the game directory when it held it before the wait. A folder move
 // holds this lock on the old folder until the old contents are gone, so a
@@ -157,8 +158,8 @@ GameStatus placeTokenLink(const QString &directory, const QString &gameDirectory
 // (see above). Nothing to do when <game>/token is absent or a link; a file
 // there that is not this user's token, or a directory or other entry, is
 // left where it is (NotTavern). So is everything when the name beside the
-// game directory holds anything but a login of this user (third review
-// T19): neither place is changed.
+// game directory holds anything but a login of this user: neither place is
+// changed.
 GameStatus adoptLegacyToken(const QString &gameDirectory);
 GameStatus adoptLegacyToken(const QString &gameDirectory, QStringView userName);
 
@@ -166,8 +167,7 @@ GameStatus adoptLegacyToken(const QString &gameDirectory, QStringView userName);
 // then, when the game directory exists, makes its "token" the link (a
 // regular token file of `userName` there is replaced by it, as is a link;
 // anything else there is refused before anything is written, NotTavern).
-// The token file it replaces must be a login of `userName` too (third
-// review T19): anything else at that name is left alone, NotTavern.
+// The token file it replaces must be a login of `userName` too: anything else at that name is left alone, NotTavern.
 // Never creates the game directory. The form without a user name takes
 // this process's user.
 GameStatus storeToken(const QString &gameDirectory, std::span<const unsigned char> encrypted);
@@ -194,7 +194,7 @@ inline bool tokenStored(const QString &gameDirectory)
            && tokenplace_detail::looksLikeToken(status);
 }
 
-// What a person is told about their saved login (task 57, draft DRAFT-80):
+// What a person is told about their saved login:
 // one answer for `tavern login --status`, the window's "logged in" and the
 // login view, so none of them calls a file of a token's size a login.
 // Unlike tokenStored(), each file is read and decrypted with the key of the
@@ -238,7 +238,7 @@ SavedLogin savedLogin(const QString &gameDirectory);
 SavedLogin savedLogin(const QString &gameDirectory, QStringView userName);
 
 // Whether the game, started in `gameDirectory`, reads the saved login
-// (second review R13: saved and readable are two facts).
+// (saved and readable are two facts).
 enum class TokenReach : quint8 {
     // No login is saved (or the game directory is not there).
     None,
@@ -257,11 +257,10 @@ enum class TokenReach : quint8 {
 // lock). Something else at <game>/token (another link, a directory, a file
 // that is not a login of this user) is not replaced: NotTavern, saying
 // what is there. A file counts as a saved login only when it decrypts to a
-// token for this process's user (second review R13), at either place.
+// token for this process's user, at either place.
 GameResult<TokenReach> ensureTokenReachable(const QString &gameDirectory);
 
-// The same answer for a check that changes nothing (third review T27:
-// tavern verify --no-repair, tavern launch --check): no lock is taken and a
+// The same answer for a check that changes nothing (tavern verify --no-repair, tavern launch --check): no lock is taken and a
 // missing link is reported as LinkMissing, not put back.
 GameResult<TokenReach> inspectTokenReach(const QString &gameDirectory);
 

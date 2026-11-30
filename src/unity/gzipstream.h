@@ -3,9 +3,8 @@
 
 // A streaming gzip decoder: compressed bytes go in piece by piece, the
 // decompressed bytes come out piece by piece, and no more than one input
-// piece and one 256 KiB output buffer are held at a time. Written from
-// behaviour card doc-5 ("Karta: odtwarzacz Unity"), fact F3 (the Payload of
-// the Unity package is gzip, "1f 8b 08"); public source: RFC 1952,
+// piece and one 256 KiB output buffer are held at a time. The Payload of
+// the Unity package is gzip ("1f 8b 08", measured); public source: RFC 1952,
 // https://www.rfc-editor.org/rfc/rfc1952.html (member header, flags,
 // trailer). The deflate data itself is inflated by zlib in raw mode; the
 // header and the trailer are read here, through ByteReader, so every limit

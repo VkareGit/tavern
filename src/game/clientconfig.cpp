@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Written from card doc-8 ("Karta: uruchomienie gry") F5, card doc-7 fact 6
-// and card doc-4; see clientconfig.h for the layout and the merge rule.
+// See clientconfig.h for the sources, the layout and the merge rule.
 
 #include "clientconfig.h"
 
@@ -57,7 +56,7 @@ QString nameOf(Region region)
 QString hostOf(Region region)
 {
     // The three host names are string constants of Assembly-CSharp.dll; the
-    // game opened TCP port 1119 to each (doc-8 F5). Logging in was seen only
+    // game opened TCP port 1119 to each in our trials with a copy of the game. Logging in was seen only
     // on eu.
     return nameOf(region) + QLatin1StringView(".actual.battle.net");
 }
@@ -65,8 +64,8 @@ QString hostOf(Region region)
 const QStringList &knownLocales()
 {
     // The UTF-16 strings of the form xxYY in Assembly-CSharp.dll that name a
-    // real locale (the others it holds, such as coHH, are not locales). See
-    // the report of task 31 for the command that lists them.
+    // real locale (the others it holds, such as coHH, are not locales);
+    // `strings -e l` on the DLL lists them.
     static const QStringList locales = {
         QStringLiteral("deDE"), QStringLiteral("enGB"), QStringLiteral("enUS"), QStringLiteral("esES"),
         QStringLiteral("esMX"), QStringLiteral("frFR"), QStringLiteral("itIT"), QStringLiteral("jaJP"),

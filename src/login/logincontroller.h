@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
-// The Battle.net login inside Tavern's window (task 35): the web view's
+// The Battle.net login inside Tavern's window: the web view's
 // session, what it may show, the end of the login, the fallback through the
-// system browser, logging out and switching accounts. Written from card
-// doc-7 ("Karta: logowanie Battle.net i token"), facts 1, 2 and 7 and
-// check 5; the token itself is handled only by src/game (tokenFromCallback,
+// system browser, logging out and switching accounts. Written from
+// a login through the real form, recorded in Tavern's web view (the
+// address and the names of the fields it carried, never their values), and
+// from trials with Google, Apple and an unlinked account;
+// the token itself is handled only by src/game (tokenFromCallback,
 // writeTokenFile, removeTokenFile).
 //
 // The QML side is LoginView.qml: it shows a WebEngineView while the state
@@ -26,7 +28,7 @@
 // writeTokenFile for the current GameProfile. No log line, message, detail
 // or --json field built here contains any part of a callback's query; the
 // only place its field names (never values) are written is the callback
-// shape record for card doc-7 (callbackshape.h).
+// shape record (callbackshape.h).
 
 #include "callbackchannel.h"
 #include "gameprofile.h"
@@ -113,7 +115,9 @@ public:
         NoProfile,
         // A page of the login did not load (no network, DNS, TLS).
         NetworkError,
-        // doc-7 fact 7: the identity is not linked to a Battle.net account.
+        // The identity is not linked to a Battle.net account (seen with an
+        // unlinked Google identity, which ends at the account site's linking
+        // flow).
         AccountLinkingRequired,
         // The page left the login to create a new account.
         AccountCreationStarted,
@@ -150,8 +154,8 @@ public:
     };
     Q_ENUM(Notice)
 
-    // Outdated: the desktop still names Tavern's entry from before task 65
-    // (callbackchannel.h earlierLoginDesktopId), which this version no
+    // Outdated: the desktop still names Tavern's entry from before D-Bus
+    // activation (callbackchannel.h earlierLoginDesktopId), which this version no
     // longer installs.
     enum class HandlerStatus { Unknown, Tavern, Other, Missing, Outdated };
     Q_ENUM(HandlerStatus)
@@ -209,7 +213,7 @@ public:
     // The user's actions.
     Q_INVOKABLE void start();
     // A fresh login while one is saved; the old file is replaced only when
-    // the new login succeeds (doc-7 check 5).
+    // the new login succeeds.
     Q_INVOKABLE void switchAccount();
     Q_INVOKABLE void cancel();
     Q_INVOKABLE void logOut();
@@ -233,7 +237,7 @@ public:
     Q_INVOKABLE QQuickWebEngineProfile *createWebProfile(QObject *owner);
     // `view` is the WebEngineView the request came from: a callback counts
     // only from the main frame of the view of this session's profile, by a
-    // new navigation, not history or a reload (DRAFT-47); a new
+    // new navigation, not history or a reload; a new
     // window never ends the login, since its request does not say which
     // frame asked for it.
     Q_INVOKABLE void handleNavigation(QWebEngineNavigationRequest *request, QObject *view = nullptr);

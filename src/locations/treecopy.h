@@ -3,7 +3,7 @@
 
 // Copying a tree to another file system so that what is deleted afterwards
 // is decided by what was copied and checked, never by a fresh listing or a
-// path (third review, doc-15: T1-T5, T11, T18). Used by the folder move and
+// path, which may meanwhile name something else. Used by the folder move and
 // by bringing an earlier store into the folder (foldermove.h).
 //
 // Every step works through directory handles (src/engine/dirhandle.h):
@@ -39,7 +39,7 @@
 //           name); a directory only when it is empty. Whatever changed or
 //           came in since stays and is named.
 //
-// Names travel as the bytes they are (fourth review L3): a name that is not
+// Names travel as the bytes they are: a name that is not
 // valid UTF-8 is scanned, copied, written to the manifest (base64 then) and
 // removed by its bytes; messages show it with its odd bytes as \xNN.
 //
@@ -51,7 +51,7 @@
 // fsetxattr(2); https://man7.org/linux/man-pages/man7/xattr.7.html for the
 // "user." and "system.posix_acl_*" names, acl(5) for what the ACL attributes
 // hold) and syncfs(2). The passes and the manifest are the project's own
-// design (task 76).
+// design.
 
 #include <QByteArray>
 #include <QJsonObject>
@@ -89,7 +89,7 @@ fs::Fd openChild(int parent, const QString &name, int *error = nullptr);
 
 // Whether the open directory `inner` is `outer` or lies below it: its
 // ancestors are walked up through "..", by identity, so a bind mount or a
-// link does not hide one inside the other (T18). False when the walk
+// link does not hide one inside the other. False when the walk
 // cannot be made (then the caller refuses on its own).
 bool isWithin(int inner, const Identity &outer);
 
@@ -120,7 +120,7 @@ struct Entry {
     qint64 copyMtimeNs = -1;
     // What the copy wrote, once it is complete: the inode and change time
     // of the copy's own entry, so a roll-back removes only what is still
-    // exactly that (fourth review L2). Zero when not known.
+    // exactly that. Zero when not known.
     quint64 copyInode = 0;
     qint64 copyCtimeNs = 0;
 };
@@ -183,6 +183,13 @@ struct ScanOptions {
 };
 Outcome scanTree(int root, const QString &shown, const ScanOptions &options, Manifest &manifest);
 
+// The source's POSIX ACLs and user extended attributes on the target (both
+// open), and none the target got on its own (a default ACL of the directory
+// it was made in): what the copy pass gives every entry, for a directory a
+// caller makes itself. The permission bits are set afterwards, as an ACL
+// written here sets the group bits from its mask.
+Outcome copyAttributes(int source, int target, const QString &targetShown);
+
 // The copy into `target` (an empty directory the caller made, 0700), and
 // the root's own metadata last; then the inode and change time of every
 // entry of the copy go into the manifest (Entry::copyInode).
@@ -195,7 +202,7 @@ Outcome verifyCopy(int source, const QString &sourceShown, int target, const QSt
 
 // The copy placed under its final name, against the manifest, without
 // reading any bytes again: every entry there, of its kind, a file of its
-// size and modification time, a link with its text (fourth review L1). What
+// size and modification time, a link with its text. What
 // is missing or different, as "missing: PATH" and "changed: PATH"; empty
 // when it holds everything the manifest lists.
 QStringList checkPlaced(int target, const Manifest &manifest);
@@ -222,7 +229,7 @@ Status removeOwnedDirectory(int parent, const QString &name, const Identity &exp
 
 // The entries of the manifest in the directory `name` of `parent` (a copy
 // that is not used after all), each only while it is exactly what the copy
-// wrote (its inode, size, modification and change time; fourth review L2),
+// wrote (its inode, size, modification and change time),
 // the copy's own marker too; its directories when empty, and then the
 // directory itself.
 struct CopyRemoval {

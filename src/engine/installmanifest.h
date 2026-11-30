@@ -3,11 +3,9 @@
 
 // The install manifest (IN): every file of the game for every platform and
 // language, with tags that say which of them a given install needs. Written
-// from behaviour card doc-3 ("Karta: BLTE, tabela kodowania, manifest
-// instalacji, indeks archiwum"), section "IN — manifest i wybór pozycji",
-// checked against the decoded fixtures/ngdp/37.0.2.256589.255790-eu/*.install;
-// public sources: https://wowdev.wiki/TACT#Install_manifest and
-// https://cascette-rs.readthedocs.io/en/latest/formats/install.html.
+// from the public sources https://wowdev.wiki/TACT#Install_manifest and
+// https://cascette-rs.readthedocs.io/en/latest/formats/install.html, checked
+// against the decoded fixtures/ngdp/37.0.2.256589.255790-eu/*.install.
 //
 // Layout after BLTE decoding: "IN", version 1, key length 16, the tag count
 // and the entry count (big-endian), then the tags (a zero-terminated name, a

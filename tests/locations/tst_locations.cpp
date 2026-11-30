@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// The Tavern folder (src/locations, task 70), checked from outside: the
+// The Tavern folder (src/locations), checked from outside: the
 // files on disk (every file's bytes, mode and link text before and after),
 // the settings file, and the tavern command's own answers. Every test runs
 // under a fake HOME with its own XDG directories in a temporary directory,
@@ -304,7 +304,7 @@ QStringList everythingUnder(const QString &directory)
     return all;
 }
 
-// What a copy must keep besides the bytes (third review T11): every
+// What a copy must keep besides the bytes: every
 // entry's permission bits, its modification time to the nanosecond (files,
 // directories and links) and its POSIX ACLs, as getxattr(2) reads them.
 QString xattrHex(const QString &path, const char *name)
@@ -371,7 +371,7 @@ ProbeResult noSymlinks(const QString &)
     return ProbeResult{Finding::NoSymlinks, QStringLiteral("symlink: Operation not permitted"), false};
 }
 
-// A disk that is not connected, simulated as the fourth review did: the
+// A disk that is not connected, simulated: the
 // directory moves away (to DIR-away) and, with `mountPoint`, an empty
 // directory stays under its name, as a mount point does.
 void unplug(const QString &dir, bool mountPoint)
@@ -414,7 +414,7 @@ quint64 inodeOf(const QString &path)
 // every fsync(2) and rename(2), renameat(2) and renameat2(2) of the tavern
 // command, with the paths behind the descriptors (/proc/self/fd), one line
 // each, to $TAVERN_SYSCALL_LOG: what reaches the disk and in which order,
-// seen from outside the code (fourth review F3, L6). Built once with the
+// seen from outside the code. Built once with the
 // system's C compiler; empty when there is none.
 QString syscallLogger()
 {
@@ -561,7 +561,7 @@ qsizetype lineAt(const QStringList &lines, const QRegularExpression &pattern, qs
 
 } // namespace
 
-// ---- task 79: the person's own entries in the Tavern folder ----------------------------------
+// ---- the person's own entries in the Tavern folder ------------------------------------------
 
 // Someone's entries beside Tavern's: a folder with a tree, a file and a
 // hidden file. Their names, sorted.
@@ -865,7 +865,7 @@ private slots:
         QVERIFY(checkFolder(user.home() + "/empty", context).ok());
         QVERIFY(checkFolder(user.home() + "/not/there/yet", context).ok());
         // Only a directory with one of Tavern's names is no evidence of a
-        // Tavern folder (third review T6); an install's state is.
+        // Tavern folder; an install's state is.
         QVERIFY(writeFile(user.home() + "/played/game-home/Library/x", "x"));
         QCOMPARE(checkFolder(user.home() + "/played", context).refusal, Finding::Foreign);
         QVERIFY(writeFile(user.home() + "/played/hearthstone/.tavern/install.json", R"({"version": "1.0.0.100"})"));
@@ -912,7 +912,7 @@ private slots:
         const Places legacy = legacyPlaces();
         const QString folder = defaultFolder();
         makeFolder(user.path("seed"));
-        // The layout before task 70: game and home in the data directory,
+        // The layout before the Tavern folder: game and home in the data directory,
         // the store in the cache.
         QVERIFY(QDir().mkpath(folder));
         for (const char *name : {"hearthstone", "game-home", ".hearthstone.tavern-token"})
@@ -965,7 +965,7 @@ private slots:
         QTest::newRow("copying") << "store-copying:2" << false;
         QTest::newRow("moved in") << "store-moved" << false;
         QTest::newRow("removing the earlier one") << "store-removing:2" << false;
-        // One rename on one file system, then its flush (fourth review L6).
+        // One rename on one file system, then its flush.
         QTest::newRow("same disk, renamed") << "store-renamed" << true;
         QTest::newRow("same disk, flushed") << "store-moved" << true;
     }
@@ -1013,7 +1013,12 @@ private slots:
         // places, kept as they are.
         QTest::newRow("only the game elsewhere") << "game-only" << "custom";
         QTest::newRow("another name") << "renamed" << "custom";
-        QTest::newRow("a folder with other files") << "crowded" << "custom";
+        // Other files beside an installed game stay where they are and are
+        // named; the folder is still taken.
+        QTest::newRow("a folder with other files") << "crowded" << "folder";
+        // Other files and no sign of Tavern but the older settings' word:
+        // not claimed (a first choice would refuse it as someone else's).
+        QTest::newRow("a folder with other files, nothing installed") << "crowded-empty" << "custom";
     }
 
     void anOldSettingsFileKeepsWorking()
@@ -1031,10 +1036,13 @@ private slots:
         } else if (shape == "renamed") {
             game = games + "/HS";
             locationsObject.insert("gameDirectory", game);
-        } else if (shape == "crowded") {
+        } else if (shape.startsWith("crowded")) {
             QVERIFY(writeFile(games + "/other-game/readme", "not Tavern's"));
         }
-        QVERIFY(writeFile(game + "/.tavern/install.json", R"({"version": "1.0.0.100"})"));
+        if (shape != "crowded-empty")
+            QVERIFY(writeFile(game + "/.tavern/install.json", R"({"version": "1.0.0.100"})"));
+        else
+            QVERIFY(QDir().mkpath(game));
         QVERIFY(writeFile(user.settings(), QJsonDocument(QJsonObject{{"format", 1}, {"region", "us"}, {"locations", locationsObject}}).toJson()));
         const Layout layout = resolve(Overrides{});
         QCOMPARE(layout.source == Source::Folder ? QString("folder") : layout.source == Source::Custom ? QString("custom") : QString("other"), source);
@@ -1049,10 +1057,19 @@ private slots:
         if (source == "folder") {
             QCOMPARE(layout.folder, games);
             QVERIFY(layout.derivedFromOldShape);
+            const QStringList foreign = shape == "crowded" ? QStringList{"other-game"} : QStringList{};
+            QCOMPARE(layout.foreign, foreign);
+            QCOMPARE(run.json().value("foreign").toVariant().toStringList(), foreign);
+            if (shape == "crowded") {
+                const Run said = tavernRun(user, {"folder"});
+                QVERIFY2(QString::fromUtf8(said.out).contains("note: other-game is not Tavern's and stays in " + games + ". A move of the folder leaves it there too."),
+                         qPrintable(said.out));
+            }
             // Written as the folder once chosen (the window does this at
             // its start); the other settings stay.
             const ChoiceOutcome kept = chooseFolder(user.settings(), games, true);
             QVERIFY2(kept.ok, qPrintable(kept.error));
+            QCOMPARE(kept.foreign, foreign);
             const QJsonObject settings = user.settingsObject();
             QCOMPARE(settings.value("tavernFolder").toString(), games);
             QCOMPARE(settings.value("region").toString(), QString("us"));
@@ -1209,7 +1226,7 @@ private slots:
     // empty, or nothing there) and connected again one start later: while
     // it is away, the folder in use is complete or named as missing, any
     // leftover is named, nothing foreign is touched; once it is back, the
-    // same holds as without (fourth review F1, F2).
+    // same holds as without.
     void aKilledMoveIsPutRightByTheNextStart_data()
     {
         QTest::addColumn<bool>("acrossDisks");
@@ -1308,9 +1325,9 @@ private slots:
         QCOMPARE(user.settingsObject().value("tavernFolder").toString(), other);
     }
 
-    // ---- the third review (doc-15): what the move may delete --------------------------------
+    // ---- what the move may delete -------------------------------------------------------------
 
-    // T1: the settings name the copy, a kill left the old folder, and the
+    // The settings name the copy, a kill left the old folder, and the
     // copy is gone (its disk not connected, or something else under its
     // name) when Tavern starts again: the old folder and the journal stay.
     void aSwitchedCopyKeepsTheOldFolderWhileTheNewOneIsMissing_data()
@@ -1354,7 +1371,7 @@ private slots:
         QCOMPARE(readFile(target + "/hearthstone/token"), QByteArray("MADE-UP-TOKEN-BYTES"));
     }
 
-    // T2: a cancelled copy into an empty folder that was there before
+    // A cancelled copy into an empty folder that was there before
     // removes only what it made; a file another program put there stays.
     void aCancelledCopyLeavesWhatOthersPutIntoTheTarget()
     {
@@ -1387,7 +1404,7 @@ private slots:
         QVERIFY(!user.settingsObject().contains("folderMove"));
     }
 
-    // T2: a kill in the middle of the copy, and a directory of someone
+    // A kill in the middle of the copy, and a directory of someone
     // else's under the target's name before the next start: it stays.
     void aRecoveryLeavesADirectoryThatTookTheTargetsName()
     {
@@ -1413,7 +1430,7 @@ private slots:
         QVERIFY(!user.settingsObject().contains("folderMove"));
     }
 
-    // T3: what changes in the old folder after the copy was checked (a
+    // What changes in the old folder after the copy was checked (a
     // save, a line appended to a log, a new file) is not deleted with it.
     void aChangeAfterTheCheckStaysInTheOldFolder_data()
     {
@@ -1472,7 +1489,7 @@ private slots:
         QVERIFY2(problem.contains("options.txt") && problem.contains("new-save.txt"), qPrintable(problem));
     }
 
-    // T4: a side directory that is a link to another place: the move does
+    // A side directory that is a link to another place: the move does
     // not go through it, and the place it points at keeps its files.
     void aLinkedSideDirectoryIsNotFollowed()
     {
@@ -1495,7 +1512,7 @@ private slots:
         QCOMPARE(user.settingsObject().value("tavernFolder").toString(), source);
     }
 
-    // T5: bringing an earlier store in neither empties a directory that was
+    // Bringing an earlier store in neither empties a directory that was
     // already under the incoming name nor removes the earlier store when the
     // folder has a store of its own.
     void bringingAStoreInLeavesWhatIsNotItsOwn_data()
@@ -1536,7 +1553,7 @@ private slots:
         QVERIFY(!user.settingsObject().contains("storeFrom"));
     }
 
-    // T6: a folder holding only directories with Tavern's ordinary names
+    // A folder holding only directories with Tavern's ordinary names
     // is no evidence of a Tavern folder.
     void aFolderWithOnlyOrdinaryNamesIsNotAdopted_data()
     {
@@ -1559,7 +1576,7 @@ private slots:
         QVERIFY(!QFileInfo::exists(folder + "/" + markerName));
     }
 
-    // T6: the chosen folder's place taken by another directory, or the
+    // The chosen folder's place taken by another directory, or the
     // folder holding someone's files: a move takes neither along.
     void aMoveTakesOnlyTheChosenTavernFolder_data()
     {
@@ -1600,7 +1617,7 @@ private slots:
         QVERIFY(!user.settingsObject().contains("folderMove"));
     }
 
-    // T11: a copy keeps every entry's permission bits, times and ACLs, the
+    // A copy keeps every entry's permission bits, times and ACLs, the
     // root's 0700 too; a file the move made is never readable to others.
     void aCopyKeepsAccessAndTimes()
     {
@@ -1641,7 +1658,7 @@ private slots:
         QVERIFY2(after == expected, qPrintable(describe(expected, after)));
     }
 
-    // T11: after a copy to another file system the installer's fast check
+    // After a copy to another file system the installer's fast check
     // (size and time) still holds for every file: verify hashes nothing.
     void aCopiedGameNeedsNoHashing()
     {
@@ -1684,7 +1701,7 @@ private slots:
         QCOMPARE(report.value("gameDir").toString(), target + "/hearthstone");
     }
 
-    // T17: the switch's settings write fails, or is in place but its flush
+    // The switch's settings write fails, or is in place but its flush
     // is uncertain: the old folder is never removed on the strength of a
     // switch that may not last, and the next start finishes or undoes it.
     void aSwitchThatMayNotLastKeepsTheOldFolder_data()
@@ -1745,7 +1762,7 @@ private slots:
         QVERIFY(!QFileInfo::exists(written ? source : target));
     }
 
-    // T26: a stop asked from another thread reaches the copy between the
+    // A stop asked from another thread reaches the copy between the
     // chunks of one large file, not only between files.
     void aStopReachesTheMiddleOfALargeFile()
     {
@@ -1789,7 +1806,7 @@ private slots:
         QCOMPARE(QDir(user.root.path()).entryList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot), QStringList{"home"});
     }
 
-    // T13: the old folder's login lock is held until the old folder is
+    // The old folder's login lock is held until the old folder is
     // gone, so a login that waits for it never writes into it.
     void theOldFoldersLoginLockIsHeldUntilItIsGone()
     {
@@ -1819,7 +1836,7 @@ private slots:
         QCOMPARE(taken, 0);
     }
 
-    // T14: a settings file inside the folder to be moved is refused at
+    // A settings file inside the folder to be moved is refused at
     // once, before any lock (it would wait for its own), and nothing moves.
     void aSettingsFileInsideTheFolderIsRefused_data()
     {
@@ -1849,7 +1866,7 @@ private slots:
         QVERIFY(!QFileInfo::exists(user.path("new")));
     }
 
-    // T15 (E3): an old settings file whose places make one folder, and
+    // An old settings file whose places make one folder, and
     // another folder chosen: the earlier install stays the one in use, and
     // nothing claims it was kept elsewhere.
     void choosingAnotherFolderOverAnOldShapeKeepsTheEarlierOne()
@@ -1871,7 +1888,7 @@ private slots:
         QCOMPARE(layout.places.gameHome, earlier + "/game-home");
     }
 
-    // T16: two first runs at once: the second to write finds the first's
+    // Two first runs at once: the second to write finds the first's
     // choice under the settings lock and does not replace it.
     void twoFirstRunsDoNotBothChoose()
     {
@@ -1892,7 +1909,7 @@ private slots:
         QCOMPARE(user.settingsObject().value("tavernFolder").toString(), second);
     }
 
-    // T18: a file system mounted inside the folder is not copied as game
+    // A file system mounted inside the folder is not copied as game
     // data, and a target reached through a bind mount of the folder is seen
     // as inside it. Each in a mount namespace of its own.
     void aMountInsideTheFolderIsRefused()
@@ -1922,9 +1939,9 @@ private slots:
         QVERIFY(pictureOf(source) == before);
     }
 
-    // ---- the fourth review (doc-16): a disk that is not connected -------------------------
+    // ---- a disk that is not connected -----------------------------------------------------
 
-    // F1: a copy stopped before the switch, and the disk it was going to is
+    // A copy stopped before the switch, and the disk it was going to is
     // not connected at the next start (an empty mount point left, or not
     // even that): the record and the manifest stay, every start says what
     // waits and where, the folder in use keeps working, another move is
@@ -1996,7 +2013,7 @@ private slots:
         QCOMPARE(user.settingsObject().value("tavernFolder").toString(), target);
     }
 
-    // F1, the running move: a roll-back that cannot remove its staging
+    // The running move: a roll-back that cannot remove its staging
     // directory keeps the record, says so, and the next start that can
     // finishes it.
     void aRollBackThatCannotCleanUpKeepsTheRecord()
@@ -2034,7 +2051,7 @@ private slots:
         QCOMPARE(QDir(disk).entryList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot), QStringList{"theirs.txt"});
     }
 
-    // F2: the switch is made, the old folder's disk is not connected while
+    // The switch is made, the old folder's disk is not connected while
     // its removal is due: the record stays, every start says that the old
     // folder (with a copy of the saved login) is still to be removed, and
     // once its disk is back the next start removes it.
@@ -2090,7 +2107,7 @@ private slots:
                  QStringList{"settings.json"});
     }
 
-    // L1: something removed a file from the new folder between the kill and
+    // Something removed a file from the new folder between the kill and
     // the next start: the old folder is kept whole, and the start says so.
     void aSwitchedRecoveryKeepsTheOldFolderWhenTheNewOneLacksAFile()
     {
@@ -2112,7 +2129,7 @@ private slots:
         QVERIFY(user.settingsObject().contains("folderMove"));
     }
 
-    // L2: a copy placed but not switched to is used before the next start
+    // A copy placed but not switched to is used before the next start
     // (a file edited to the same length): the roll-back leaves the edited
     // file and names it, and removes the rest of what it made.
     void aRolledBackCopyKeepsWhatChangedInIt()
@@ -2139,7 +2156,7 @@ private slots:
         QVERIFY(pictureOf(source) == before);
     }
 
-    // L3: a file whose name is not valid UTF-8 moves across disks as the
+    // A file whose name is not valid UTF-8 moves across disks as the
     // bytes it is, also when the next start finishes the move.
     void aNameThatIsNotUtf8MovesAsItIs_data()
     {
@@ -2183,7 +2200,7 @@ private slots:
         QVERIFY(!user.settingsObject().contains("folderMove"));
     }
 
-    // L5: a copy rolled back over an empty folder that was there before
+    // A copy rolled back over an empty folder that was there before
     // leaves that very folder: the same inode, permissions, ACL and time.
     void aRolledBackCopyLeavesTheEmptyFolderThatWasThere_data()
     {
@@ -2236,7 +2253,7 @@ private slots:
         QVERIFY(!user.settingsObject().contains("folderMove"));
     }
 
-    // F3: on one file system, the rename reaches the disk (both parents
+    // On one file system, the rename reaches the disk (both parents
     // flushed) before the switch is written, and the switch (the settings'
     // directory flushed) before the record goes; seen in the system calls.
     void aRenameIsOnTheDiskBeforeTheSwitch()
@@ -2268,7 +2285,7 @@ private slots:
         QVERIFY2(settingsFlushed > switched && settingsFlushed < finished, qPrintable(lines.join('\n')));
     }
 
-    // F3: a rename whose flush is not certain keeps the record, and the next
+    // A rename whose flush is not certain keeps the record, and the next
     // start finishes the move.
     void aRenameThatMayNotLastKeepsTheRecord()
     {
@@ -2297,7 +2314,7 @@ private slots:
         QVERIFY2(after == before, qPrintable(describe(before, after)));
     }
 
-    // F3: the record says the rename was switched to, but the folder is at
+    // The record says the rename was switched to, but the folder is at
     // its old place (a power cut took the rename back): the settings go
     // back to where the folder is.
     void aRenameTheDiskLostIsSwitchedBack()
@@ -2331,7 +2348,7 @@ private slots:
         QVERIFY(!user.settingsObject().contains("folderMove"));
     }
 
-    // L6: an earlier store renamed into the folder reaches the disk (both
+    // An earlier store renamed into the folder reaches the disk (both
     // parents flushed) before the record of it is cleared.
     void aStoreRenamedInIsOnTheDiskBeforeItsRecordGoes()
     {
@@ -2362,7 +2379,7 @@ private slots:
         QVERIFY(!user.settingsObject().contains("storeFrom"));
     }
 
-    // F3: the folder the settings name is not there (a power cut, a disk
+    // The folder the settings name is not there (a power cut, a disk
     // mounted under another name): `folder` says so, the folder found at
     // another place is taken back by its id, and no other folder is taken
     // in its place unasked.
@@ -2408,7 +2425,7 @@ private slots:
         QVERIFY(!run.json().contains("missing") || !run.json().value("missing").toBool());
     }
 
-    // F3: a missing folder may be replaced, when asked for with --replace;
+    // A missing folder may be replaced, when asked for with --replace;
     // a folder that is there may not; another folder under the same name
     // is not the one that was chosen.
     void aMissingFolderIsReplacedOnlyWhenAsked()
@@ -2559,7 +2576,7 @@ private slots:
         qInfo().noquote() << "the fake home holds:" << everythingUnder(user.home()).join(", ");
     }
 
-    // ---- task 79: a folder that also holds the person's own entries -------------------------
+    // ---- a folder that also holds the person's own entries ----------------------------------
 
     // Only Tavern's own entries move; the person's stay where they are,
     // unchanged to the change time, and are named before and after. The old
@@ -2663,6 +2680,92 @@ private slots:
         QVERIFY(!run.json().contains("kept"));
         QVERIFY(!QFileInfo::exists(target));
         QVERIFY2(stampsOf(source, theirs) == stamps, qPrintable(describe(stamps, stampsOf(source, theirs))));
+    }
+
+    // A move on one file system that leaves the person's entries makes a new
+    // folder for Tavern's: it gets the old folder's access lists (its own
+    // and the default its new entries inherit) and user attributes, not the
+    // default ACL of the place it is made in. Skipped where the file system
+    // keeps no POSIX ACLs.
+    void aMoveWithTheirEntriesKeepsTheFoldersAccessLists()
+    {
+        FakeUser user;
+        const QString source = user.path("games");
+        const QString target = user.path("new/gamez");
+        makeFolder(source);
+        const QStringList theirs = addTheirs(source);
+        QVERIFY(chooseFolder(user.settings(), source, true).ok);
+        if (QProcess::execute("setfacl", {"-m", "u:65534:rx", source}) != 0
+            || QProcess::execute("setfacl", {"-d", "-m", "u:65534:rx", source}) != 0)
+            QSKIP("the file system of the test folder keeps no POSIX ACLs (setfacl failed)");
+        const QByteArray note("kept with the folder");
+        const bool userAttributes =
+            ::setxattr(QFile::encodeName(source).constData(), "user.tavern-test", note.constData(), std::size_t(note.size()), 0) == 0;
+        if (!userAttributes)
+            qInfo() << "no user extended attributes here; only the ACLs are compared";
+        // The place the new folder is made in hands down an ACL of its own.
+        QVERIFY(QDir().mkpath(user.path("new")));
+        QVERIFY(QProcess::execute("setfacl", {"-d", "-m", "u:65533:rwx", user.path("new")}) == 0);
+        const QString access = xattrHex(source, "system.posix_acl_access");
+        const QString inherited = xattrHex(source, "system.posix_acl_default");
+        QVERIFY(!access.isEmpty() && !inherited.isEmpty());
+        struct stat before{};
+        QCOMPARE(::stat(QFile::encodeName(source).constData(), &before), 0);
+        const Run run = tavernRun(user, {"folder", "--move", target, "--json"});
+        QVERIFY2(run.exitCode == 0, run.err.constData());
+        QVERIFY(!run.json().value("copied").toBool());
+        QCOMPARE(run.json().value("kept").toArray().toVariantList(), QVariant(theirs).toList());
+        QCOMPARE(xattrHex(target, "system.posix_acl_access"), access);
+        QCOMPARE(xattrHex(target, "system.posix_acl_default"), inherited);
+        if (userAttributes)
+            QCOMPARE(xattrHex(target, "user.tavern-test"), QString::fromLatin1(note.toHex()));
+        struct stat after{};
+        QCOMPARE(::stat(QFile::encodeName(target).constData(), &after), 0);
+        QCOMPARE(after.st_mode & 07777, before.st_mode & 07777);
+        // The old folder keeps its own, with the person's entries.
+        QCOMPARE(xattrHex(source, "system.posix_acl_access"), access);
+        QCOMPARE(QDir(source).entryList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot), theirs);
+    }
+
+    // Settings of the shape before the folder existed, whose places make a
+    // folder that also holds the person's entries: the folder is taken, the
+    // entries are named, and a move takes only Tavern's own entries along.
+    void aMoveFromAnOldShapeFolderLeavesTheirEntries()
+    {
+        FakeUser user;
+        const QString source = user.path("games");
+        const QString target = user.path("gamez");
+        makeFolder(source);
+        QVERIFY(QFile::remove(source + "/" + QString(markerName)));
+        const QStringList theirs = addTheirs(source);
+        const QJsonObject places{{"gameDirectory", source + "/hearthstone"}, {"gameHome", source + "/game-home"}, {"store", source + "/store"}};
+        QVERIFY(writeFile(user.settings(), QJsonDocument(QJsonObject{{"format", 1}, {"region", "eu"}, {"locations", places}}).toJson()));
+        const Layout layout = resolve(Overrides{});
+        QVERIFY(layout.source == Source::Folder);
+        QVERIFY(layout.derivedFromOldShape);
+        QCOMPARE(layout.folder, source);
+        QCOMPARE(layout.foreign, theirs);
+        Run run = tavernRun(user, {"folder"});
+        QVERIFY2(QString::fromUtf8(run.out).contains(
+                     QString("note: .hidden-config, bliz and photo.jpg are not Tavern's and stay in %1. A move of the folder leaves them there too.")
+                         .arg(source)),
+                 run.out.constData());
+        const Picture own = withoutNames(pictureOf(source), theirs);
+        const Picture stamps = stampsOf(source, theirs);
+        run = tavernRun(user, {"folder", "--move", target, "--json"});
+        QVERIFY2(run.exitCode == 0, run.err.constData());
+        QCOMPARE(run.json().value("kept").toArray().toVariantList(), QVariant(theirs).toList());
+        const QJsonObject settings = user.settingsObject();
+        QCOMPARE(settings.value("tavernFolder").toString(), target);
+        QCOMPARE(settings.value("region").toString(), QString("eu"));
+        QVERIFY(!settings.value("locations").toObject().contains("gameDirectory"));
+        // Tavern's own entries at the new place (with the marker the
+        // adoption wrote), the person's untouched in the old one.
+        Picture after = withoutNames(pictureOf(target), {QString(markerName)});
+        QVERIFY2(after == own, qPrintable(describe(own, after)));
+        QCOMPARE(QDir(source).entryList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot), theirs);
+        QVERIFY2(stampsOf(source, theirs) == stamps, qPrintable(describe(stamps, stampsOf(source, theirs))));
+        QCOMPARE(readFile(target + "/hearthstone/token"), QByteArray("MADE-UP-TOKEN-BYTES"));
     }
 
     // A kill at every point of both methods that leave the person's entries

@@ -117,7 +117,7 @@ refused "link among the components leading outside" "component $B/via is a symbo
 refused "'..' leading outside" "'\.\.' in the path leads to $REPO/src" helper clean --by test --within "$B" "$B/../src"
 refused "non-empty directory without the marker" "is not empty and has no .tavern-workdir" \
     helper clean --by test --within "$TMP" "$TMP/foreign"
-# Third review T9: under build/ too, a directory is no work directory for
+# Under build/ too, a directory is no work directory for
 # being there; only build/<a script's default>, one inside a marked work
 # directory, or one adopted by hand.
 mkdir -p "$B/mine/photos" && echo keep >"$B/mine/photos/sentinel"
@@ -181,7 +181,7 @@ refused "tests/launch/run, TAVERN_LAUNCH_DIR with '..'" "'\.\.' in the path" \
 # call, shown here with the arguments it passes.
 refused "bin/install's directory, a link" "is a symbolic link" sh -c '
     ROOT="$1"; . "$ROOT/tools/workdir.sh"; workdir_clean --by bin/install --within "$ROOT/build" "$ROOT/build/link"' sh "$REPO"
-# Third review T28: the window's script checks its directory before it
+# The window's script checks its directory before it
 # opens a log, and writes none beside it.
 echo keep >"$TMP/foreign.normal.log"
 refused "tests/app/run, a foreign directory" "is not under $B" "$REPO/tests/app/run" --dir "$TMP/foreign" --no-sanitize
@@ -220,8 +220,7 @@ helper adopt --by test --within "$B" "$B/old" >/dev/null
 out="$(helper clean --by test --within "$B" "$B/old")"
 check "a directory under build/ adopted by hand is marked, then emptied" \
     '[ "$out" = "$B/old" ] && grep -q "by hand" "$B/old/.tavern-workdir" && [ "$(ls -A "$B/old")" = .tavern-workdir ]'
-# A mount inside a work directory stops the removal there (third review
-# T9): a bind mount of another directory, in a mount namespace of its own.
+# A mount inside a work directory stops the removal there: a bind mount of another directory, in a mount namespace of its own.
 if unshare -rm true 2>/dev/null; then
     mkdir -p "$B/old/a/mounted" "$SCRATCH/mounted-victim" && echo keep >"$SCRATCH/mounted-victim/sentinel" && echo x >"$B/old/a/file"
     out="$(unshare -rm sh -c 'mount --bind "$1" "$2" && python3 -I "$3" clean --by test --within "$4" "$5"; echo "status $?"; [ -f "$2/sentinel" ] && echo kept' \

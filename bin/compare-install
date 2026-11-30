@@ -8,12 +8,12 @@ Two independent referees, both restricted to the files whose path in the game
 directory starts with one of the --only prefixes (all files without one):
 
   1. the recorded install manifest, read by tools/compare_install.py's own
-     reader (OSX + enUS + Production, the doc-4 mapping): every Blizzard file
+     reader (OSX + enUS + Production, the mapping of src/engine/installlayout.h): every Blizzard file
      must be there with the manifest's size and MD5;
   2. fixtures/reference-manifest.tsv, the working install of the earlier
      launcher: every Blizzard file must have the reference's size and MD5,
-     except the three DLLs the earlier launcher patched (doc-4, group B),
-     which Tavern leaves as Blizzard ships them (decision 9); for those the
+     except the three DLLs the earlier launcher patched, which Tavern leaves
+     as Blizzard ships them (it changes no Blizzard file); for those the
      reference must hold exactly the patched variant of the manifest's MD5.
 
 Files the manifest does not name (the Unity player, the stand-ins, Mono's
@@ -109,7 +109,7 @@ def main():
         print(f"blizzard files={len(expected)} bytes={sum(e.size for e in expected.values())}")
         print(f"against the install manifest: differences={manifest_differences}")
         print(f"against the reference install: differences={reference_differences} "
-              f"(plus {patched_as_expected} DLLs the reference patched, decision 9)")
+              f"(plus {patched_as_expected} DLLs the reference patched, which Tavern leaves as Blizzard ships them)")
         print(f"other files={len(others)}")
         return int(bool(manifest_differences or reference_differences))
     except (OSError, ValueError, KeyError) as error:

@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
-// The way back from the system browser (task 35, criterion 3).
+// The way back from the system browser, when the login was finished there.
 //
-// Written from card doc-7 ("Karta: logowanie Battle.net i token", facts 1
-// and 2: the callback address blizzard-hearthstone://localhost:0/?ST=...),
+// Written from a login through the real form, recorded in Tavern's web
+// view (the address and the names of the fields it carried, never their
+// values; the callback address
+// blizzard-hearthstone://localhost:0/?ST=...),
 // the Desktop Entry Specification for Exec and %u
 // (https://specifications.freedesktop.org/desktop-entry-spec/latest/) and
 // the x-scheme-handler/<scheme> convention of the shared MIME-info and MIME
@@ -41,7 +43,7 @@
 //    and the dynamic loader runs before main().
 //  - The window checks that the process on the other end of the socket runs
 //    as the same user (SO_PEERCRED), and so does the command before it sends
-//    a byte of the address (DRAFT-48): the socket's directory must be this
+//    a byte of the address: the socket's directory must be this
 //    user's own, a real directory nobody else may read or enter, the socket
 //    this user's, and the listening process this user's. A session whose
 //    XDG_RUNTIME_DIR points at a shared directory by mistake then refuses to
@@ -69,7 +71,7 @@ class QLocalSocket;
 
 namespace tavern::login {
 
-// The login's desktop entry (task 65): its desktop file ID is the D-Bus
+// The login's desktop entry: its desktop file ID is the D-Bus
 // well-known name with ".desktop", as DBusActivatable requires
 // (dbusactivation.h), in reverse-DNS form. "local" is the top-level domain
 // RFC 6762 reserves (https://www.rfc-editor.org/rfc/rfc6762#section-3), no
@@ -78,7 +80,7 @@ inline constexpr char loginServiceName[] = "local.tavern.Login";
 inline constexpr char loginDesktopId[] = "local.tavern.Login.desktop";
 inline constexpr char loginObjectPath[] = "/local/tavern/Login";
 inline constexpr char applicationInterface[] = "org.freedesktop.Application";
-// The entry's ID before task 65, which a person's mimeapps.list may still
+// The entry's ID before D-Bus activation, which a person's mimeapps.list may still
 // name after an upgrade (README, "Logging in").
 inline constexpr char earlierLoginDesktopId[] = "tavern-login.desktop";
 
@@ -168,13 +170,12 @@ public:
 
     // Starts listening on `path`. Fails when another window owns the name
     // or another process listens there (another Tavern window waits for its
-    // own login), or the socket cannot be made. Second review R20: the name
-    // is owned through an exclusive flock(2) on "<path>.lock" (0600, in the
+    // own login), or the socket cannot be made. The name is owned through an exclusive flock(2) on "<path>.lock" (0600, in the
     // same private directory, removed again by close()), held while
     // listening; under it the socket is
     // bound without removing anything first, and a socket file in the way is
     // removed only when nothing listens on it (one a crashed Tavern left).
-    // Third review T20: a new lock file holds a small record from the moment
+    // A new lock file holds a small record from the moment
     // it has its name; a file at that name holding anything else is not
     // Tavern's and is left as it is (listen fails), and close() removes the
     // name only while it is still the file this listener locked.

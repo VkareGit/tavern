@@ -2,7 +2,7 @@
 #pragma once
 
 // One lock per game directory, shared by everything that writes the
-// directory or runs the game from it (draft 23): `tavern install`, the
+// directory or runs the game from it: `tavern install`, the
 // repair of `tavern verify`, `tavern launch` and `tavern selftest`. Only one
 // of them holds it at a time, so an update or a repair is refused while the
 // game runs from the directory, a second install is refused while one runs,
@@ -19,7 +19,7 @@
 // the lock belongs to the open file description and goes away when the
 // holder ends) and rename(2)'s RENAME_EXCHANGE
 // (https://man7.org/linux/man-pages/man2/rename.2.html); which commands
-// share the lock is the project's own design from draft 23.
+// share the lock is the project's own design.
 //
 // How: flock(2) on that file, taken without waiting. The kernel drops a
 // flock when the process that holds it ends in any way (SIGKILL, a crash,
@@ -40,12 +40,12 @@
 // The descriptor is close-on-exec: the game never inherits it.
 //
 // The side directory is opened beneath the game directory's parent with
-// symbolic links and mount points refused (third review T4): a link or a
+// symbolic links and mount points refused: a link or a
 // mount at .<name>.tavern is left as it is and the acquire fails. A new lock
 // file is born with its record and already locked (an unnamed file given
 // its name only when the name is free, O_TMPFILE and linkat(2)), so a file
 // at that name that holds no record (other bytes, whitespace) was not made
-// by this Tavern and is never truncated or removed (third review T20); a
+// by this Tavern and is never truncated or removed; a
 // file of no bytes at all, which an earlier Tavern killed between creating
 // and writing it left, holds nothing to lose and is taken over.
 //
@@ -138,7 +138,7 @@ private:
 
     int m_fd = -1;
     // The game directory's parent and the side directory as the lock was
-    // taken through them (third review T4); the release goes through them.
+    // taken through them; the release goes through them.
     int m_parentFd = -1;
     int m_sideFd = -1;
     QString m_path;

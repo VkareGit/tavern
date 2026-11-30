@@ -2,7 +2,7 @@
 #pragma once
 
 // Tavern's dllmap block in Mono's config, the one Unity player file Tavern
-// changes on purpose (decision 9, draft 9): the lines that send the game's
+// changes on purpose (no Blizzard file is changed): the lines that send the game's
 // macOS library names to the stand-ins sit between two marker comments
 // right after the <configuration> start tag. Written from stubs/stubgen.py
 // (BLOCK_BEGIN, BLOCK_END and the regular expression its install command

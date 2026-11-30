@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// The real backend (src/app/realbackend.h), task 63 with tasks 36 and 37,
-// offline: the synthetic builds of tests/install served by the local test
+// The real backend (src/app/realbackend.h), offline: the synthetic builds of tests/install served by the local test
 // server of tests/net with a fake Unity release API and package (tests/unity),
 // whose Linux player is a small shell script standing in for the game. The
 // script records what it was started with (its environment, its arguments,
@@ -168,7 +167,7 @@ net::Settings quick()
 // "ready" (the game's process id) comes last: a reader that waits for
 // "ready" sees complete files of this start. The pause before the options
 // keeps a reader that took a file's mere existence for its contents failing
-// every time instead of now and then (DRAFT-55).
+// every time instead of now and then.
 const QByteArray fakeGame = R"(#!/bin/sh
 [ "$FAKE_GAME" = stubborn ] && trap '' TERM
 out="$HOME/fake-game"
@@ -308,7 +307,7 @@ struct World {
     // A saved login, made as a login saves it (src/game writeTokenFile: a
     // made-up token encrypted for this user, beside the game directory, the
     // link in it when it is there), so that logout recognises it as
-    // Tavern's (DRAFT-41).
+    // Tavern's.
     bool logIn() const
     {
         auto user = game::currentGameUser();
@@ -458,7 +457,7 @@ private slots:
         Window window;
         QVERIFY(window.load(*backend));
         QTRY_COMPARE_WITH_TIMEOUT(backend->installState(), Backend::InstallState::NotInstalled, 10000);
-        // The start-up check asked the patch service (task 36, criterion 1).
+        // The start-up check asked the patch service.
         QTRY_COMPARE_WITH_TIMEOUT(backend->availableVersion(), QString("1.0.0.100"), 10000);
         QCOMPARE(window.text("headline"), QString("Welcome to Tavern"));
         QCOMPARE(window.text("primaryButton"), QString("Install"));
@@ -483,10 +482,16 @@ private slots:
         bytes[100] = char(bytes[100] ^ 0x55);
         QVERIFY(QFile::remove(damaged));
         QVERIFY(writeFile(damaged, bytes));
+        QList<Backend::ProgressStage> stages;
+        connect(backend.get(), &Backend::progressChanged, this, [&] { stages.append(backend->progressStage()); });
         QVERIFY(backend->run(Backend::Action::Verify));
         QCOMPARE(backend->installState(), Backend::InstallState::Verifying);
         QTRY_COMPARE_WITH_TIMEOUT(backend->installState(), Backend::InstallState::Installed, 20000);
         QCOMPARE(backend->errorKind(), Backend::ErrorKind::NoError);
+        // The check's progress reached the window, files compared
+        // by size and time, then the changed one read.
+        QVERIFY(stages.contains(Backend::ProgressStage::Checking));
+        QVERIFY(stages.contains(Backend::ProgressStage::Hashing));
         QCOMPARE(md5Hex(readFile(damaged)), md5Hex(world.first.files[4].content));
 
         // A login saved elsewhere shows up by itself.
@@ -494,7 +499,7 @@ private slots:
         QTRY_COMPARE(backend->loginState(), Backend::LoginState::LoggedIn);
         QTRY_COMPARE(window.text("primaryButton"), QString("Play"));
 
-        // Task 37: the start's settings.
+        // The start's settings.
         Settings &settings = *backend->settings();
         QVERIFY(settings.change(Settings::Field::CommandPrefix, "env TAVERN_PREFIXED=yes").ok());
         QVERIFY(settings.change(Settings::Field::Environment, "# the fake game's mode\nFAKE_GAME=run\nEXTRA_ONE=1").ok());
@@ -503,8 +508,8 @@ private slots:
         QVERIFY(settings.change(Settings::Field::VSync, false).ok());
         QTRY_COMPARE(settings.saveCount(), 5);
 
-        // An update appears after the start-up check; Play installs it first
-        // (task 36, criterion 2), then starts the game.
+        // An update appears after the start-up check; Play installs it first,
+        // then starts the game.
         serveBuild(world.server, world.second);
         QList<Backend::InstallState> seen;
         connect(backend.get(), &Backend::stateChanged, this, [&] { seen.append(backend->installState()); });
@@ -636,7 +641,7 @@ private slots:
         QCOMPARE(QJsonDocument::fromJson(readFile(world.settingsPath())).object().value("firelight").toBool(true), false);
     }
 
-    // Task 36, criterion 3: with the patch service gone, Play starts the
+    // With the patch service gone, Play starts the
     // installed game; with "update before playing" off nothing is asked.
     void noNetworkDoesNotKeepTheGameFromStarting()
     {
@@ -667,7 +672,7 @@ private slots:
         stopGame(*backend);
     }
 
-    // Task 62, criteria 2 and 3: the game's own settings from the settings
+    // The game's own settings from the settings
     // page reach the game's options file with the game's exact spelling, the
     // screen mode and size as Unity's start arguments; nothing is written
     // while the game runs; unknown lines and their order stay.
@@ -761,7 +766,7 @@ private slots:
         stopGame(*backend);
     }
 
-    // The spelling of each option (card doc-9): fractions with a dot, the
+    // The spelling of each option (as the game's LocalOptions reads it): fractions with a dot, the
     // game's True/False, the volume migration by file format.
     void gameOptionsAreSpelledAsTheGameReadsThem()
     {
@@ -784,8 +789,8 @@ private slots:
             known.append(key.toObject().value("name").toString());
         for (const game::GameOptionKey &row : game::gameOptionKeys())
             QVERIFY2(known.contains(QString::fromLatin1(row.key)), row.key.data());
-        // The migration's arithmetic, against trial A of card doc-9: the
-        // game turned 0.375 into 0.5709385, so writing 0.5709^1.75 gives
+        // The migration's arithmetic, against a trial with the game: it
+        // turned 0.375 into 0.5709385, so writing 0.5709^1.75 gives
         // back 0.5709 after the game's x^0.5714286.
         QVERIFY(std::abs(std::pow(game::encodeOption(O::SoundVolume, 57, 0).toDouble(), 0.5714286) - 0.57) < 0.001);
     }
@@ -865,7 +870,7 @@ private slots:
         QTRY_VERIFY(!processAlive(pid));
     }
 
-    // DRAFT-56: the start-up check shows the disk at once and then waits for
+    // The start-up check shows the disk at once and then waits for
     // the patch service; an install started meanwhile ends well, and the
     // check's late answer (read from the disk before the install) must not
     // put "not installed" back.
@@ -893,7 +898,7 @@ private slots:
         QCOMPARE(backend->errorKind(), Backend::ErrorKind::NoError);
     }
 
-    // DRAFT-52: closing the window while the patch service has taken the
+    // Closing the window while the patch service has taken the
     // version check's connection and never answers: the backend goes at
     // once instead of waiting out the timeouts and the retry.
     void closingDoesNotWaitForTheVersionCheck()
@@ -927,7 +932,7 @@ private slots:
         QVERIFY2(clock.elapsed() < 500, qPrintable(QString::number(clock.elapsed())));
     }
 
-    // Second review R17: closing the window while the install waits for a
+    // Closing the window while the install waits for a
     // metadata request a server never answers (its own versions table, the
     // build config, an archive index): the backend goes at once, without
     // waiting out the timeouts and the retry.
@@ -957,7 +962,7 @@ private slots:
         }
     }
 
-    // DRAFT-51: a stop is bound to the game it was asked for. A game left
+    // A stop is bound to the game it was asked for. A game left
     // by a Tavern that quit ignores SIGTERM; before the grace period ends
     // the lock names another game (recorded first, then the old one ends,
     // so no look at the lock sees a gap): the late kill must not reach it.
@@ -1065,14 +1070,15 @@ private slots:
         wanted[1] = {O::FrameRateLimit, std::nullopt, true};
         QVERIFY(game::applyGameOptions(dirs, wanted));
         QCOMPARE(readFile(path), QByteArray("# mine\nTargetFrameRate=11\nsoundvolume=0.5\ngraphicsquality=2\nvsync=0\n"));
-        // A quality removed from the file comes back (doc-8 F7).
+        // A quality removed from the file comes back (a game without one
+        // draws Medium).
         QVERIFY(writeFile(path, "soundvolume=0.5\n"));
         QVERIFY(game::applyGameOptions(dirs, wanted));
         QVERIFY(readFile(path).contains("graphicsquality=1\n"));
         QVERIFY(readFile(path).contains("vsync=0\n"));
     }
 
-    // Task 35 through the window: "Log in" shows Battle.net's page (the fake
+    // The login through the window: "Log in" shows Battle.net's page (the fake
     // site of tests/login) in the window's login page, the page's callback
     // saves the token and the window moves on by itself; "Log out" removes
     // it. Then the system browser's way: the window waits, the real
@@ -1119,7 +1125,7 @@ private slots:
         QTRY_VERIFY(window.item("loginView") && window.item("loginView")->isVisible());
         QVERIFY(!window.item("mainPage")->isEnabled());
         // Kept beside the game directory, which is not made for it
-        // (src/game/tokenplace.h, DRAFT-43): the installer makes it.
+        // (src/game/tokenplace.h): the installer makes it.
         QTRY_VERIFY_WITH_TIMEOUT(game::tokenFilePresent(world.game()), 30000);
         QVERIFY(!QFileInfo::exists(world.game()));
         // "Logged in" stays a moment, then the window moves on by itself.
@@ -1127,7 +1133,7 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(backend->loginState(), Backend::LoginState::LoggedIn, 5000);
         QTRY_VERIFY(!window.item("loginPage")->isVisible());
         QCOMPARE(backend->errorKind(), Backend::ErrorKind::NoError);
-        // The token is saved encrypted for this user (doc-7), never as sent.
+        // The token is saved encrypted for this user, never as sent.
         const QByteArray saved = readFile(game::tokenStorePath(world.game()));
         QVERIFY(!saved.isEmpty());
         QVERIFY(!saved.contains(site.tokenFor("redirectjs")));
@@ -1190,7 +1196,7 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(backend->loginState(), Backend::LoginState::LoggedIn, 5000);
         QVERIFY(QFileInfo::exists(game::tokenFilePath(world.game())));
 
-        // DRAFT-41: logout recognises a game directory by the installer's
+        // Logout recognises a game directory by the installer's
         // state file; the name src/game looks for is the installer's.
         QCOMPARE(install::statePath(world.game()), world.game() + "/.tavern/install.json");
         QCOMPARE(game::gameDirectoryKind(world.game()), game::GameDirectoryKind::Installed);
@@ -1264,7 +1270,7 @@ private slots:
         QCOMPARE(report.value("installed").toBool(), true);
     }
 
-    // ---- the Tavern folder through the real backend (task 70) -------------------
+    // ---- the Tavern folder through the real backend -------------------
 
     void theFirstRunComesBeforeAnythingElse()
     {
@@ -1398,7 +1404,7 @@ private slots:
         QCOMPARE(state.current(), locations::shownPath(second));
     }
 
-    // T10 (doc-15): a window started with --folder shows that folder for
+    // A window started with --folder shows that folder for
     // this run only; it offers no move, and nothing moves the saved one.
     void aFolderGivenForOneRunIsNotMoved()
     {
@@ -1430,7 +1436,7 @@ private slots:
         QCOMPARE(state.current(), given);
     }
 
-    // T12 (doc-15): another Tavern moves the folder while this window is
+    // Another Tavern moves the folder while this window is
     // open. The window follows it (its poll sees the settings), and an
     // install started before it noticed goes to the new place, never
     // bringing the old folder back empty.
@@ -1473,7 +1479,7 @@ private slots:
         QCOMPARE(state.current(), second);
     }
 
-    // T26 (doc-15): the window's Cancel reaches a copy that is running,
+    // The window's Cancel reaches a copy that is running,
     // also in the middle of one large file, and so does closing the window.
     void cancellingTheWindowsMoveStopsTheCopy_data()
     {
@@ -1546,9 +1552,9 @@ private slots:
         QCOMPARE(QDir(world.root.filePath("disk")).entryList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot), QStringList());
     }
 
-    // Default places follow XDG (task 70: one Tavern folder, proposed in
+    // Default places follow XDG (one Tavern folder, proposed in
     // $XDG_DATA_HOME/tavern), each overridable by an option.
-    // Fourth review F1: a move that waits for a disk is shown in the window
+    // A move that waits for a disk is shown in the window
     // with its place (not only logged); the game in use stays playable;
     // the disk coming back finishes the move without a restart, and
     // "Stop waiting" forgets it after the question.
@@ -1626,7 +1632,7 @@ private slots:
         QCOMPARE(readFile(first + "/game-home/notes.txt"), QByteArray("kept"));
     }
 
-    // Fourth review F3: the folder the settings name is missing: the window
+    // The folder the settings name is missing: the window
     // says so, offers nothing that would fill an empty place, takes back
     // only the folder it chose, or starts over when asked.
     void aMissingFolderIsFoundOrReplacedInTheWindow_data()
@@ -1714,7 +1720,8 @@ private slots:
 
 int main(int argc, char **argv)
 {
-    // Nothing reaches the desktop this runs from.
+    // Nothing reaches the desktop this runs from: no window, no session
+    // services.
     qputenv("QT_QPA_PLATFORM", "offscreen");
     qputenv("QT_QUICK_BACKEND", "software");
     // Qt WebEngine's GPU side (the login page) looks for a display of its

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
-// The hosts that serve the same files (doc-2 fact 3: the "Hosts" column of
-// the cdns table, e.g. "level3.blizzard.com eu.cdn.blizzard.com"), in the
+// The hosts that serve the same files (the "Hosts" column of the cdns
+// table, https://wowdev.wiki/TACT#HTTP_URLs, e.g. "level3.blizzard.com eu.cdn.blizzard.com"), in the
 // order to try them. A host that fails in a way that says something about the
 // host (down, slow, broken answers) moves to the back, so later requests stop
 // paying its timeout first. Order only changes by demotion; a demoted host is

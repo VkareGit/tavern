@@ -355,7 +355,7 @@ PY
     expect_launchable game-check-restored
 
     # 6. A failed start, through the launch path: without SDL's dummy video
-    #    driver the headless player crashes about 2 s in (doc-8 F4).
+    #    driver the headless player crashes about 2 s in.
     "$TOOL" probe --game-dir "$G" --work "$EVIDENCE/probe-no-dummy" --no-dummy-video --timeout 30 \
         >"$LOGS/game-early-exit.json" 2>&1
     if [ "$(json "$LOGS/game-early-exit.json" "d['exit']['outcome']")" = failed-start ]; then

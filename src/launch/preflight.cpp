@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Written from cards doc-5, doc-6, doc-7 and doc-8; see preflight.h.
+// See preflight.h for the sources.
 
 #include "preflight.h"
 
@@ -191,8 +191,7 @@ PreflightReport checkLaunchable(const QString &gameDirectory, LaunchPurpose purp
 
     add(report, checkClientConfig(gameDir, report));
 
-    // Saved is not enough: the game reads <game>/token (second review
-    // R13). Tavern's own link, when it went missing, is put back (Repair
+    // Saved is not enough: the game reads <game>/token. Tavern's own link, when it went missing, is put back (Repair
     // only); anything else at that name is reported, for every purpose, and
     // left alone.
     const auto reach = mode == PreflightMode::Repair ? game::ensureTokenReachable(gameDir) : game::inspectTokenReach(gameDir);

@@ -40,7 +40,7 @@ Settings::Settings(Writer writer, QObject *parent) : QObject(parent), m_writer(s
 
 QStringList Settings::regions()
 {
-    // The three the game's client.config knows (src/game, doc-8 F5).
+    // The three the game's client.config knows (src/game/clientconfig.h: the hosts of the game's Assembly-CSharp.dll).
     return {"eu", "us", "kr"};
 }
 
@@ -57,15 +57,15 @@ QStringList Settings::illustrations()
 
 QStringList Settings::windowSizes()
 {
-    // Common 16:9 sizes the game's own menu offers (doc-9: the menu keeps
-    // modes at least 1024 wide and between 4:3 and 16:9).
+    // Common 16:9 sizes the game's own menu offers (its Assembly-CSharp.dll: the menu
+    // keeps modes at least 1024 wide and between 4:3 and 16:9).
     return {"1280x720", "1600x900", "1920x1080", "2560x1440"};
 }
 
 const QList<GameSetting> &Settings::gameSettings()
 {
     // The rows of tools/game_options_keys.json that can be set from outside
-    // (card doc-9). Not here: graphics quality, the frame rate limit and
+    // (the names and types of the game's Assembly-CSharp.dll). Not here: graphics quality, the frame rate limit and
     // vsync (fields of their own), the window's size and mode (start
     // arguments), "sound"/"music", which the game turns back on at every
     // start (a volume of 0 mutes instead), and "msaa", which only permits
@@ -113,7 +113,7 @@ QVariantMap Settings::game() const
 QStringList Settings::reservedVariables()
 {
     // What the launch gives the game in place of the session's own
-    // (doc-8 F3); a user value would be overwritten, so it is refused here
+    // (src/game/gamehome.h); a user value would be overwritten, so it is refused here
     // rather than silently ignored.
     return {"HOME", "USER", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"};
 }

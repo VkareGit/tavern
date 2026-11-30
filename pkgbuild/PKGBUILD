@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Tavern as an Arch package, built from this checkout (there is no release
 # tarball): bin/install runs makepkg here with its build and package
 # directories under build/makepkg, so nothing lands in pkgbuild/.

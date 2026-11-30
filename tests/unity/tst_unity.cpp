@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Tests of the Unity player installer (src/unity, task 29, card doc-5):
+// Tests of the Unity player installer (src/unity):
 // every reader against the pieces of the real package in tests/unity/data
 // and against small hand-built inputs (testpackages.h) broken one way at a
 // time, the extraction into a staging directory, and ensurePlayer against a
@@ -1121,7 +1121,7 @@ private slots:
     }
     void aLinkAtThePartFileIsNotWrittenThrough()
     {
-        // Second review R8: a symbolic link planted at the resumable
+        // A symbolic link planted at the resumable
         // package's .part name (or at the finished package's name) must not
         // send the download's bytes into the file it names: the link is
         // removed as a link and the download starts again in the cache.
@@ -1156,7 +1156,7 @@ private slots:
 
     void aSharedPartFileIsNotWrittenThrough()
     {
-        // Third review T21: the .part file of the download is a second name
+        // The .part file of the download is a second name
         // of a file of mine (a hard link). Resuming would append the
         // download's bytes to my file, and starting over would truncate it:
         // the download must start again in a file of its own and leave mine
@@ -1186,7 +1186,7 @@ private slots:
 
     void extractionReadsThePackageThatWasVerified()
     {
-        // Third review T21: the finished package is replaced after it was
+        // The finished package is replaced after it was
         // hashed (between the download and the extraction). The player
         // installed must be the package that was verified, not what the
         // name holds now.
@@ -1255,7 +1255,7 @@ private slots:
 
     void theCacheIsNeverEmptiedThroughALink()
     {
-        // Task 67, review draft 36: a link where the player's cache (or the
+        // A link where the player's cache (or the
         // cache directory itself) should be is removed as a link; the
         // directory it names is not emptied, and no download goes there.
         FakeUnity unity;

@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
-// The xar container a macOS installer package (.pkg) is. Written from
-// behaviour card doc-5 ("Karta: odtwarzacz Unity"), fact F3, measured on
+// The xar container a macOS installer package (.pkg) is. Measured on
 // UnitySetup-Linux-Mono-Support-for-Editor-6000.3.11f1.pkg; public source:
 // https://github.com/mackyle/xar/wiki/xarformat (header, table of contents,
 // heap).
@@ -107,8 +106,8 @@ Result<QByteArray> inflateXarToc(QByteArrayView compressed, const XarHeader &hea
 Result<XarToc> parseXarToc(QByteArrayView xml, const XarLimits &limits = {});
 
 // The extracted file of a component package: the one <file> named "Payload"
-// whose parent is a top-level directory (doc-5 F3: TargetSupport.pkg.tmp/
-// Payload). None is NotFound, several is Ambiguous (a product archive with
+// whose parent is a top-level directory (in Unity's package:
+// TargetSupport.pkg.tmp/Payload). None is NotFound, several is Ambiguous (a product archive with
 // several component packages, which this installer does not need).
 Result<XarFile> findComponentPayload(const XarToc &toc);
 

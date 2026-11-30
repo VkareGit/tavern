@@ -2,14 +2,14 @@
 #pragma once
 
 // The settings Tavern writes into the game's own options file before a
-// start: graphics quality, the frame rate limit, vertical sync, and (task 62)
+// start: graphics quality, the frame rate limit, vertical sync, and
 // the sound volumes and switches, screen shake,
 // streamer mode, signature card text and narrative autoplay. Written
-// from card doc-8 ("Karta: uruchomienie gry") F7 and card doc-9 ("Karta:
-// ustawienia gry (options.txt)"), "Plik, zakres i zapis" and "Ustawienia
-// obrazu".
+// from the game's own code (Assembly-CSharp.dll: Option, ClientOption,
+// LocalOptions, SoundManager; tools/list_game_options.py lists the names and
+// types) and our trials with the game's options file.
 //
-// What the card establishes and this file relies on:
+// What those establish and this file relies on:
 //  - The file is $HOME/Library/Preferences/Blizzard/Hearthstone/options.txt
 //    of the game's own home (optionsFilePath, gamehome.h), key=value lines.
 //  - Names are case-sensitive and the last line of a name wins; a foreign
@@ -29,19 +29,19 @@
 // stays until the player changes the setting in Tavern again. The first time
 // (no record), a setting still at Tavern's default is not written. Two
 // exceptions keep a value Tavern wants from vanishing: graphics quality is
-// written whenever the file names none (doc-8 F7: Low draws right on Linux,
+// written whenever the file names none (Low draws right on Linux,
 // and a game without the key draws Medium), and so is a frame rate limit or
 // vsync the player chose in Tavern.
 //
 // Values: Tavern's settings are ints; each option's spelling in the file
-// is the game's own (doc-9 "Plik, zakres i zapis"): a volume is a percent
+// is the game's own (LocalOptions): a volume is a percent
 // written as a fraction with a dot ("0.4"), a switch True or False (the
 // game reads true/on/1 as true and writes True/False), the rest a number.
 //
-// Volumes and the game's migration (doc-9: on a new profile, or a file
+// Volumes and the game's migration (LocalOptions.UpgradeClientOptions: on a new profile, or a file
 // without clientOptionsVersion 4, the game moves the music volume to
 // clamp(x, 0, 0.5) / 0.5 and the master volume to x^0.5714286 when it
-// starts; trial A: 0.625 -> 1 and 0.375 -> 0.5709385; a format-4 file kept
+// starts; in a trial 0.625 -> 1 and 0.375 -> 0.5709385; a format-4 file kept
 // both). So that the game ends with the volume chosen in Tavern, a volume
 // written into a file older than format 4 is written as the value the
 // migration turns into it: master v^1.75, music v * 0.5 (below format 3).
@@ -70,7 +70,7 @@ enum class GameOption : quint8 {
     GraphicsQuality,
     FrameRateLimit,
     VSync,
-    // Task 62, card doc-9 "Dźwięk i pozostałe ustawienia użytkowe".
+    // The sound and the other everyday settings.
     SoundVolume,
     MusicVolume,
     EffectsVolume,

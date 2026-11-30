@@ -5,10 +5,13 @@
 // before each start, that they are still there and still cover what the
 // game imports. The one stand-in installer: `tavern install` and the repair
 // of `tavern verify` (src/install) call installStandIns on the staged tree,
-// the launch check (preflight.h) reads its record. Written from card doc-6 ("Karta: zastępniki bibliotek
-// macOS") F3, F5 and F6, decision-9 (no Blizzard file is changed: a dllmap
-// block in Mono's config plus the stand-ins in Plugins/), stubs/README.md
-// and the output format of stubs/stubgen.py generate (manifest.json).
+// the launch check (preflight.h) reads its record. Written from our trials
+// with a copy of the game under MONO_LOG_LEVEL=debug MONO_LOG_MASK=dll (how
+// Mono finds a library, that a dllmap in Mono's config works, what the game
+// calls before the login), the project's own rule that no Blizzard file is
+// changed (a dllmap block in Mono's config plus the stand-ins in Plugins/),
+// stubs/README.md and the output format of stubs/stubgen.py generate
+// (manifest.json).
 //
 // Why this is C++ and not `stubgen.py install`: installing is a copy and a
 // text edit, and the check runs before every start. Doing both here means
@@ -24,7 +27,7 @@
 //  3. copies each built library to Bin/Hearthstone_Data/Plugins/<file>,
 //     atomically (a new file renamed into place, so a hard link the staged
 //     tree shares with the live one is replaced, never written through),
-//     mode 0755 (doc-4, "Prawa plików"); Plugins/ is made when missing (a
+//     mode 0755 (as the reference install has them); Plugins/ is made when missing (a
 //     Tavern install has none from Blizzard; stubgen.py refuses then);
 //  4. rewrites Mono's config with the dllmap block in exactly the form
 //     stubgen.py writes (so either tool recognises the other's block),

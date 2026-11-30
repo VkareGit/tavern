@@ -3,9 +3,9 @@
 
 // Replacing a file so that a reader (the game, a crash, a second Tavern)
 // sees either the old contents or the new ones, never a half-written file.
-// Written for task 34 (the token: mode 0600, written atomically) and task 31
-// (client.config, the game's options file), from card doc-7 fact 3 and card
-// doc-8 F5/F7.
+// Used for the login token (mode 0600, written atomically), client.config
+// and the game's options file, which the game reads from its working
+// directory and its own home (our trials with a copy of the game).
 //
 // The steps: a temporary file is created in the target's own directory
 // (mkostemp, so it is new, exclusive and 0600 from its first moment), set

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Tests of the login area (task 35): the address policy, the callback
+// Tests of the login area: the address policy, the callback
 // shape record, the callback channel, and LoginController with LoginView in
 // a real Qt WebEngine view, offscreen, against FakeSite on the loopback
 // interface. No real account and no real Battle.net page is used, except in
@@ -94,7 +94,7 @@ QString testRoot()
     return qEnvironmentVariable("TAVERN_LOGIN_TEST_ROOT");
 }
 
-// The token file decrypted with the key of testUser (doc-7 fact 4), or an
+// The token file decrypted with the key of testUser (src/game/tokencipher.h), or an
 // empty array when it does not decrypt.
 QByteArray decryptTokenFile(const QString &gameDirectory)
 {
@@ -150,7 +150,7 @@ private:
     QHash<QString, QString> m_strings;
 };
 
-// A D-Bus daemon of the tests' own (task 65): its configuration and
+// A D-Bus daemon of the tests' own: its configuration and
 // service directory under `directory`, nothing of the system's session
 // configuration, and a service file that starts `exec` for the login's
 // name. Whatever the daemon and the services it starts print is passed on
@@ -508,7 +508,7 @@ private slots:
         QCOMPARE(login::describeForLog(madeUp,
                                        QUrl(QStringLiteral("https://desk.gate.tavern.test:8443/steps/2?ticket=0451-made-up&lang=xx#later"))),
                  QStringLiteral("https://*.gate.tavern.test:8443 (path)"));
-        // DRAFT-49: nothing free-form from the address, whatever its part.
+        // Nothing free-form from the address, whatever its part.
         const QStringList secrets = {
             "https://eu.battle.net/login/EU-SECRET-IN-PATH",
             "https://evil-SECRET.example/x",
@@ -531,7 +531,7 @@ private slots:
 
     void logTextNamesNoUnknownSubdomain()
     {
-        // Second review R21: a host under an allowed domain may carry any
+        // A host under an allowed domain may carry any
         // text in its first labels; the log shows a host the policy names
         // exactly, else only the allowed domain under "*.".
         const login::LoginPolicy policy = login::battleNetPolicy();
@@ -569,8 +569,8 @@ private slots:
         QVERIFY(!json.contains("987654321"));
         QVERIFY(!json.contains("hard_account"));
 
-        // A "name" that is really a value is not copied; DRAFT-49: nor is a
-        // name-like field outside the card's list, a path, or a host.
+        // A "name" that is really a value is not copied; nor is a
+        // name-like field outside the known list, a path, or a host.
         const login::CallbackShape odd = login::describeCallback(
             "blizzard-hearthstone://localhost:0/EU-SECRET?EU-SECRET%2Bx&a b=1&SECRETNAME&code=1");
         QCOMPARE(odd.fieldNames, QStringList({"<other>", "<other>", "<other>", "<other>"}));
@@ -667,7 +667,7 @@ private slots:
         QVERIFY(!QFileInfo::exists(game::tokenFilePath(harness->gameDirectory)));
     }
 
-    // DRAFT-47: a new window's request does not say which frame asked for
+    // A new window's request does not say which frame asked for
     // it, so the callback through window.open ends nothing.
     void windowOpenCannotEndTheLogin()
     {
@@ -849,7 +849,7 @@ private slots:
     }
 
     // Cancelling keeps account A; a new login starts without A's cookies
-    // and replaces A's file with B's (doc-7 check 5).
+    // and replaces A's file with B's.
     void switchAccountStartsFresh()
     {
         auto harness = makeHarness(QStringLiteral("sequence"));
@@ -946,7 +946,7 @@ private slots:
         QCOMPARE(decryptTokenFile(harness->gameDirectory), m_site.tokenFor("browser"));
     }
 
-    // DRAFT-48: the command checks who would receive the address before it
+    // The command checks who would receive the address before it
     // sends any of it: a directory others may use, one of another user, and
     // a listener of another user are refused, and nothing reaches them.
     void callbackGoesOnlyToThisUsersPrivateSocket()
@@ -1006,7 +1006,7 @@ private slots:
 
     void twoWindowsNeverShareTheCallbackSocket()
     {
-        // Second review R20: two windows of this user start a login at the
+        // Two windows of this user start a login at the
         // same moment. The second one's listen runs exactly after the
         // first one has looked for a listener and before it binds. Only one
         // of them may end up listening, and that one gets the callback.
@@ -1064,7 +1064,7 @@ private slots:
 
     void aLockFileOfMineAtTheCallbackNameIsLeftAlone()
     {
-        // Third review T20: a file of mine at the callback lock's name, with
+        // A file of mine at the callback lock's name, with
         // contents that are no lock record, is neither truncated nor
         // removed: listen refuses. And close removes only the lock file it
         // holds: an entry that took the name since stays.
@@ -1173,7 +1173,7 @@ private slots:
         harness->controller->cancel();
     }
 
-    // Task 65: the entry's name before D-Bus activation, still in a
+    // The entry's name before D-Bus activation, still in a
     // person's settings after an upgrade, is told apart from a stranger's
     // and offered the same button.
     void anEarlierEntryIsOutdated()
@@ -1195,7 +1195,7 @@ private slots:
         harness->controller->cancel();
     }
 
-    // --- the saved login's status (task 57) ---------------------------------
+    // --- the saved login's status ---------------------------------
 
     void loginStatusNeverShowsTheToken()
     {
@@ -1227,7 +1227,7 @@ private slots:
         QCOMPARE(result.exitCode, login::loginDamagedExit);
         QCOMPARE(result.json.value("reason").toString(), QStringLiteral("unreadable"));
 
-        // DRAFT-80: a file of a token's size that does not decrypt is no
+        // A file of a token's size that does not decrypt is no
         // login, for the command and the window alike.
         const auto overwrite = [&](const QByteArray &bytes) {
             QFile file(store);
@@ -1270,7 +1270,7 @@ private slots:
         QVERIFY(game::removeTokenFile(game, u"fixture-11").ok());
     }
 
-    // --- the browser's way back over D-Bus (task 65) ----------------------
+    // --- the browser's way back over D-Bus ----------------------
 
     void dbusActivationCarriesTheLogin()
     {
@@ -1453,9 +1453,17 @@ private slots:
         auto harness = makeHarness(QStringLiteral("linking"));
         harness->controller->start();
         QTRY_COMPARE_WITH_TIMEOUT(harness->controller->state(), LC::State::Failed, webTimeout);
-        QTRY_COMPARE(item(*harness, "panelTitle")->property("text").toString(),
-                     QStringLiteral("Logowanie się nie zakończyło"));
-        QVERIFY(item(*harness, "panelMessage")->property("text").toString().startsWith(QStringLiteral("To konto")));
+        // The catalog's own words, not the English ones.
+        const QString title = polish.translate(nullptr, "The login did not finish", nullptr, -1);
+        const QString message = polish.translate(nullptr,
+                                                 "This sign-in is not linked to a Battle.net account yet, so Battle.net will not finish "
+                                                 "the login. Link it at account.battle.net in your browser, or log in here with your "
+                                                 "e-mail and password.",
+                                                 nullptr, -1);
+        QVERIFY(!title.isEmpty() && title != QStringLiteral("The login did not finish"));
+        QVERIFY(!message.isEmpty() && !message.startsWith(QStringLiteral("This sign-in")));
+        QTRY_COMPARE(item(*harness, "panelTitle")->property("text").toString(), title);
+        QVERIFY(item(*harness, "panelMessage")->property("text").toString().startsWith(message));
         shot(*harness, QStringLiteral("pl-failed-linking"));
         harness->controller->acknowledge();
         shot(*harness, QStringLiteral("pl-idle-logged-out"));

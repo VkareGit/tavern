@@ -21,7 +21,7 @@ QString parentOf(const QString &path)
 
 // The old shape (resolver.h, step 4): the Tavern folder its places make, or
 // empty when they are not one folder's.
-QString folderOfOldShape(const Places &named, Places *effective)
+QString folderOfOldShape(const Places &named, Places *effective, QStringList *foreign)
 {
     const Places legacy = legacyPlaces();
     effective->gameDirectory = named.gameDirectory.isEmpty() ? legacy.gameDirectory : named.gameDirectory;
@@ -37,10 +37,19 @@ QString folderOfOldShape(const Places &named, Places *effective)
         return {};
     if (effective->store != inside.store && effective->store != legacy.store)
         return {};
-    // A folder that holds anything else is not taken for the Tavern folder
-    // on the word of an older settings file alone.
-    if (!lookInto(folder).foreign.isEmpty())
+    // Entries that are not Tavern's stay where they are, in a move too
+    // (foldermove.h), so they do not keep the folder from being derived.
+    // But a folder with something else in it is taken only on positive
+    // evidence that it is Tavern's (an installed game, the store or a saved
+    // login), as a first choice is (foldercheck.h): the words of an older
+    // settings file alone would claim someone else's folder, and the choice
+    // that writes the folder into the settings would refuse it on every
+    // start.
+    const FolderContents contents = lookInto(folder);
+    if (!contents.foreign.isEmpty() && !contents.evidence())
         return {};
+    *foreign = contents.foreign;
+    foreign->sort();
     return folder;
 }
 
@@ -108,7 +117,7 @@ Layout resolve(const Overrides &overrides, quint8 needs)
         layout.source = Source::Folder;
         layout.folder = saved.folder;
         layout.places = placesIn(saved.folder);
-        // Not there, or another folder in its place (fourth review F3):
+        // Not there, or another folder in its place:
         // said, with the ways back.
         const FolderPresence presence = presenceOf(saved.folder, saved.folderId);
         if (!presence.present) {
@@ -124,11 +133,13 @@ Layout resolve(const Overrides &overrides, quint8 needs)
         }
     } else if (saved.hasCustom()) {
         Places effective;
-        const QString folder = folderOfOldShape(saved.custom, &effective);
+        QStringList foreign;
+        const QString folder = folderOfOldShape(saved.custom, &effective, &foreign);
         if (!folder.isEmpty()) {
             layout.source = Source::Folder;
             layout.folder = folder;
             layout.derivedFromOldShape = true;
+            layout.foreign = foreign;
             layout.places = effective;
             // Until the store is brought in (chooseFolder), the old one is
             // used where it is.

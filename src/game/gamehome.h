@@ -2,9 +2,10 @@
 #pragma once
 
 // The game's own home directory and the process it will be started as.
-// Written from card doc-8 ("Karta: uruchomienie gry"), F1, F2, F3, F6 and
-// F7, and decision-10 ("Gra dostaje własny katalog domowy"). Nothing here
-// starts the game; gameLaunch() only describes the process as data.
+// Written from our trials with a copy of the game (run under env -i with a throwaway
+// HOME, watching what it writes where) and the project's own decision that
+// the game gets a home directory of its own. Nothing here starts the game;
+// gameLaunch() only describes the process as data.
 //
 // The game writes macOS-style Library/Preferences straight into $HOME and
 // Unity's prefs and Battle.net telemetry into $XDG_CONFIG_HOME, so it gets
@@ -17,7 +18,7 @@
 //   <root>/.local/state       XDG_STATE_HOME
 //
 // These are the XDG defaults relative to HOME, so a library that ignores a
-// variable and uses $HOME/.config still lands in the same place. The card
+// variable and uses $HOME/.config still lands in the same place. The trials
 // saw nothing written to the cache, data or state directories; they are set
 // anyway so that a session's own values (pointing into the user's real
 // home) never reach the game. Directories are created 0700.
@@ -50,7 +51,8 @@ GameDirectories gameDirectoriesUnder(const QString &homeRoot);
 // directory, or cannot be made.
 GameResult<GameDirectories> prepareGameHome(const QString &homeRoot);
 
-// How the game is to be started (doc-8 F1, F2): the program, no arguments,
+// How the game is to be started: the program, no arguments (a real start
+// logged in and played with an empty command line),
 // the game directory as working directory (client.config and token are read
 // from it), and the environment.
 struct GameLaunch {
@@ -61,12 +63,12 @@ struct GameLaunch {
 };
 
 // The session's environment with HOME, the four XDG_*_HOME variables and
-// USER replaced (doc-8 F3). USER is profile.user.name(), the name the token
-// key is derived from (doc-7 fact 4); everything else (display, sound,
+// USER replaced. USER is profile.user.name(), the name the token key is
+// derived from (tokencipher.h); everything else (display, sound,
 // XDG_RUNTIME_DIR, PATH, LANG) is passed through.
 GameLaunch gameLaunch(const GameProfile &profile, const QProcessEnvironment &session);
 
-// --- Graphics quality (doc-8 F7) ---------------------------------------
+// --- Graphics quality ------------------------------------------------
 //
 // The game keeps its options in $HOME/Library/Preferences/Blizzard/
 // Hearthstone/options.txt as key=value lines; graphicsquality is Low=0,

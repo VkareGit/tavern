@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Written from card doc-8 ("Karta: uruchomienie gry") F1, F2, F3, F6, F7 and
-// decision-10; see gamehome.h.
+// See gamehome.h for the sources.
 
 #include "gamehome.h"
 
@@ -105,7 +104,8 @@ GameLaunch gameLaunch(const GameProfile &profile, const QProcessEnvironment &ses
 QString optionsFilePath(const GameDirectories &directories)
 {
     // The string {0}/Library/Preferences/Blizzard/Hearthstone of
-    // Assembly-CSharp.dll, with {0} = $HOME (doc-8 F3).
+    // Assembly-CSharp.dll, with {0} = $HOME (the file appeared in the HOME
+    // given in our trials with a copy of the game).
     return directories.home + QLatin1StringView("/Library/Preferences/Blizzard/Hearthstone/options.txt");
 }
 

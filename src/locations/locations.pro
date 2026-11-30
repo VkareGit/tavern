@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# The Tavern folder (task 70): where everything is (the resolver every
+# The Tavern folder: where everything is (the resolver every
 # command and the window ask), the checks a folder must pass, choosing it,
 # keeping an earlier install, and moving the folder later; with the
 # `tavern folder` command and the step that fills in the places other

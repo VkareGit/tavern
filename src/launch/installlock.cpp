@@ -169,8 +169,7 @@ LaunchFailure lockRefusal(const QString &gameDir, const std::optional<LockHolder
 namespace {
 
 // The side directory, made when missing, opened beneath the game
-// directory's parent with links and mount points refused (third review
-// T4): the lock never follows a link or a mount at .<name>.tavern into
+// directory's parent with links and mount points refused: the lock never follows a link or a mount at .<name>.tavern into
 // another directory. ENOENT from the side directory itself (removed by a
 // releasing holder between the two calls) is for the caller to retry.
 struct SideHandles {
@@ -212,8 +211,8 @@ bool sameEntry(const struct stat &a, const struct stat &b)
     return a.st_dev == b.st_dev && a.st_ino == b.st_ino;
 }
 
-// A new lock file born with its record and already locked (third review
-// T20: an existing file without a record is never Tavern's): written as an
+// A new lock file born with its record and already locked (an existing file
+// without a record is never Tavern's): written as an
 // unnamed file (O_TMPFILE) and given the name "lock" only if the name is
 // free. -1 with `exists` when another file has the name now; -1 with
 // `unsupported` when the file system has no unnamed files (the caller then
@@ -304,8 +303,8 @@ LaunchResult<InstallLock> InstallLock::acquire(const QString &gameDir, LockPurpo
                 continue;
             return makeLaunchFailure(LaunchError::FileError, QStringLiteral("cannot open %1: %2").arg(path, errnoText()));
         }
-        // Only a regular file of this user can be a lock this Tavern wrote
-        // (second review R4); anything else is left as it is.
+        // Only a regular file of this user can be a lock this Tavern wrote;
+        // anything else is left as it is.
         struct stat opened{};
         if (::fstat(fd, &opened) != 0 || !S_ISREG(opened.st_mode) || opened.st_uid != ::geteuid()) {
             ::close(fd);
@@ -332,8 +331,7 @@ LaunchResult<InstallLock> InstallLock::acquire(const QString &gameDir, LockPurpo
         }
         std::optional<LockHolder> previous;
         if (!fresh) {
-            // Ownership before any change (second review R4, third review
-            // T20): the file holds a record a Tavern wrote, or nothing at
+            // Ownership before any change: the file holds a record a Tavern wrote, or nothing at
             // all (an earlier Tavern killed between creating and writing
             // it: there is nothing in it to lose). Other bytes, whitespace
             // too, are someone's own file under this name; it is neither
@@ -430,7 +428,7 @@ void InstallLock::release()
     if (m_fd < 0)
         return;
     // Only the file this lock holds, through the handles it was taken
-    // with: an entry that took the name since (second review R4) stays,
+    // with: an entry that took the name since stays,
     // and a side directory that took the side directory's name too.
     struct stat held{}, named{}, side{}, sideNamed{};
     if (::fstat(m_fd, &held) == 0 && ::fstatat(m_sideFd, "lock", &named, AT_SYMLINK_NOFOLLOW) == 0 && sameEntry(held, named))
@@ -457,7 +455,7 @@ std::optional<LockHolder> currentLockHolder(const QString &gameDir)
     if (side.isEmpty())
         return std::nullopt;
     // Read the way acquire reaches it: no link, no mount at the side
-    // directory (third review T4).
+    // directory.
     const fs::Fd parent(::open(QFile::encodeName(QFileInfo(side).absolutePath()).constData(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
     const int fd = parent.valid() ? fs::openBeneath(parent.get(), QFile::encodeName(QFileInfo(side).fileName()) + "/lock", O_RDONLY) : -1;
     if (fd < 0)

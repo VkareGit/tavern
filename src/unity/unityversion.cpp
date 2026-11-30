@@ -12,7 +12,7 @@ namespace tavern::unity {
 
 namespace {
 
-// The first format with the 48-byte header (card doc-5, F1).
+// The first format with the 48-byte header (measured on the game's files).
 constexpr quint32 firstLargeHeaderFormat = 22;
 // No Unity release has a format anywhere near this; a larger number means
 // the bytes are not a serialized file, or a layout this code has not seen.

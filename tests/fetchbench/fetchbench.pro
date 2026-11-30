@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Measurements for task 24, not a test (bin/test runs only tst_*): the
+# Measurements, not a test (bin/test runs only tst_*): the
 # fetcher's throughput and memory against a local server in a child
 # process, and the one real-network smoke check. See fetchbench.cpp.
 include($$TAVERN_ROOT/common.pri)

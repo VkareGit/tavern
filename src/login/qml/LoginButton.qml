@@ -3,7 +3,7 @@ import QtQuick
 import QtQuick.Controls
 
 // A pill button with an icon and a word, like the window's own buttons
-// (decision 11: buttons first, soft shapes). `filled` is the one step
+// (buttons first, soft shapes). `filled` is the one step
 // forward on a panel, drawn in the accent; the others are quiet outlined
 // pills. Reachable with Tab; Space or Enter presses it.
 Button {

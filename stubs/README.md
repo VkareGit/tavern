@@ -7,10 +7,13 @@ Security, ...) and the `.bundle` plug-ins of `Hearthstone.app`
 generates a Linux shared object for each of them, from the game's own import
 list, so a game update that adds a function cannot break the stand-ins.
 
-Specification: Backlog doc-6 (what the game imports and what each function
-must return), doc-7 (the token), doc-8 (the headless start), decision-9 (no
-Blizzard file is modified: a `dllmap` line in Mono's config, the stand-in in
-`Plugins/`).
+Sources: the game's own import list (`tools/list_native_imports.py`, read
+from the .NET metadata of its DLLs per ECMA-335), the IL of the functions
+that call each import, the stand-ins of a working Linux install read with
+`objdump`, and trials of the game started headless with
+`MONO_LOG_LEVEL=debug MONO_LOG_MASK=dll` (`stubs/game-test`). No Blizzard
+file is modified: a `dllmap` line in Mono's config sends a name to the
+stand-in in `Plugins/`.
 
 ## Files
 

@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Written from card doc-6 F3, F5, F6, decision-9 and stubs/stubgen.py's
-// manifest format; see standins.h.
+// See standins.h for the sources.
 
 #include "standins.h"
 
@@ -372,7 +371,7 @@ LaunchResult<StandInInstallReport> installStandIns(const QString &builtDir, cons
 
     // The Unity player's marker records the config without the block
     // (ensureplayer.h), so ensurePlayer keeps the player and never wipes or
-    // re-downloads it for the block's sake (draft-9). A marker of the
+    // re-downloads it for the block's sake. A marker of the
     // earlier rule (the config with a block) is brought to this rule.
     const QString playerMarker = QDir(gameDir).filePath(QLatin1String(unity::playerMarkerName));
     if (QFileInfo::exists(playerMarker)) {

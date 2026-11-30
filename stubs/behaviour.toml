@@ -11,8 +11,9 @@
 # A stand-in library NAME is built as Plugins/lib<target>.so. Every module name
 # that differs from <target> gets a line
 #   <dllmap dll="MODULE" target="TARGET" os="!windows"/>
-# in Mono's config (decision-9: no Blizzard file is modified). Unity loads
-# Plugins/lib<target>.so for the name <target> (doc-6 F3, F5).
+# in Mono's config (no Blizzard file is modified). Unity loads
+# Plugins/lib<target>.so for the name <target> (seen in trials with
+# MONO_LOG_LEVEL=debug MONO_LOG_MASK=dll).
 #
 # [library.NAME.function.ENTRY] describes a function whose behaviour is known.
 # `prototype` is the C declaration (exported under its own name), `body` the C
@@ -28,11 +29,11 @@
 # --------------------------------------------------------------------------
 
 [not_stubbed]
-"System.Native" = "Linux library from the Unity package (libmono-native.so), mapped by Mono's own config (doc-6 F2)"
-"System.Net.Security.Native" = "Linux library from the Unity package (libmono-native.so), mapped by Mono's own config (doc-6 F2)"
-"MonoPosixHelper" = "libMonoPosixHelper.so from the Unity package (doc-6 F2)"
-"libc" = "glibc, mapped by Mono's own config (doc-6 F2)"
-"libmono-btls-shared" = "Mono's BoringSSL TLS; mapped by Mono's config, absent from the Unity package and never called: login and a match worked over TLS without it (doc-6 F2)"
+"System.Native" = "Linux library from the Unity package (libmono-native.so), mapped by Mono's own config"
+"System.Net.Security.Native" = "Linux library from the Unity package (libmono-native.so), mapped by Mono's own config"
+"MonoPosixHelper" = "libMonoPosixHelper.so from the Unity package"
+"libc" = "glibc, mapped by Mono's own config"
+"libmono-btls-shared" = "Mono's BoringSSL TLS; mapped by Mono's config, absent from the Unity package and never called: login and a match worked over TLS without it"
 "libfam.so.0" = "optional system library Mono probes for FileSystemWatcher; a stand-in would make Mono believe FAM works"
 "libgamin-1.so.0" = "optional system library Mono probes for FileSystemWatcher; a stand-in would make Mono believe gamin works"
 "Kernel32" = "Windows only"
@@ -43,9 +44,9 @@
 "iphlpapi.dll" = "Windows only"
 "ole32.dll" = "Windows only"
 "oleaut32.dll" = "Windows only"
-"__Internal" = "symbols of the process itself; il2cpp and UWP paths that Mono on the desktop does not take (doc-6 F2)"
-"tact" = "no such library in the macOS install either, so the game already lives with DllNotFoundException there; a stand-in would change that (doc-6 F2)"
-"AppsFlyerBundle" = "no such plug-in in the macOS install either (iOS class AppsFlyeriOS); a stand-in would change that (doc-6 F2)"
+"__Internal" = "symbols of the process itself; il2cpp and UWP paths that Mono on the desktop does not take"
+"tact" = "no such library in the macOS install either, so the game already lives with DllNotFoundException there; a stand-in would change that"
+"AppsFlyerBundle" = "no such plug-in in the macOS install either (iOS class AppsFlyeriOS); a stand-in would change that"
 
 # --------------------------------------------------------------------------
 # CoreFoundation: the token
@@ -54,10 +55,10 @@
 [library.CoreFoundation]
 modules = [
     "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation",  # Blizzard's DLLs as shipped
-    "CoreFoundation.so",  # the same DLLs after the earlier launcher's string patch (doc-6 F4)
+    "CoreFoundation.so",  # the same DLLs after the earlier launcher's string patch (fixtures/reference-manifest.tsv)
 ]
 target = "CoreFoundation"
-source = "doc-6 F6, F7; doc-7 facts 3 and 4"
+source = "called before the login in trials; the IL of blizzard.bgsclient.dll (where the token is read and how it is encrypted)"
 prelude = '''
 #include <errno.h>
 #include <fcntl.h>
@@ -67,7 +68,7 @@ prelude = '''
 #include <sys/stat.h>
 
 /* The one preference Tavern answers: the encrypted login token, read from
- * <game dir>/token (relative to the working directory, doc-7 fact 3).
+ * <game dir>/token (relative to the working directory).
  * Measured with stubs/game-test (2026-11-29): before the login the game asks
  * application "net.battle" for "Launch Options/WTCG/LOCALE" once,
  * "Launch Options/WTCG/REGION" many times and "Launch Options/WTCG/WEB_TOKEN"
@@ -80,7 +81,7 @@ prelude = '''
 #define TAVERN_LOOKUP_LINES 64
 
 /* Arbitrary but distinct type IDs: the game only compares CFGetTypeID of a
- * value against CFDataGetTypeID and CFStringGetTypeID (doc-6 F7). */
+ * value against CFDataGetTypeID and CFStringGetTypeID (its IL). */
 enum { CF_STRING_TYPE_ID = 7, CF_DATA_TYPE_ID = 20 };
 
 typedef struct cf_object {
@@ -152,7 +153,7 @@ static cf_object *cf_constant_string(const char *text)
 }
 
 /* The count is read and changed only under cf_lock, by the same function
- * that finds the object (DRAFT-53): finding it and counting it is one step,
+ * that finds the object: finding it and counting it is one step,
  * so a release on another thread can neither lose a change nor free the
  * object between the two. */
 static void cf_retain(const void *pointer)
@@ -234,14 +235,14 @@ static cf_object *cf_read_token(const char *key, const char *app)
 '''
 
 [library.CoreFoundation.function.__CFStringMakeConstantString]
-source = "doc-6 F6 (called before login), F7 (the reference returned 0; Tavern keeps the text so the key can be told apart)"
+source = "called before the login in trials; the reference stand-in returned 0 (objdump); Tavern keeps the text so the key can be told apart"
 prototype = "void *__CFStringMakeConstantString(const char *text)"
 body = '''
     return cf_constant_string(text);
 '''
 
 [library.CoreFoundation.function.CFPreferencesAppSynchronize]
-source = "doc-6 F6, F7: the reference returned true"
+source = "called before the login in trials; the reference stand-in returned true (objdump)"
 prototype = "int32_t CFPreferencesAppSynchronize(void *application)"
 body = '''
     (void)application;
@@ -249,7 +250,7 @@ body = '''
 '''
 
 [library.CoreFoundation.function.CFPreferencesCopyAppValue]
-source = "doc-6 F7, doc-7 fact 3: the token as CFData; the reference gave it for every key, Tavern only for Launch Options/WTCG/WEB_TOKEN of net.battle (keys measured with stubs/game-test)"
+source = "the IL of blizzard.bgsclient.dll: the token as CFData; the reference gave it for every key, Tavern only for Launch Options/WTCG/WEB_TOKEN of net.battle (keys measured with stubs/game-test)"
 prototype = "void *CFPreferencesCopyAppValue(void *key, void *application)"
 body = '''
     cf_object *k = cf_find(key, CF_STRING_TYPE_ID);
@@ -265,7 +266,7 @@ body = '''
 '''
 
 [library.CoreFoundation.function.CFGetTypeID]
-source = "doc-6 F6, F7: compared with CFDataGetTypeID and CFStringGetTypeID"
+source = "called before the login in trials; the IL compares it with CFDataGetTypeID and CFStringGetTypeID"
 prototype = "intptr_t CFGetTypeID(void *object)"
 body = '''
     cf_object *found = cf_find(object, 0);
@@ -273,21 +274,21 @@ body = '''
 '''
 
 [library.CoreFoundation.function.CFStringGetTypeID]
-source = "doc-6 F6, F7"
+source = "called before the login in trials; the IL of blizzard.bgsclient.dll"
 prototype = "int32_t CFStringGetTypeID(void)"
 body = '''
     return CF_STRING_TYPE_ID;
 '''
 
 [library.CoreFoundation.function.CFDataGetTypeID]
-source = "doc-6 F6, F7"
+source = "called before the login in trials; the IL of blizzard.bgsclient.dll"
 prototype = "int32_t CFDataGetTypeID(void)"
 body = '''
     return CF_DATA_TYPE_ID;
 '''
 
 [library.CoreFoundation.function.CFDataGetLength]
-source = "doc-6 F6, F7: the reference returned a constant 48; Tavern returns the file's real length (doc-7 fact 4: it depends on the token)"
+source = "called before the login in trials; the reference stand-in returned a constant 48; Tavern returns the file's real length (it depends on the token)"
 prototype = "intptr_t CFDataGetLength(void *data)"
 body = '''
     cf_object *found = cf_find(data, CF_DATA_TYPE_ID);
@@ -295,7 +296,7 @@ body = '''
 '''
 
 [library.CoreFoundation.function.CFDataGetBytePtr]
-source = "doc-6 F6, F7"
+source = "called before the login in trials; the IL of blizzard.bgsclient.dll"
 prototype = "const void *CFDataGetBytePtr(void *data)"
 body = '''
     cf_object *found = cf_find(data, CF_DATA_TYPE_ID);
@@ -303,7 +304,7 @@ body = '''
 '''
 
 [library.CoreFoundation.function.CFRelease]
-source = "doc-6 F6: called before login and missing from the reference (EntryPointNotFoundException); blizzard.bgsclient declares it returning IntPtr"
+source = "called before the login in trials and missing from the reference stand-in (EntryPointNotFoundException); blizzard.bgsclient declares it returning IntPtr"
 prototype = "void *CFRelease(void *object)"
 body = '''
     cf_release(object);
@@ -311,7 +312,7 @@ body = '''
 '''
 
 [library.CoreFoundation.function.CFRetain]
-source = "doc-6 F7 (proposed with CFRelease): returns its argument, as CoreFoundation does"
+source = "used with CFRelease in the IL: returns its argument, as CoreFoundation does"
 prototype = "void *CFRetain(void *object)"
 body = '''
     cf_retain(object);
@@ -324,16 +325,16 @@ body = '''
 
 [library.OSXWindowManagement]
 modules = ["OSXWindowManagement"]
-source = "doc-6 F2, F6, F8"
+source = "the game's import list; called before the login in trials; the reference stand-in (objdump)"
 
 [library.OSXWindowManagement.function.DisableTabBar]
-source = "doc-6 F6 (required for the start), F8: the reference does nothing"
+source = "required for the start in trials; the reference stand-in does nothing (objdump)"
 prototype = "void DisableTabBar(void)"
 body = ""
 
 [library.NativeApiMac]
 modules = ["NativeApiMac"]
-source = "doc-6 F2, F8: the reference returns nothing or 0 everywhere and the game logged in and played with it; the byte counts are real readings now (prelude)"
+source = "the game's import list; the reference stand-in returns nothing or 0 everywhere (objdump) and the game logged in and played with it; the byte counts are real readings now (prelude)"
 prelude = '''
 #include <errno.h>
 #include <fcntl.h>
@@ -353,7 +354,7 @@ prelude = '''
  *    system_memory_available_mb, disk_space_used_mb and
  *    disk_space_available_mb.
  * None takes a path, so the disk figures are for the file system of the game
- * directory, the game's working directory (doc-7 fact 3; Tavern and
+ * directory, the game's working directory (Tavern and
  * stubs/game-test start it there). A reading that fails gives 0, as before.
  * The paths can be changed at build time, for the test of that fallback. */
 #ifndef TAVERN_DISK_PATH
@@ -432,7 +433,7 @@ static int64_t nativeapi_disk(int used)
 '''
 
 [library.NativeApiMac.function.T5_Initialize]
-source = "doc-6 F8"
+source = "the reference stand-in (objdump)"
 prototype = "void T5_Initialize(const char *bundle_identifier, const char *logger_name, void *log_callback)"
 body = '''
     (void)bundle_identifier;
@@ -441,7 +442,7 @@ body = '''
 '''
 
 [library.NativeApiMac.function.T5_Dispose]
-source = "doc-6 F8"
+source = "the reference stand-in (objdump)"
 prototype = "void T5_Dispose(void)"
 body = ""
 
@@ -471,7 +472,7 @@ body = '''
 '''
 
 [library.NativeApiMac.function.T5_GetDeviceThermalState]
-source = "doc-6 F8: 0, which on macOS is NSProcessInfoThermalStateNominal; the game maps it with AppleThermalStateExtensions.ToStandardThermalState"
+source = "the reference stand-in (objdump): 0, which on macOS is NSProcessInfoThermalStateNominal; the game maps it with AppleThermalStateExtensions.ToStandardThermalState"
 prototype = "int32_t T5_GetDeviceThermalState(void)"
 body = "    return 0;"
 
@@ -487,13 +488,13 @@ body = "    return nativeapi_disk(1);"
 
 # The reference's CreateHttpClient returned a handle from a real client; what
 # the store needs from it after login is not known, so all three functions get
-# the generated default and announce themselves when called (doc-6 F8).
+# the generated default and announce themselves when called.
 [library.commerce_http_client]
 modules = ["commerce_http_client"]
-source = "doc-6 F2, F8"
+source = "the game's import list; the reference stand-in (objdump)"
 
 # The store SDK. Before login the game calls blz_commerce_create, the
-# create-result accessors and the string callback registration (doc-6 F6);
+# create-result accessors and the string callback registration (trials);
 # without the library the start still reaches the login and only the store
 # fails. Its SWIG struct accessors (..._set___ / ..._get___) and the new_ and
 # delete_ of those structs are stored fields, generated from their names
@@ -501,16 +502,16 @@ source = "doc-6 F2, F8"
 # registration gets the default.
 [library.blz_commerce_sdk_plugin]
 modules = ["blz_commerce_sdk_plugin"]
-source = "doc-6 F2, F6, F8"
+source = "the game's import list; called before the login in trials; the reference stand-in (objdump)"
 
 [library.blz_commerce_sdk_plugin.function.SWIGRegisterStringCallback_battlenet_commerce]
-source = "doc-6 F6 (called before login), F8 (the reference keeps the pointer); the string getters of the stored fields return their text through it, as SWIG's own wrappers do (runtime/stub_fields.h)"
+source = "called before the login in trials; the reference stand-in keeps the pointer (objdump); the string getters of the stored fields return their text through it, as SWIG's own wrappers do (runtime/stub_fields.h)"
 prototype = "void SWIGRegisterStringCallback_battlenet_commerce(void *string_callback)"
 body = "    tavern_field_set_string_callback(string_callback);"
 
 [library.UniSdkMacPlugins]
 modules = ["UniSdkMacPlugins"]
-source = "doc-6 F2: NetEase web view of the Chinese release, a PlugIns bundle on macOS; never seen called"
+source = "the game's import list: NetEase web view of the Chinese release, a PlugIns bundle on macOS; never seen called"
 
 # --------------------------------------------------------------------------
 # macOS frameworks used by Mono's class library on macOS only
@@ -518,17 +519,17 @@ source = "doc-6 F2: NetEase web view of the Chinese release, a PlugIns bundle on
 
 [library.Security]
 modules = ["/System/Library/Frameworks/Security.framework/Security"]
-source = "doc-6 F2: Apple TLS and certificates in Mono's class library; never seen called"
+source = "the game's import list: Apple TLS and certificates in Mono's class library; never seen called"
 
 [library.CoreServices]
 modules = ["/System/Library/Frameworks/CoreServices.framework/CoreServices"]
-source = "doc-6 F2: FSEvents for FileSystemWatcher on macOS; never seen called"
+source = "the game's import list: FSEvents for FileSystemWatcher on macOS; never seen called"
 
 [library.CFNetwork]
 modules = ["/System/Library/Frameworks/CoreServices.framework/Frameworks/CFNetwork.framework/CFNetwork"]
-source = "doc-6 F2: system proxy settings on macOS; never seen called"
+source = "the game's import list: system proxy settings on macOS; never seen called"
 
 [library.libSystem]
 modules = ["/usr/lib/libSystem.dylib"]
 target = "System"
-source = "doc-6 F2: dlopen/dlsym/dlclose of Mono.CFObject on macOS; never seen called. Exported under the libc names, but resolved only through this library's handle"
+source = "the game's import list: dlopen/dlsym/dlclose of Mono.CFObject on macOS; never seen called. Exported under the libc names, but resolved only through this library's handle"

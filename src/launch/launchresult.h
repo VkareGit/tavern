@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
-// Errors as values for starting the game (tasks 32 and 33; card doc-8,
-// "Karta: uruchomienie gry").
+// Errors as values for starting the game.
 //
 // Starting the game fails for reasons the user can act on, and each needs a
 // different act: a missing Unity player is fixed by installing it, outdated

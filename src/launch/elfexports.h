@@ -9,7 +9,8 @@
 //
 // The launch check uses it to prove that each installed stand-in really
 // exports every function the game imports from the module it replaces:
-// Mono resolves a P/Invoke with dlsym at the first call (doc-6 F3, point 6),
+// Mono resolves a P/Invoke with dlsym at the first call (seen with
+// MONO_LOG_LEVEL=debug MONO_LOG_MASK=dll in our trials with a copy of the game),
 // so a missing export is an EntryPointNotFoundException in the middle of a
 // game, not an error at start. Only 64-bit little-endian files are read,
 // the only kind the stand-in build produces.

@@ -3,10 +3,11 @@
 
 // Is this game directory launchable? Checked before anything is started,
 // so the user hears "the stand-ins are outdated" instead of watching the
-// game die two seconds in. Written from card doc-8 ("Karta: uruchomienie
-// gry") F1, F2, F5 and F8, card doc-5 F1/F4 (the Unity version in the data
-// and the six player files), card doc-6 F3/F5/F6 (stand-ins and dllmap),
-// card doc-7 fact 3 (the token file) and task 32.
+// game die two seconds in. Written from our trials with a copy of the game
+// (the working directory, client.config, the token file, the stand-ins and
+// the dllmap Mono reads, the markers of a healthy start) and from the
+// game's own files (the Unity version in its globalgamemanagers and the six
+// player files that version's Unity package supplies, src/unity).
 //
 // One check per area, in this order; each reports at most one problem (the
 // first it finds in its area), and all areas are checked so the user sees
@@ -36,12 +37,12 @@
 // DLLs, the latter mapped and only their tables touched). In Repair mode the
 // one thing it may write is Tavern's own link to a saved login, when it is
 // missing (game/tokenplace.h ensureTokenReachable, under the token lock).
-// Inspect mode writes nothing and takes no lock (third review T27): it is
+// Inspect mode writes nothing and takes no lock: it is
 // for the checks that promise to change nothing, tavern verify --no-repair
 // and tavern launch --check; a missing link is reported in tokenLinkMissing.
 //
 // The token's reach is a problem for every purpose when something that is
-// not Tavern's stands at <game>/token (second review R13: the self-test and
+// not Tavern's stands at <game>/token (the self-test and
 // the installer's up-to-date decision see it too); a login that is merely
 // absent is one only for Play.
 

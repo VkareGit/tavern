@@ -22,7 +22,7 @@
  *     may allocate with its own allocator. So, as SWIG's generated code does,
  *     the getter passes the text to the managed string callback the game
  *     registered (SWIGRegisterStringCallback_<module>, called before the
- *     login, doc-6 F6) and returns what it gives back, which the runtime
+ *     login in trials) and returns what it gives back, which the runtime
  *     allocated itself. Without a registered callback a getter returns NULL,
  *     as the generated default did.
  *   * new_<struct>___ returns a distinct object made here, delete_<struct>___

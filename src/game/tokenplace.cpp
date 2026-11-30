@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Written from card doc-7 fact 3, card doc-8 F1 and the installer's
-// transaction; see tokenplace.h for the rule, the lock and the recognition
-// (second review R5, R6, R13, R19).
+// See tokenplace.h for the sources, the rule, the lock and the recognition.
 
 #include "tokenplace.h"
 
@@ -111,7 +109,7 @@ void checkpoint(QStringView point)
         testing::tokenCheckpoint(point);
 }
 
-// What stands at one of the token's two places (third review T19: the
+// What stands at one of the token's two places (the
 // same recognition for login, adoption, logout and the launch check).
 enum class Entry : quint8 {
     Absent,
@@ -215,7 +213,7 @@ GameResult<TokenLock> TokenLock::take(const QString &gameDirectory)
         ::close(fd);
         return fileFailure(parent, "cannot lock for the login token", error);
     }
-    // Third review T13: a folder move holds this lock on the old folder
+    // A folder move holds this lock on the old folder
     // until its old contents are gone, so a waiter that gets it afterwards
     // must not act on the old place. The directory locked must still be
     // the one the path names, and still hold the game directory it held.
@@ -277,7 +275,7 @@ GameStatus adoptLegacyToken(const QString &gameDirectory, QStringView userName)
         return {};
     if (!S_ISREG(status.st_mode))
         return leftAlone(legacy, "is not a token file");
-    // Both places recognised before anything changes (third review T19).
+    // Both places recognised before anything changes.
     struct stat read{};
     const auto bytes = savedTokenAt(legacy, userName, read);
     if (!bytes)
@@ -331,7 +329,7 @@ GameStatus storeToken(const QString &gameDirectory, std::span<const unsigned cha
             return leftAlone(legacy, "is not a login Tavern saved for this user (move it out of the game directory and log in again)");
         replacing = read;
     }
-    // The file beside the game directory too (third review T19): only a
+    // The file beside the game directory too: only a
     // login Tavern saved for this user is replaced.
     const QString store = tokenStorePath(game);
     const auto beside = classify(store, userName);
@@ -380,8 +378,8 @@ GameStatus forgetToken(const QString &gameDirectory)
         return leftAlone(legacy, "is a link Tavern did not make");
     else if (inGame->entry == Entry::Other)
         return leftAlone(legacy, "is not a token Tavern wrote");
-    // Second review R19, the rest: a failure after one removal says what
-    // was removed.
+    // A failure after one removal says what was removed, so nobody is told a
+    // login stayed that is gone.
     QStringList removed;
     for (const QString &path : std::as_const(remove)) {
         if (::unlink(native(path).constData()) == 0 || errno == ENOENT) {
@@ -417,8 +415,9 @@ GameResult<TokenReach> reachOf(const QString &gameDirectory, bool repair)
             return taken.failure();
         lock.emplace(std::move(taken).value());
     }
-    // Reachable means a file that decrypts to a login of this user (second
-    // review R13), not merely a file of a token's size.
+    // Reachable means a file that decrypts to a login of this user, not
+    // merely a file of a token's size: the game cannot log in with another
+    // user's token.
     const auto beside = classify(tokenStorePath(game), user.value());
     if (!beside)
         return beside.failure();

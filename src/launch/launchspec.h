@@ -3,9 +3,9 @@
 
 // The complete description of one start of the game, as data: what runs,
 // with which arguments, where, with which environment, and where its output
-// goes. Built from src/game's gameLaunch() (card doc-8 F1, F2, F3; decision
-// 10: the game's own HOME and XDG directories, USER = the name the token
-// was encrypted for) plus the user's launch settings. Nothing here starts a
+// goes. Built from src/game's gameLaunch() (the game's own HOME and XDG
+// directories, USER = the name the token was encrypted for; see
+// src/game/gamehome.h for the sources) plus the user's launch settings. Nothing here starts a
 // process; gameprocess.h does.
 //
 // User settings:
@@ -21,10 +21,10 @@
 //    or USER (InvalidSetting): those carry the game's home and the token's
 //    user name, and changing them breaks the login or writes into the
 //    user's real home.
-//  * the default-Low graphics rule of src/game (doc-8 F7): on by default,
+//  * the default-Low graphics rule of src/game: on by default,
 //    applied just before the start; a value the user chose stays.
 //  * graphics quality, frame rate limit and vertical sync from Tavern's
-//    settings (src/game/gameoptions.h, card doc-9): written into the
+//    settings (src/game/gameoptions.h): written into the
 //    game's options file by prepareLaunch, under the game directory's lock,
 //    only where the setting changed since Tavern last applied it, so a
 //    choice made in the game's own menu stays. When any of them is given,
@@ -44,7 +44,7 @@ struct LaunchSettings {
     QString commandPrefix;
     QStringList extraEnvironment;
     bool defaultLowGraphics = true;
-    // Arguments for the game itself (none for normal play, doc-8 F2).
+    // Arguments for the game itself (none for normal play).
     QStringList gameArguments;
     // The settings for the game's options file; empty: only the rule above.
     QList<game::WantedOption> gameOptions;
@@ -67,7 +67,7 @@ struct LaunchSpec {
     QString outputLog;
     // Where Unity writes Player.log: the -logFile argument if given, else
     // $XDG_CONFIG_HOME/unity3d/<company>/<product>/Player.log with the names
-    // of Bin/Hearthstone_Data/app.info (doc-8 F6).
+    // of Bin/Hearthstone_Data/app.info.
     QString playerLog;
 };
 
@@ -103,7 +103,7 @@ LaunchResult<PreparedLaunch> prepareGame(const LaunchSpec &spec);
 LaunchResult<bool> prepareLaunch(const LaunchSpec &spec);
 
 // The default home root: ${XDG_DATA_HOME:-~/.local/share}/tavern/game-home,
-// inside Tavern's own data (decision-10), never the user's home itself.
+// inside Tavern's own data, never the user's home itself.
 QString defaultGameHomeRoot();
 
 } // namespace tavern::launch

@@ -11,7 +11,7 @@ BUILD_DIR is a directory bin/record-fixtures wrote (fixtures/ngdp/<version>-
 directory under fixtures/ngdp that has an index.json.
 
 The format rules (TACT/NGDP as https://wowdev.wiki/TACT describes it, and
-the measurements of cards doc-2 and doc-3) are checked by the code below for
+our own measurements of the recorded build) are checked by the code below for
 any build: every recorded file still has the size and hashes index.json
 gives, every key names the bytes it should, BLTE chunks and pages carry the
 right checksums, keys rise, tags and masks have the right lengths, and so on.
@@ -41,7 +41,7 @@ RECORDED = Path(__file__).resolve().parents[1] / "fixtures" / "ngdp"
 FIXTURE = RECORDED / "37.0.2.256589.255790-eu"
 EXPECTED = "expected.json"
 # The tags the install selects for macOS, English and the production client
-# (doc-4); the expected numbers of the selection are for these.
+# (src/engine/installlayout.h); the expected numbers of the selection are for these.
 SELECTION = ["OSX", "enUS", "Production"]
 
 

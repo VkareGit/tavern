@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Measurements of the content fetcher (src/fetch), for the task 24 report.
+// Measurements of the content fetcher (src/fetch).
 // The local server runs in a forked child process, so what is measured
 // (wall time, the client's peak resident memory from /proc/self/status) is
 // the client's alone.
@@ -17,7 +17,7 @@
 //       Blizzard's CDN through NetworkSource and ContentFetcher, each
 //       compared with the content key in fixtures/.../index.json. It also
 //       prints every CDN request's attempts and its body's speed from the
-//       first byte, against the speed floor (task 59, net/request.h), so a
+//       first byte, against the speed floor (net/request.h), so a
 //       floor that cut a working line would show as a retry here.
 
 #include <QCoreApplication>
@@ -288,8 +288,7 @@ int runReal(const QStringList &arguments, int &argc, char **argv)
         qFatal("%s", qPrintable(store.error().message));
     const QJsonObject index =
         QJsonDocument::fromJson(tavern::test::recordedFile(QStringLiteral("index.json"))).object();
-    // The CDN hosts and path the recorded cdns row gives for eu (doc-2
-    // fact 3); taken from the recording so no patch-service request and no
+    // The CDN hosts and path the recorded cdns row gives for eu; taken from the recording so no patch-service request and no
     // 6.6 MB of encoding table and manifest is needed for this check.
     NetworkSourceOptions options;
     options.region = QStringLiteral("eu");

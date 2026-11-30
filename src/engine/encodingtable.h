@@ -3,12 +3,10 @@
 
 // The encoding table (EN): from a file's content key (the MD5 of its bytes)
 // to the encoding key its BLTE object is stored under on the CDN, and from an
-// encoding key to the size of that object. Written from behaviour card doc-3
-// ("Karta: BLTE, tabela kodowania, manifest instalacji, indeks archiwum"),
-// section "EN — tabela kodowania po zdjęciu BLTE", checked against the
-// decoded fixtures/ngdp/37.0.2.256589.255790-eu/*.encoding; public sources:
+// encoding key to the size of that object. Written from the public sources
 // https://wowdev.wiki/TACT#Encoding_table and
-// https://cascette-rs.readthedocs.io/en/latest/formats/encoding.html.
+// https://cascette-rs.readthedocs.io/en/latest/formats/encoding.html, checked
+// against the decoded fixtures/ngdp/37.0.2.256589.255790-eu/*.encoding.
 //
 // parseEncodingTable takes the table after BLTE decoding and checks all of
 // it before returning: the header (version 1, 16-byte keys, no flags,
@@ -18,8 +16,8 @@
 // boundaries too), that the padding after the last record of a page is zero,
 // and that every ESpec number points into the ESpec dictionary. Every record
 // is then kept in key order, so a lookup is a binary search over all of them
-// (46 320 keys in the recorded build): the same answer the card's "last page
-// whose first key is <= the key" search gives, without a second level.
+// (46 320 keys in the recorded build): the same answer the documented "last
+// page whose first key is <= the key" search gives, without a second level.
 
 #include <QByteArray>
 #include <QByteArrayView>

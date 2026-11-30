@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
-// The real LoginProvider (task 35): src/login's LoginController, reached
+// The real LoginProvider: src/login's LoginController, reached
 // through the login library's bridge (src/login/loginbridge.h) and Qt's
 // meta-object system only, so the window area compiles and links without
 // Qt WebEngine.

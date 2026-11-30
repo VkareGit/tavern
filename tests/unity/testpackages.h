@@ -15,7 +15,7 @@
 
 namespace tavern::test {
 
-// The first bytes of a serialized file, format 22 layout (doc-5 F1), padded
+// The first bytes of a serialized file, format 22 layout (src/unity/unityversion.h), padded
 // to `fileSize` bytes (at least the header).
 QByteArray serializedFile(const QByteArray &version, qint64 fileSize = 256, quint32 format = 22, quint32 platform = 2,
                           quint8 endianness = 0, qint64 declaredSize = -1);

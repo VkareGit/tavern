@@ -2,8 +2,9 @@
 #pragma once
 
 // Taking the login token out of the address the Battle.net login form
-// returns to. Written from card doc-7 ("Karta: logowanie Battle.net i
-// token"), facts 1 and 2, and its check 2.
+// returns to. Written from a login through the real form, recorded in
+// Tavern's web view (the address and the names of the fields it carried,
+// never their values).
 //
 // The form is opened with ref=blizzard-hearthstone://localhost:0/ and
 // returns to that address with ?ST=<value>&... added. The token is the whole
@@ -13,11 +14,11 @@
 //
 // Accepted callback: scheme blizzard-hearthstone (any case), authority
 // exactly localhost or localhost:0 (any case), path empty or "/". The
-// wtcg:// alias the card mentions is not confirmed for this install, so it
+// wtcg:// alias of the game's own name is not confirmed for this install, so it
 // is refused like any other address; adding it is one line in
 // logincallback.cpp once a recorded callback shows it.
 //
-// Percent-decoding follows RFC 3986 only: "+" stays "+" (the card's example
+// Percent-decoding follows RFC 3986 only: "+" stays "+" (the example
 // ST=EU-FICTIONAL%2BONLY gives EU-FICTIONAL+ONLY, and a literal "+" is not
 // turned into a space as an HTML form would).
 
@@ -29,7 +30,7 @@
 namespace tavern::game {
 
 // The largest callback address and token accepted. A real token is a few
-// dozen bytes (the card measured a 48-byte file); the limits only stop an
+// dozen bytes (a 48-byte file was measured); the limits only stop an
 // absurd input from being copied around. The token's limit is the one the
 // CoreFoundation stand-in reads back: it refuses a token file of
 // TAVERN_TOKEN_MAX (4096) bytes or more (stubs/behaviour.toml), and the

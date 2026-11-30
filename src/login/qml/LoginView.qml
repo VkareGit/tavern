@@ -5,7 +5,7 @@ import QtQuick.Layouts
 import QtWebEngine
 import Tavern.Login
 
-// The Battle.net login inside Tavern (task 35), drawn as a page of the
+// The Battle.net login inside Tavern, drawn as a page of the
 // window: on the text side a heading, a sentence and the buttons for what
 // can be done besides typing (go back, the system browser, help for a
 // Google or Apple sign-in); on the picture's side a rounded panel that
@@ -614,7 +614,7 @@ Item {
         }
 
         // Help for a sign-in through Google, Apple or another service, which
-        // Battle.net may stop at "link your account" (doc-7 fact 7): over
+        // Battle.net may stop at "link your account": over
         // the page, which stays as it is underneath.
         Rectangle {
             id: help
@@ -741,7 +741,7 @@ Item {
             // onNavigationRequested, where the controller takes the callback
             // and rejects the rest, so none is ever handed to the desktop.
             // With DisallowUnknownUrlSchemes Chromium would drop the callback
-            // without asking (measured with Qt WebEngine 6.12, task 35), and
+            // without asking (measured with Qt WebEngine 6.12), and
             // registering the schemes with QWebEngineUrlScheme only catches a
             // 302, not a script's redirect.
             settings.unknownUrlSchemePolicy: WebEngineSettings.AllowAllUnknownUrlSchemes

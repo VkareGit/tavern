@@ -179,7 +179,7 @@ Result<CdnRecord> findCdn(const BpsvTable &cdns, QStringView region)
     const auto hosts = reader.requiredText(QLatin1StringView("Hosts"));
     if (!hosts)
         return hosts.error();
-    // The card says the hosts are separated by white space; the recording
+    // The hosts are separated by white space (https://wowdev.wiki/TACT); the recording
     // uses single spaces. Tabs and other white space are split too.
     record.hosts = hosts->simplified().split(QLatin1Char(' '), Qt::SkipEmptyParts);
     if (record.hosts.isEmpty())

@@ -4,12 +4,12 @@
 
 Builds a throwaway game copy under /tmp from a reference install:
   * Bin/, Strings/ and client.config copied (reflink where the filesystem allows),
-    Data/ and BlizzardBrowser/ linked (the game only reads them, doc-8 F6)
+    Data/ and BlizzardBrowser/ linked (the game only reads them, as earlier trials showed)
   * the three managed DLLs the earlier launcher patched restored to Blizzard's
-    bytes (the 66-byte string swap of doc-6 F4 is reversible)
+    bytes (the 66-byte string swap is reversible)
   * every stand-in of the earlier launcher removed, the generated ones and the
     dllmap lines installed (stubgen.py install)
-then starts it as doc-8 F8 describes (-batchmode -nographics, SDL_VIDEODRIVER=dummy,
+then starts it headless (-batchmode -nographics, SDL_VIDEODRIVER=dummy,
 env -i, its own HOME, a hard timeout) and checks the log.
 
   stubs/game-test                       no token: must reach the login and fail to get a token
@@ -48,13 +48,13 @@ import workdir  # noqa: E402  the one check before anything is removed
 MANAGED = Path("Bin/Hearthstone_Data/Managed")
 ORIGINAL = b"/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"
 PATCHED = b"CoreFoundation.so".ljust(len(ORIGINAL), b"\0")
-# content_key of each file in the reference manifest (doc-6 F4).
+# content_key of each file in the reference manifest (fixtures/reference-manifest.tsv).
 BLIZZARD_MD5 = {
     "System.dll": "8fc0eaf3f2f8b9bdfffe555543b3ceb7",
     "mscorlib.dll": "a7fe39b6d297dbd7ba8bcb39a33929e7",
     "blizzard.bgsclient.dll": "a37b625c593befbb69c379dbc4b9d5e0",
 }
-# The earlier launcher's stand-ins (doc-6 F8), relative to Bin/Hearthstone_Data.
+# The earlier launcher's stand-ins, relative to Bin/Hearthstone_Data.
 EARLIER_STAND_INS = [
     "Plugins/System",
     "Plugins/libblz_commerce_sdk_plugin.so",
@@ -67,7 +67,7 @@ EARLIER_STAND_INS = [
 SANDBOX_USER = "tavern-sandbox"
 FAKE_TOKEN = "EU-TAVERN-FICTIONAL-TOKEN-0000000000"
 
-# doc-8 F8: the lines of a healthy start, in order.
+# The lines of a healthy start, in order (measured on earlier trials).
 HEALTHY = [
     "Initialize engine version",
     "[Startup] Startup stage Start",

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The download layer against a scripted local server (testserver.h); nothing
-// here touches the internet. Each test measures what task 22 asks for: how
+// here touches the internet. Each test measures what the layer promises: how
 // long a hung or cancelled request takes to end, how many times and with
 // which pauses a request is retried, what a byte-range answer must look like,
 // and that nothing a server sends can grow past the request's cap.
@@ -228,13 +228,13 @@ private slots:
     // Unusable requests are refused before anything is sent.
     void invalidRequests();
 
-    // Task 59: the speed floor.
+    // The speed floor.
     void dribbleIsCutByTheSpeedFloor();
     void dribblingMirrorGivesWayToTheNext();
     void slowSteadyLineIsNotCut();
     void shortBodyBelowTheFloorIsNotCut();
 
-    // Task 60: a broken body goes on from its last byte.
+    // A broken body goes on from its last byte.
     void validatorParsers();
     void resumeWholeObject_data();
     void resumeWholeObject();
@@ -1026,7 +1026,7 @@ void TestNet::invalidRequests()
     QCOMPARE(m_server->hitCount("/x"), 0);
 }
 
-// --- task 59: the speed floor ----------------------------------------------
+// --- the speed floor -------------------------------------------------------
 
 namespace {
 
@@ -1120,7 +1120,7 @@ void TestNet::shortBodyBelowTheFloorIsNotCut()
     QCOMPARE(outcome.attempts, 1);
 }
 
-// --- task 60: resuming -----------------------------------------------------
+// --- resuming --------------------------------------------------------------
 
 namespace {
 

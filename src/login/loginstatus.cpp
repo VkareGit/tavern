@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Written from card doc-7 facts 4 and 8 and src/game/tokenplace.h; see
-// loginstatus.h.
+// See loginstatus.h.
 
 #include "loginstatus.h"
 

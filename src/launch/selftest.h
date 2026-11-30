@@ -1,16 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
-// The unattended start test after a game update (task 33): start the game
+// The unattended start test after a game update: start the game
 // headless, watch its log for the stages of a healthy start, stop it, and
-// say passed, failed or inconclusive. Written from card doc-8 ("Karta:
-// uruchomienie gry") F1, F3, F6 and F8, and draft-8 (an occasional hang in
-// the audio set-up before any game code runs).
+// say passed, failed or inconclusive. Written from our trials with a copy of
+// the game (run headless under env -i, its log read line by line, a core
+// dump read with gdb), which also showed an occasional hang in the audio
+// set-up before any game code runs.
 //
-// How it runs the game (doc-8 F8), so that it needs no display, no token
-// and never touches the user's home or login:
+// How it runs the game, so that it needs no display, no token and never
+// touches the user's home or login:
 //  * -batchmode -nographics -logFile <work>/Player.log, SDL_VIDEODRIVER=dummy
-//    (without it the player crashes about 2 s in, doc-8 F4);
+//    (without it the player crashes about 2 s in);
 //  * an environment built from nothing (PATH, LANG and the variables above):
 //    no DISPLAY, WAYLAND_DISPLAY or XDG_RUNTIME_DIR reach the game, so it
 //    cannot open a window or reach the user's sound server;
@@ -18,21 +19,21 @@
 //    gameLaunch() with that root), USER a fixed sandbox name;
 //  * the working directory is <work>/cwd holding a copy of client.config and
 //    no token. The game reads both client.config and the stand-in's token
-//    file relative to its working directory (doc-8 F1, doc-6 F7), so a
+//    file relative to its working directory, so a
 //    logged-in install's real token is never read, and even if it were, it
 //    is encrypted for the user's own name, not the sandbox name.
-// The game writes its own logs into the game directory, Logs/Hearthstone_<time>/
-// (doc-8 F6). The self-test moves the ones its runs made into
+// The game writes its own logs into the game directory, Logs/Hearthstone_<time>/.
+// The self-test moves the ones its runs made into
 // <work>/game-logs/ when it ends (and removes Logs/ if it made it), so
-// running it after every update leaves nothing behind in the game directory
-// (draft 22); the result names where they went, and they go with the work
+// running it after every update leaves nothing behind in the game directory;
+// the result names where they went, and they go with the work
 // directory after a pass unless it is kept.
 //
 // It holds the game directory's lock (installlock.h, purpose SelfTest) for
 // the whole run, so it is refused while the game is played, installed or
 // repaired from that directory, and they are refused while it runs.
 //
-// The stages, in order (doc-8 F8), with the time from the process start to
+// The stages, in order, with the time from the process start to
 // the first line of each:
 //   engine      "Initialize engine version: "  (player and data fit)
 //   assemblies  "- Loaded All Assemblies"      (Mono and the managed DLLs)
@@ -52,7 +53,7 @@
 //   inconclusive  the game reached "battlenet" but no answer came within the
 //                 timeout (no network?), or it stalled before "startup" twice:
 //                 no new log line for stallSeconds before the startup stage is
-//                 the audio-set-up hang of draft-8; the first stall is retried
+//                 the audio-set-up hang above; the first stall is retried
 //                 once and the result says so
 //
 // It blocks, running a local event loop, so it needs a QCoreApplication.
@@ -150,7 +151,7 @@ QJsonObject toJson(const ExitReport &report);
 // file read back and compared, and only then is `from` removed. Plain files
 // and directories only: anything else (a symlink, a socket, a FIFO), a part
 // that cannot be copied or a copy that differs leaves `from` as it was and
-// removes the partial copy (DRAFT-54). Returns whether it moved; `why` says
+// removes the partial copy. Returns whether it moved; `why` says
 // what stopped it. `tryRename` false goes straight to the copy (tests).
 bool moveDirectoryTree(const QString &from, const QString &to, QString *why = nullptr, bool tryRename = true);
 

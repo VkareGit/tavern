@@ -3,7 +3,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Controls.Material
 
-// A game volume (task 62): a slider from 0 to 100 percent and what it says
+// A game volume: a slider from 0 to 100 percent and what it says
 // now. `value` is the setting, or -1 when the game decides (the slider then
 // rests at the game's own default, full, dimmed, and the words say so). A
 // change is reported once the slider is let go, or at once from the

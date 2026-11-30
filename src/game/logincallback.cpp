@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Written from card doc-7 ("Karta: logowanie Battle.net i token"), facts 1
-// and 2 and check 2; see logincallback.h for the accepted form.
+// See logincallback.h for the sources and the accepted form.
 
 #include "logincallback.h"
 

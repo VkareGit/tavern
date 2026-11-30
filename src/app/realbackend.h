@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
-// The Backend that does the work (task 63, with tasks 36 and 37): it calls
+// The Backend that does the work: it calls
 // the same functions the commands call, in this process, and turns their
 // progress and results into the window's state.
 //
@@ -20,7 +20,7 @@
 //    install, a verify, the checks before a start). The engine blocks and
 //    spins local event loops (installer.h), and such a loop also delivers
 //    the next job's queued call; so jobs wait in a queue of their own and a
-//    job never starts inside another one's loop (DRAFT-56: an install that
+//    job never starts inside another one's loop (an install that
 //    ran inside the start-up check's wait for the patch service was undone
 //    by that check's late answer). Cancelling posts an event to that
 //    thread, which the job's own event loops deliver to its CancelToken, so
@@ -44,20 +44,20 @@
 // kept only if it is for the region and language set now, and the
 // start-up check that asks for it is the one job that gives way: an
 // operation the user starts cancels it (its request and retry timer end at
-// once, DRAFT-52) and it is asked again after that operation.
+// once) and it is asked again after that operation.
 //
-// Play (task 36): with "Update before playing" on, the patch service is
+// Play: with "Update before playing" on, the patch service is
 // asked first with short timeouts; a newer build (or another region or
 // language than installed) is installed before the start, and the start
 // follows when the install ends well. A failed check is not an error: the
 // game starts as it is, so no network never keeps an installed game from
 // starting. With the setting off nothing is asked.
 //
-// Starting (task 37): the command prefix, the environment lines, graphics
+// Starting: the command prefix, the environment lines, graphics
 // quality, frame rate limit and vsync come from the settings (launchspec.h,
 // src/game/gameoptions.h).
 //
-// The Tavern folder (task 70): the places come from src/locations/resolver.h
+// The Tavern folder: the places come from src/locations/resolver.h
 // when the settings are read (an interrupted move is put right there, on
 // the file thread). With no folder chosen the window shows its first-run
 // page and nothing else starts: no status check, no poll, until a folder is
@@ -65,13 +65,13 @@
 // thread; choosing one, keeping an earlier install and a move run on the
 // engine thread as operations (a move can take minutes across disks). Its
 // copy is synchronous and spins no event loop, so Cancel and closing the
-// window also set a stop flag the copy reads between chunks of every file
-// (third review T26). A window started with --folder shows that folder for
-// the run and moves nothing (T10); a move is bound to the folder shown.
+// window also set a stop flag the copy reads between chunks of every file,
+// so one large file does not hold a cancel up. A window started with --folder shows that folder for
+// the run and moves nothing; a move is bound to the folder shown.
 // The window follows a folder another Tavern moved: the poll reads the
 // settings, and an install or a start first takes the game directory's
 // lock of the places the settings name now (a move holds the same lock),
-// so no operation recreates the old folder empty (T12).
+// so no operation recreates the old folder empty.
 //
 // Quitting Tavern does not stop a running game: the lock is left in place
 // with the game's process recorded (InstallLock::leaveForGame), so the
@@ -80,11 +80,11 @@
 // when the backend is destroyed is cancelled and waited for; every request
 // it has made ends at once (the version check, and the install's and
 // verify's metadata requests, queued ones and retry timers included: their
-// NetworkSource carries the job's cancel token, second review R17), so the
+// NetworkSource carries the job's cancel token), so the
 // wait is not one for network timeouts.
 //
 // Stop for a game another Tavern started is bound to that one process
-// (processref.h, DRAFT-51): SIGTERM and the SIGKILL after the grace period
+// (processref.h): SIGTERM and the SIGKILL after the grace period
 // go through a reference taken when Stop is asked, and a lock that names
 // another game meanwhile cancels the pending SIGKILL.
 
@@ -259,7 +259,7 @@ private:
     void pollAnswered(bool tokenPresent, const std::optional<launch::LockHolder> &holder, quint64 seen);
     void forgetForeignGame();
     // The places the settings name now, when another Tavern moved the
-    // folder since the window last looked (T12).
+    // folder since the window last looked.
     void followSettingsNow();
     void loginFinished(const LoginOutcome &outcome);
     std::optional<game::GameProfile> profile() const;
@@ -327,7 +327,7 @@ private:
     QTimer m_poll;
     bool m_pollInFlight = false;
     // The stop request of the folder job last started, set from this
-    // thread and read by its copy on the engine thread (T26).
+    // thread and read by its copy on the engine thread.
     std::shared_ptr<std::atomic<bool>> m_folderStop;
     std::unique_ptr<LoginProvider> m_login;
 };

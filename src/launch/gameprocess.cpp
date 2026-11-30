@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Written for task 32 from card doc-8 F2, F4, F8 and draft-20; see
-// gameprocess.h.
+// See gameprocess.h for the sources.
 
 #include "gameprocess.h"
 

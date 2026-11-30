@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Written from card doc-8 F1, F2, F3, F6, F7 and decision-10; see
-// launchspec.h.
+// See launchspec.h for the sources.
 
 #include "launchspec.h"
 
@@ -154,7 +153,8 @@ LaunchResult<LaunchSpec> buildLaunchSpec(const game::GameProfile &profile, const
         return prefix.failure();
     spec.prefix = *prefix;
 
-    // The arguments the game gets; -logFile moves Player.log (doc-8 F2).
+    // The arguments the game gets; -logFile moves Player.log (as our trials
+    // with a copy of the game showed).
     QStringList gameArguments = base.arguments + settings.gameArguments;
     spec.playerLog = defaultPlayerLog(profile, directories);
     const qsizetype logFile = gameArguments.indexOf(QStringLiteral("-logFile"));

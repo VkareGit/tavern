@@ -5,7 +5,7 @@
 # parallel, saving one screenshot per state, language and accent into
 # DIR/screenshots plus the window at scale 2. Then, unless --no-sanitize, the
 # same under AddressSanitizer and UndefinedBehaviorSanitizer. Since the window
-# is wired into tavern.pro (task 63), the area is no longer built on its own:
+# is wired into tavern.pro, the area is no longer built on its own:
 # the app library calls the engine, so it needs the whole build.
 #
 #   tests/app/run [--dir DIR] [--no-sanitize]   (default build/app; must be a
@@ -27,7 +27,7 @@ case "$DIR" in
     /*) ;;
     *) DIR="$PWD/$DIR" ;;
 esac
-# The directory is checked before anything is written (third review T28):
+# The directory is checked before anything is written:
 # it must be a work directory under build/ (tools/workdir.sh), and the logs
 # go inside it, never beside it.
 . "$ROOT/tools/workdir.sh"

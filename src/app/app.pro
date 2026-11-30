@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# The window area (tasks 38, 40, 42, 63): the Backend seam, the real backend
+# The window area: the Backend seam, the real backend
 # that calls the engine (install, launch, game files) and the fake one the
 # tests and screenshots drive, the Omarchy theme and language, and the
 # QML compiled in through app.qrc. A static library of its own, like the other

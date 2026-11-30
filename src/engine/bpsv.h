@@ -2,10 +2,9 @@
 #pragma once
 
 // BPSV, the pipe-separated tables the patch service answers with
-// (`versions`, `cdns`). Written from behaviour card doc-2 ("Karta: usługa
-// wersji, CDN i pliki konfiguracyjne"), fact 2, checked against the recorded
-// responses in fixtures/ngdp/37.0.2.256589.255790-eu/; public source:
-// https://cascette-rs.readthedocs.io/en/latest/formats/bpsv.html.
+// (`versions`, `cdns`). Written from the public source
+// https://cascette-rs.readthedocs.io/en/latest/formats/bpsv.html, checked
+// against the recorded responses in fixtures/ngdp/37.0.2.256589.255790-eu/.
 //
 // The parser checks the whole table's syntax: the header, the cell count of
 // every row and every cell against its column's type. It does not decide

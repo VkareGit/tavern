@@ -35,7 +35,7 @@ bool looksLikeName(QByteArrayView text, qsizetype limit)
     return true;
 }
 
-// The fields card doc-7 names; recorded by name, every other one as
+// The fields a real login was seen to return; recorded by name, every other one as
 // "<other>".
 bool knownField(QByteArrayView name)
 {
@@ -128,7 +128,7 @@ QJsonObject callbackShapeRecord(const CallbackShape &shape, const QString &sourc
     record.insert(QStringLiteral("fields"), QJsonArray::fromStringList(shape.fieldNames));
     record.insert(QStringLiteral("fragment"), shape.hasFragment);
     record.insert(QStringLiteral("note"),
-                  QStringLiteral("Field names only, never values. For card doc-7 (draft DRAFT-3)."));
+                  QStringLiteral("Field names only, never values: the shape of the login's callback."));
     return record;
 }
 

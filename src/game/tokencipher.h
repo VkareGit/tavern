@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
-// The bytes of <game dir>/token. Written from card doc-7 ("Karta: logowanie
-// Battle.net i token"), fact 4, which read them from the IL of
+// The bytes of <game dir>/token. Written from the IL of the game's
 // blizzard.bgsclient.dll (Registry..cctor, RegistryDarwin.GetEncryptionKey,
 // GetEncryptionIV, .ctor, Encryption.EncryptStringToBytes):
 //
@@ -33,7 +32,7 @@ inline constexpr int tokenKeyIterations = 1000;
 // limits an earlier version wrote with (up to 4096 bytes of token, so a
 // file of up to 4112 bytes), above the ones a new login keeps to
 // (logincallback.h maxTokenLength, for the stand-in), so logout can still
-// recognise and remove such a file (second review R23).
+// recognise and remove such a file.
 inline constexpr std::size_t maxSavedTokenLength = 4096;
 inline constexpr std::size_t maxSavedTokenFileBytes = (maxSavedTokenLength / 16 + 1) * 16;
 
@@ -53,7 +52,7 @@ GameResult<SecretBytes> encryptToken(const LoginToken &token, QStringView userNa
 // one tokenFromCallback (logincallback.h) could have given, 1 to
 // maxSavedTokenLength bytes of UTF-8 without control bytes (the earlier
 // limit: a login saved under it is still a login). What logout uses to
-// tell a saved login from any other file of that name (DRAFT-41). The plain
+// tell a saved login from any other file of that name. The plain
 // text is wiped and never returned.
 bool isTokenFileFor(std::span<const unsigned char> file, QStringView userName);
 

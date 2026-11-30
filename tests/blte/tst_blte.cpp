@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The BLTE decoder, checked against the two recorded BLTE objects and the
-// numbers of behaviour card doc-3 (its "Jak sprawdzić" table, which
-// tools/verify_fixture_formats.py prints), and against small objects built
+// numbers an independent reader gives (tools/verify_fixture_formats.py
+// prints them), and against small objects built
 // here to reach each refusal: unsupported modes and table formats, every
 // checksum, sizes that lie, zlib streams that are cut, overlong or followed
 // by junk, and size fields chosen to make the decoder allocate too much.

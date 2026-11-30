@@ -2,8 +2,8 @@
 #pragma once
 
 // A process known by its number and its start time, held so that a signal
-// meant for it never reaches a process that got the same number later
-// (draft DRAFT-51). Used for every signal Tavern sends to a game: its own
+// meant for it never reaches a process that got the same number later.
+// Used for every signal Tavern sends to a game: its own
 // child (gameprocess.h) and a game another Tavern started and left running,
 // found through the lock's record (installlock.h, the window's Stop).
 //
@@ -12,7 +12,7 @@
 // and pidfd_send_signal(2) (https://man7.org/linux/man-pages/man2/pidfd_open.2.html,
 // https://man7.org/linux/man-pages/man2/pidfd_send_signal.2.html), kill(2)
 // and setsid(2) for process groups; the rules below are the project's own
-// design for draft DRAFT-51.
+// design.
 //
 // A process number is reused once the process has ended and its parent has
 // collected it; the pair (number, start time from /proc/<pid>/stat field 22)
@@ -25,7 +25,7 @@
 // The game runs in a session of its own (setsid), so its process group id
 // is its own number, and a stop signals the whole group (a prefix's
 // children too). signalGroup() delivers through the pidfd, never to a
-// number (second review R18): pidfd_send_signal(2) with
+// number: pidfd_send_signal(2) with
 // PIDFD_SIGNAL_PROCESS_GROUP (Linux 6.9) reaches the group whose id is this
 // process's own kernel pid, which a process that gets the same number later
 // does not have, even after the game itself has ended and been collected.

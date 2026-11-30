@@ -4,7 +4,7 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import Tavern
 
-// The first run (task 70): where the Tavern folder goes, in the same room as
+// The first run: where the Tavern folder goes, in the same room as
 // the main page (the picture stays, the words sit where the main page's
 // do). It proposes a folder and says how much room the game needs and how
 // much is free there; the folder picker chooses another; one button goes

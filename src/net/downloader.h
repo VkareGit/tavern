@@ -5,11 +5,11 @@
 // at a time, and ends each one with exactly one finished() signal.
 //
 // Why it exists: in the earlier launcher a hung connection could stop an
-// install for good and Stop did nothing (task 22). Here no wait is unbounded:
+// install for good and Stop did nothing. Here no wait is unbounded:
 //
 //   - every attempt has a connect timer (lookup, connect, request sent), a
 //     stall timer (no byte for stallTimeout, restarted by every byte) and a
-//     speed floor (an average over minSpeedWindow, task 59), and the body is
+//     speed floor (an average over minSpeedWindow), and the body is
 //     capped: a silent or dead server is cut off after connectTimeout or
 //     stallTimeout, one that sends a byte just before each stall deadline
 //     after connectTimeout + stallTimeout + minSpeedWindow (and a tick of
@@ -20,7 +20,7 @@
 //     object starts the body again once), and every pause between them is
 //     at most maxRetryDelay;
 //   - a broken connection after resumeMinBytes of the body is continued
-//     from the next byte by the retry (task 60), so a slow line that breaks
+//     from the next byte by the retry, so a slow line that breaks
 //     now and then still finishes a large body; what is glued is the same
 //     object or it is not glued (request.h, resumeMinBytes);
 //   - cancel() ends a request (queued, waiting for a retry, or in flight) at
@@ -38,11 +38,11 @@
 // Written from: RFC 9110 (HTTP semantics; https://www.rfc-editor.org/rfc/rfc9110)
 // for what a status means (404 and 410 "not on this host", 408 and 5xx
 // "not now", section 15) and for range requests (section 14), RFC 6585
-// section 4 for 429, card doc-2 fact 3 for the mirror list (try the next
-// host), and Qt's QNetworkAccessManager documentation. The timeouts, the
-// retry limits and the cancel behaviour are the project's own design for
-// task 22 ("Klient HTTP z limitami czasu, ponawianiem, zakresami i
-// anulowaniem"), the speed floor and resuming for tasks 59 and 60 with
+// section 4 for 429, the cdns table of https://wowdev.wiki/TACT#HTTP_URLs
+// for the mirror list (the hosts of a region serve the same files, so a
+// failed request tries the next host), and Qt's QNetworkAccessManager
+// documentation. The timeouts, the retry limits, the cancel behaviour, the
+// speed floor and resuming are the project's own design, resuming with
 // RFC 9110 sections 13.1.5 (If-Range) and 8.8 (validators); all of it is
 // checked by tests/net against a local server (tests/net/testserver.cpp),
 // never the network.

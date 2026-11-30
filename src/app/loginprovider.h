@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
-// The seam between the window's backend and the Battle.net login (task 35),
+// The seam between the window's backend and the Battle.net login,
 // which lives in src/login and is not part of this area.
 //
 // RealBackend owns one LoginProvider. Pressing "Log in" calls start(); the

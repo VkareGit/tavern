@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
-// The keys of the settings file that say where things are (task 70).
+// The keys of the settings file that say where things are.
 // Written from no outside source: the keys are the project's own design;
 // the lock is flock(2) on a directory
 // (https://man7.org/linux/man-pages/man2/flock.2.html) and the atomic
@@ -11,7 +11,7 @@
 //
 //   "tavernFolder": "/abs/path"     the chosen Tavern folder (places.h)
 //   "locations": {"gameDirectory": ..., "store": ..., "gameHome": ...,
-//                 "standIns": ...}  the shape before task 70: three separate
+//                 "standIns": ...}  the shape before the folder: three separate
 //                                   places, still honoured (resolver.h);
 //                                   "standIns" is honoured with a folder too
 //   "folderMove": {...}             the journal of a move that has not ended
@@ -20,7 +20,7 @@
 //   "tavernFolderId": "<hex>"       the id the chosen folder's marker
 //                                   carries (places.h), so a directory that
 //                                   later takes the folder's place is not
-//                                   taken for it (third review T6)
+//                                   taken for it
 //   "storeFrom": "/abs/path"        a store being brought into the folder
 //                                   when an earlier install was kept, only
 //                                   until that is done
@@ -74,14 +74,13 @@ struct MoveRecord {
     // the staging directory's name, before it is made). A recovery counts a
     // missing entry as gone only below a parent that is still this very
     // directory, never merely one with the same path (an empty mount point
-    // of a disk that is not connected; fourth review F1, F2).
+    // of a disk that is not connected).
     quint64 fromParentDevice = 0;
     quint64 fromParentInode = 0;
     quint64 toParentDevice = 0;
     quint64 toParentInode = 0;
     // An empty folder that was at the target before the move: its identity,
-    // so it is put back as the same directory when the move is undone
-    // (fourth review L5).
+    // so it is put back as the same directory when the move is undone.
     quint64 targetDevice = 0;
     quint64 targetInode = 0;
     // Method Entries: the folder's own top-level names that move, in the
@@ -150,7 +149,7 @@ QString editSettingsFile(const QString &settingsPath, const std::function<void(Q
 // The same, telling apart a write that did not happen (Failed: the file is
 // as it was) from one whose new content is in place but whose flush of the
 // directory failed (Uncertain: a power loss may still bring the old content
-// back; third review T17).
+// back).
 struct SettingsWrite {
     enum class State : quint8 { Written, Failed, Uncertain };
     State state = State::Written;
@@ -164,7 +163,7 @@ bool syncSettingsDirectory(const QString &settingsPath, QString *error);
 
 // fsync(2) of an open directory (`shown` names it in the error), with the
 // same failure the tests can ask for: the step that makes a rename or a
-// removal in it last (fourth review F3, L6).
+// removal in it last.
 bool syncDirectoryAt(int fd, const QString &shown, QString *error);
 
 // Writes `bytes` to `path` atomically (a part file, fsync, rename, fsync of

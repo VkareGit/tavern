@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
-// What Tavern adds to Battle.net's login page in its own view (task 35): two
+// What Tavern adds to Battle.net's login page in its own view: two
 // small user scripts that each add one <style> element, run in an isolated
 // JavaScript world (WebEngineScript.ApplicationWorld, so the page's scripts
 // never see them and they never see the page's variables) in the main frame

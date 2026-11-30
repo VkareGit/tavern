@@ -12,13 +12,13 @@ everything the earlier launcher added or changed is undone, so that only
 Blizzard's files and the Unity player's six files remain:
 
   * the three managed DLLs it patched get Blizzard's bytes back: the 66-byte
-    string swap of doc-6 F4 / doc-4 ("Zmiana w trzech DLL") is reversible,
+    string swap is reversible,
     and the MD5 of each result must be Blizzard's content key
-  * its stand-ins (doc-6 F8, doc-4 "Pochodzenie wszystkich 17 dodatków") are
+  * its stand-ins (in Plugins/ and MonoBleedingEdge/x86_64/) are
     removed, and so are its bookkeeping files (.unity, .ngdp-installed.json)
     and client.config, which Tavern writes itself
-  * Bin/Hearthstone_Data/Resources/UnityPlayer.png is kept: doc-4 derives it
-    from Blizzard's own icon, and nothing in Tavern produces it yet
+  * Bin/Hearthstone_Data/Resources/UnityPlayer.png is kept: it is derived
+    from Blizzard's own icon (compared with PlayerIcon.icns), and nothing in Tavern produces it yet
 
 What Tavern then installs (the Unity player marker, the stand-ins, the
 dllmap block, client.config) is done by tests/launch/run through Tavern's
@@ -36,13 +36,13 @@ ROOT = Path(__file__).resolve().parents[2]
 MANAGED = Path("Bin/Hearthstone_Data/Managed")
 ORIGINAL = b"/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"
 PATCHED = b"CoreFoundation.so".ljust(len(ORIGINAL), b"\0")
-# Blizzard's content keys (doc-4, "Zmiana w trzech DLL").
+# Blizzard's content keys (fixtures/reference-manifest.tsv).
 BLIZZARD_MD5 = {
     "System.dll": "8fc0eaf3f2f8b9bdfffe555543b3ceb7",
     "mscorlib.dll": "a7fe39b6d297dbd7ba8bcb39a33929e7",
     "blizzard.bgsclient.dll": "a37b625c593befbb69c379dbc4b9d5e0",
 }
-# The earlier launcher's additions, relative to the game directory (doc-4).
+# The earlier launcher's additions, relative to the game directory.
 EARLIER_ADDITIONS = [
     "Bin/Hearthstone_Data/Plugins/System",
     "Bin/Hearthstone_Data/Plugins/libblz_commerce_sdk_plugin.so",

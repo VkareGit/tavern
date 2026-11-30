@@ -147,6 +147,13 @@ struct FolderOptions {
     bool forgetMove = false;
 };
 
+// After the entries a choice leaves where they are: a move does too.
+QString movedAlongSentence(const QStringList &names)
+{
+    return names.size() == 1 ? QStringLiteral("A move of the folder leaves it there too.")
+                             : QStringLiteral("A move of the folder leaves them there too.");
+}
+
 // The refusal's end when a new folder inside the one asked for would do
 // (foldercheck.h): that folder and the exact command that uses it.
 QString suggestionTail(const QString &suggestion, const QString &command, const FolderOptions &options)
@@ -258,6 +265,12 @@ int show(const CommandContext &context, const QString &settings)
         json.insert(QStringLiteral("missing"), true);
         json.insert(QStringLiteral("missingReason"), layout.missingReason);
     }
+    // A folder derived from older settings, with entries of someone else's:
+    // named as a choice names them.
+    if (!layout.foreign.isEmpty()) {
+        json.insert(QStringLiteral("foreign"), QJsonArray::fromStringList(layout.foreign));
+        out << "  note: " << keptSentence(layout.foreign, layout.folder) << ' ' << movedAlongSentence(layout.foreign) << '\n';
+    }
     if (!layout.problem.isEmpty()) {
         json.insert(QStringLiteral("problem"), layout.problem);
         out << "  note: " << layout.problem << '\n';
@@ -305,7 +318,7 @@ int set(const CommandContext &context, const FolderOptions &options)
     QString text = QStringLiteral("Tavern folder: %1%2\n").arg(outcome.folder, outcome.keptEarlier ? QStringLiteral(" (the earlier install stays in use)") : QString());
     if (!outcome.foreign.isEmpty()) {
         json.insert(QStringLiteral("foreign"), QJsonArray::fromStringList(outcome.foreign));
-        text += QStringLiteral("  note: %1 A move of the folder leaves it there too.\n").arg(keptSentence(outcome.foreign, outcome.folder));
+        text += QStringLiteral("  note: %1 %2\n").arg(keptSentence(outcome.foreign, outcome.folder), movedAlongSentence(outcome.foreign));
     }
     if (!outcome.error.isEmpty()) {
         json.insert(QStringLiteral("problem"), outcome.error);

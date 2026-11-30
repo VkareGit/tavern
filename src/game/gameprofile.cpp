@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Written from card doc-7, fact 4 (Nazwa użytkownika), card doc-8 F1/F3 and
-// decision-10; see gameprofile.h.
+// See gameprofile.h for the sources.
 
 #include "gameprofile.h"
 

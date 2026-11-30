@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
-// The one answer to "where is everything" (task 70), for the window and
+// The one answer to "where is everything", for the window and
 // every command without one. Written from no outside source: the order below
 // is the project's own design; the old defaults it still honours are the XDG
 // base directory specification's
@@ -12,11 +12,14 @@
 //      the settings file); the tests and test installs rely on these;
 //   2. --folder DIR: that Tavern folder, for this one run (not saved);
 //   3. the settings file's "tavernFolder";
-//   4. the settings file's "locations" (the shape before task 70): when it
+//   4. the settings file's "locations" (the shape before the Tavern folder): when it
 //      names a game directory "hearthstone" whose home and store are, or
 //      by the old defaults would have been, the folder's own (the store may
 //      still be the old one in $XDG_CACHE_HOME), its parent is taken as the
-//      Tavern folder; otherwise the three places are kept as they are, as
+//      Tavern folder (other entries in it are left where they are and
+//      named, but only when the folder shows it is Tavern's: an installed
+//      game, the store or a saved login); otherwise the three places are
+//      kept as they are, as
 //      "custom locations", each one the file does not name taking the old
 //      XDG default;
 //   5. nothing: the folder is not chosen yet. The window then asks
@@ -90,6 +93,9 @@ struct Layout {
     // The old shape fitted the folder layout: written as "tavernFolder" the
     // next time the settings are written (adoptOldShape does it).
     bool derivedFromOldShape = false;
+    // That folder's entries that are not Tavern's (sorted); they stay where
+    // they are.
+    QStringList foreign;
     Places places;
     QString standIns;
     // Why the settings file cannot be used (Source::Unreadable), or what
@@ -100,7 +106,7 @@ struct Layout {
     // The folder the settings name is not there, or is not the folder with
     // the settings' "tavernFolderId" (another took its place): nothing is
     // installed into it until it is found again or replaced
-    // (foldermove.h chooseFolder; fourth review F3).
+    // (foldermove.h chooseFolder).
     bool missing = false;
     QString missingReason;
     bool chosen() const { return source == Source::Explicit || source == Source::Folder || source == Source::Custom; }

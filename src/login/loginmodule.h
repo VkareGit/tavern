@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
-// Putting the login area into a program (task 35). The window program
+// Putting the login area into a program. The window program
 // (src/app) loads it through these calls; nothing here is specific to the
 // tests, which use the same calls.
 //
@@ -9,7 +9,7 @@
 // calls is Qt WebEngine's documented requirement that
 // QtWebEngineQuick::initialize() run before the QGuiApplication exists
 // (https://doc.qt.io/qt-6/qtwebenginequick-module.html); the rest is the
-// project's own design for task 35.
+// project's own design.
 //
 //   int main(int argc, char **argv) {
 //       tavern::login::prepareProcess();          // before QGuiApplication

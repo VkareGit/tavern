@@ -5,7 +5,7 @@ import QtQuick.Controls.Material
 import QtQuick.Layouts
 import Tavern
 
-// Everything outside the game, on one page inside the main window (task 39).
+// Everything outside the game, on one page inside the main window.
 // Every change goes straight to the backend's settings, which check it,
 // apply it and write it; this page shows what came back: "Saved", a field
 // that was refused and why, or a write that failed. Every control is a
@@ -130,7 +130,7 @@ Item {
         return id
     }
 
-    // The game's own options (task 62): a missing name is "the game decides".
+    // The game's own options: a missing name is "the game decides".
     function gameValue(name) {
         const value = page.store.game[name]
         return value === undefined ? -1 : value
@@ -354,7 +354,7 @@ Item {
                 }
             }
 
-            // ---- Where the game is (task 70)
+            // ---- Where the game is
 
             SettingsSection {
                 objectName: "folderSection"

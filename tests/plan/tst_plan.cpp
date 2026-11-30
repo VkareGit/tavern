@@ -2,10 +2,9 @@
 // The install plan and `tavern plan`, checked offline on the recorded build
 // against the reference install: the files the plan puts in the game
 // directory must be exactly the Blizzard part of
-// fixtures/reference-manifest.tsv (behaviour card doc-4, groups A and B:
-// 5 390 paths, 5 387 with Blizzard's bytes and three DLLs changed by the
-// earlier launcher), and the rest of the reference install exactly the 17
-// files doc-4 lists as added. The numbers are those of
+// fixtures/reference-manifest.tsv (5 390 paths, 5 387 with Blizzard's bytes
+// and three DLLs changed by the earlier launcher), and the rest of the
+// reference install exactly the 17 files that do not come from Blizzard. The numbers are those of
 // tools/compare_install.py ("manifest selected=5524 unique_keys=5497
 // mapped=5390 dropped=134"). Also the mapping rules one by one, and every
 // step of the plan refusing a tampered input.
@@ -77,7 +76,7 @@ QHash<QString, ReferenceFile> referenceManifest()
     return files;
 }
 
-// The three DLLs of doc-4's "Zmiana w trzech DLL": Blizzard's MD5 (the
+// The three DLLs the earlier launcher changed: Blizzard's MD5 (the
 // content key) and the MD5 after the earlier launcher's change.
 struct ChangedDll {
     const char *path;
@@ -90,7 +89,7 @@ constexpr ChangedDll changedDlls[] = {
     {"Bin/Hearthstone_Data/Managed/mscorlib.dll", "a7fe39b6d297dbd7ba8bcb39a33929e7", "9ce501613f4d7cc2e52d9912c054c7dc"},
 };
 
-// doc-4's 17 added files: the Unity player, the stand-ins, the icon, the
+// The 17 files that do not come from Blizzard: the Unity player, the stand-ins, the icon, the
 // client config and the earlier launcher's records.
 const QStringList addedFiles = {
     QStringLiteral(".ngdp-installed.json"),
@@ -239,7 +238,7 @@ private slots:
         VERIFY_ERROR(installTarget(source), ErrorKind::Malformed, "not a safe relative path");
     }
 
-    // Every recorded build (task 48): each directory under fixtures/ngdp
+    // Every recorded build: each directory under fixtures/ngdp
     // that bin/record-fixtures wrote, found rather than named, and its
     // numbers taken from the expected.json beside it, which
     // tools/verify_fixture_formats.py measured with its own reading of the
@@ -444,7 +443,7 @@ private slots:
         }
         for (const DroppedEntry &entry : plan->dropped)
             ++rules[int(entry.rule)];
-        // doc-4's table: 210, 1, 5 179 kept; 81 and 53 left out.
+        // 210, 1, 5 179 kept; 81 and 53 left out (tools/compare_install.py).
         QCOMPARE(rules[int(InstallRule::GameData)], 210);
         QCOMPARE(rules[int(InstallRule::PlayerIcon)], 1);
         QCOMPARE(rules[int(InstallRule::SamePath)], 5179);
@@ -488,7 +487,7 @@ private slots:
             ++modified;
             modifiedBytes += file.size;
         }
-        // doc-4's groups A and B.
+        // Blizzard's bytes, and the three changed DLLs.
         QCOMPARE(unchanged, 5387);
         QCOMPARE(unchangedBytes, quint64(13190894451));
         QCOMPARE(modified, 3);

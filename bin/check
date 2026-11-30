@@ -121,7 +121,7 @@ else
     report test SKIP "not run: the build failed"
 fi
 
-# The window (task 63), out of the same run: its two test binaries (the
+# The window, out of the same run: its two test binaries (the
 # QML on the scripted backend, and the real backend's journey against the
 # local server) and the screenshots they saved, one per state, language and
 # accent, the right-to-left one and the one at scale 2.
@@ -196,7 +196,7 @@ else
     report package FAIL "pkgbuild/ does not hold together; see bin/install --lint"
 fi
 
-# The kill test (task 27), a short run: SIGKILL at random moments of a first
+# The kill test, a short run: SIGKILL at random moments of a first
 # install and an update, then the same command again; the game directory
 # must be absent, the previous or the new build after every kill. The full
 # run is tests/install/kill-test (20 rounds).

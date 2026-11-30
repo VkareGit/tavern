@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
-// How much room a Tavern folder needs (task 70), before the patch service has
+// How much room a Tavern folder needs, before the patch service has
 // named a build. Written from our own measurement of the recorded build
 // (fixtures/ngdp/37.0.2.256589.255790-eu) and the reference player, as
 // below. The numbers are measured, not guessed; tests/locations

@@ -2,9 +2,9 @@
 #pragma once
 
 // Takes the six player files (playerfiles.h) out of a downloaded Unity
-// module package into a staging directory, in one streaming pass. Written
-// from behaviour card doc-5 ("Karta: odtwarzacz Unity"), facts F3 and F4;
-// the formats are in xar.h, gzipstream.h and cpio.h.
+// module package into a staging directory, in one streaming pass. The
+// formats and their sources are in xar.h, gzipstream.h and cpio.h, the files
+// in playerfiles.h.
 //
 // The pass: the xar header and TOC are read and the TOC checked against its
 // SHA-1 in the heap; the component's Payload (stored, not compressed by xar)
@@ -62,8 +62,8 @@ inline constexpr quint32 playerModeMask = 0755;
 Result<std::vector<ExtractedFile>> extractPlayer(const QString &packagePath, const QString &stagingDir,
                                                  const ExtractLimits &limits = {});
 // The same from the package open at `packageFd` (read from its start; the
-// descriptor stays open): the bytes a caller verified through it (third
-// review T21). `packagePath` names it in the messages.
+// descriptor stays open): the bytes a caller verified through it, so a
+// package replaced at the name meanwhile cannot supply others. `packagePath` names it in the messages.
 Result<std::vector<ExtractedFile>> extractPlayer(int packageFd, const QString &packagePath, const QString &stagingDir,
                                                  const ExtractLimits &limits = {});
 

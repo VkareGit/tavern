@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// The content store (src/engine/objectstore.h), task 23: nothing enters
+// The content store (src/engine/objectstore.h): nothing enters
 // without its proof, writes are atomic, a process killed at any moment
 // leaves either nothing or a complete object, and prune leaves only the
 // metadata of the builds it is told to keep. The proofs are Blizzard's own:
@@ -111,14 +111,15 @@ private slots:
     void pruneRefusesUnknownBuild();
     void verifyRemovesChangedObjects();
     void commandLine();
-    // Task 67 (review drafts 34, 36 and 45).
+    // A directory that is not the store's, or reached through a link, is
+    // never cleaned.
     void aForeignDirectoryIsLeftUntouched();
     void homeAndRootAreRefused();
     void aLinkInPlaceOfAnAreaIsRefused();
     void aMarkedStoreOpensAgain();
     void anEarlierStoreIsRecognised();
     void readOnlyOpeningWritesNothing();
-    // Task 74 (second review R3, R11).
+    // Bind mounts, and what is no evidence of an earlier store.
     void aBindMountIsNeverCrossed_data();
     void aBindMountIsNeverCrossed();
     void aLockFileAloneIsNoEarlierStore();
@@ -267,7 +268,7 @@ void TestStore::anEmptyLockFileIsNoLock()
     // What a process killed while taking the lock leaves: the file, created
     // but not yet written. Nobody holds it, so the store opens (it did not
     // with QLockFile: "in use by process 0", forever). The marker is
-    // written before the lock file is made (second review R11: a lock file
+    // written before the lock file is made (a lock file
     // alone is no evidence of a store), so the store is marked already.
     VERIFY_OK(ObjectStore::open(root()));
     QFile lock(root() + QStringLiteral("/lock"));
@@ -725,14 +726,13 @@ void TestStore::aBindMountIsNeverCrossed_data()
     QTest::newRow("openat2") << false << false;
     // The walk component by component, for a kernel without openat2.
     QTest::newRow("by hand") << true << false;
-    // And with the mount id from /proc alone (third review, R3: a kernel
-    // without statx's mount id and name_to_handle_at's).
+    // And with the mount id from /proc alone (a kernel without statx's mount id and name_to_handle_at's).
     QTest::newRow("by hand, /proc") << true << true;
 }
 
 void TestStore::aBindMountIsNeverCrossed()
 {
-    // Second review R3: a bind mount of the same file system inside a tree
+    // A bind mount of the same file system inside a tree
     // that is removed, or in the way of directories that are made, has the
     // same st_dev as its parent. Neither removal nor creation may go into
     // it: the mounted directory's files stay, nothing is made in it.
@@ -777,7 +777,7 @@ void TestStore::aBindMountIsNeverCrossed()
 
 void TestStore::aLockFileAloneIsNoEarlierStore()
 {
-    // Second review R11: a directory of someone else's with nothing but a
+    // A directory of someone else's with nothing but a
     // file "lock" holding digits (or with that and a tmp/ of part files) is
     // no evidence of an earlier store; it is refused and nothing in it is
     // changed (the lock is not truncated, no marker appears).
@@ -797,7 +797,7 @@ void TestStore::aLockFileAloneIsNoEarlierStore()
 
 void TestStore::anInterruptedFirstMarkingIsTakenUpAgain()
 {
-    // Second review R11: a Tavern killed while it wrote the first marker
+    // A Tavern killed while it wrote the first marker
     // leaves the marker's part file; the next open must take the store up
     // again (no file to delete by hand). The bytes of the marker are known,
     // so only a part file holding a beginning of them is the store's own.
@@ -838,7 +838,7 @@ void TestStore::anInterruptedFirstMarkingIsTakenUpAgain()
 
 void TestStore::anEarlierFirstMarkingKilledBeforeItsAreasIsTakenUp()
 {
-    // Third review T24 (its E4): the Tavern before the per-writer part
+    // The Tavern before the per-writer part
     // names made a new store in this order: the lock with its process
     // number, the marker's part file "tavern-store.json.part", the marker,
     // then the areas. Killed while it wrote the part, it left exactly the

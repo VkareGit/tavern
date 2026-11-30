@@ -24,8 +24,8 @@ QtObject {
     readonly property color dangerInk: "#ff9295"
     readonly property color warning: "#f2b35b"
 
-    // Rounded on purpose, whatever Hyprland's window rounding is
-    // (decision 11): soft cards and pill buttons.
+    // Rounded on purpose, whatever Hyprland's window rounding is: soft cards
+    // and pill buttons.
     readonly property int cardRadius: 18
     readonly property int fieldRadius: 12
 }

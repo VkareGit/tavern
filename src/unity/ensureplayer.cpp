@@ -55,7 +55,8 @@ Status checkpointAt(const EnsureOptions &options, QStringView point)
 // Step 7: <cache>/unity-player and everything in it; a warning, or empty.
 // Through a handle on the cache directory, which must be a real directory:
 // a link at the cache or anywhere in it is removed as a link, never
-// followed into the directory it names (task 67, review draft 36).
+// followed into the directory it names, so nothing outside the cache is
+// ever removed.
 QString removePlayerCache(const QString &cacheDir)
 {
     struct stat status{};
@@ -233,7 +234,7 @@ Result<std::pair<Md5, qint64>> md5OfDescriptor(int fd, const QString &where)
     return std::pair{md5, offset};
 }
 
-// Whether the file open at `fd` is the download's alone (third review T21):
+// Whether the file open at `fd` is the download's alone:
 // a regular file of this user with no other name, so writing to it changes
 // no file of anyone else's.
 bool ownPart(int fd)
@@ -322,12 +323,12 @@ private:
 };
 
 // The complete, verified package: its path, for the messages, and the
-// descriptor it was hashed through, which the extraction reads (third
-// review T21: a package replaced at the name after the check cannot supply
+// descriptor it was hashed through, which the extraction reads (a package
+// replaced at the name after the check cannot supply
 // other bytes). A failure of the download layer also sets `network` to its
 // kind.
 //
-// The .part file is the download's own (third review T21): a resume
+// The .part file is the download's own: a resume
 // appends only to a regular file of this user that has no other name; any
 // other file there loses that name (unlinked, so a file it shares its bytes
 // with is not touched) and the download starts in a new file made with
@@ -335,7 +336,7 @@ private:
 //
 // Every file below the cache is reached through the handle on the
 // package's directory that makeDirectoriesBeneath checked, kept for the
-// whole download (second review R8): the finished package and the .part
+// whole download: the finished package and the .part
 // file are opened without following a link, a link or anything but a
 // regular file at either name is removed as itself (never what it names),
 // and the bytes are appended to, hashed from and renamed by that handle.
@@ -349,7 +350,7 @@ Result<VerifiedPackage> obtainPackage(const PlayerPackage &package, const QStrin
 {
     const QString dir = QDir(cacheDir).filePath(QLatin1String(playerCacheDirName) + QLatin1Char('/') + package.version);
     // The cache directory is made if missing, and everything below it
-    // through a handle on it: no link anywhere on the way (draft 36).
+    // through a handle on it: no link anywhere on the way.
     if (::mkdir(QFile::encodeName(cacheDir).constData(), 0755) != 0 && errno != EEXIST)
         return ioError(cacheDir, QStringLiteral("cannot create the cache directory: ") + errnoText());
     auto cache = fs::openDirectory(cacheDir, true);
@@ -501,7 +502,7 @@ Status installFiles(const QString &gameDir, const QString &stagingDir, const Pla
 {
     // Every target is reached through a handle on the game directory, so a
     // link anywhere in a target's directories stops the install instead of
-    // redirecting it (draft 36).
+    // redirecting it.
     auto game = fs::openDirectory(gameDir);
     if (!game)
         return game.error();

@@ -96,8 +96,8 @@ public:
         QList<quint64> sizes;
         sizes.reserve(words->size());
         for (const QString &word : *words) {
-            // parseDecimal refuses a sign and overflow, which is what the card
-            // asks for: no negative and no overflowing size.
+            // parseDecimal refuses a sign and overflow, which is what a size
+            // needs: no negative and no overflowing size.
             const auto size = parseDecimal(word);
             if (!size)
                 return makeError(ErrorKind::Malformed, QStringLiteral("the field '%1' holds '%2', which is not a size")
@@ -250,8 +250,8 @@ Result<CdnConfig> readCdnFields(const Fields &fields)
     TAVERN_TRY_ASSIGN(cdn.patchArchiveGroup, fields.optionalKey(QLatin1StringView("patch-archive-group")));
     TAVERN_TRY_ASSIGN(cdn.patchFileIndex, fields.optionalKey(QLatin1StringView("patch-file-index")));
     TAVERN_TRY_ASSIGN(cdn.patchFileIndexSize, fields.optionalSize(QLatin1StringView("patch-file-index-size")));
-    // An archive listed twice would be fetched and held twice (task 67,
-    // review draft 50); Blizzard's configs list each once.
+    // An archive listed twice would be fetched and held twice; Blizzard's
+    // configs list each once.
     QSet<QString> seen;
     for (const Md5 &archive : std::as_const(cdn.archives)) {
         const QString hex = toHex(archive);

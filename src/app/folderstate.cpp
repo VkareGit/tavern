@@ -25,7 +25,24 @@ void FolderState::useSuggestion()
 {
     if (m_checkState != CheckState::Refused || m_suggestionPath.isEmpty())
         return;
+    // Starting over was confirmed before the folder was refused; its
+    // suggestion goes straight to the same request.
+    if (m_purpose == Purpose::Replace) {
+        replaceMissing(m_suggestionPath);
+        return;
+    }
     consider(m_suggestionPath, m_purpose);
+}
+
+void FolderState::useRealPath()
+{
+    if (m_checkState != CheckState::Refused || m_realPath.isEmpty())
+        return;
+    if (m_purpose == Purpose::Replace) {
+        replaceMissing(m_realPath);
+        return;
+    }
+    consider(m_realPath, m_purpose);
 }
 
 void FolderState::choose()
@@ -71,6 +88,12 @@ void FolderState::forget()
 {
     if (m_moving)
         return;
+    clearCandidate();
+    emit changed();
+}
+
+void FolderState::clearCandidate()
+{
     m_candidate.clear();
     m_candidatePath.clear();
     m_realPath.clear();
@@ -82,7 +105,6 @@ void FolderState::forget()
     m_suggestionPath.clear();
     m_failure.clear();
     m_failureDetail.clear();
-    emit changed();
 }
 
 void FolderState::dismissFailure()
@@ -221,12 +243,21 @@ void FolderState::findMissingUrl(const QUrl &url)
 
 void FolderState::replaceMissingUrl(const QUrl &url)
 {
-    if (!m_missing || m_moving || !url.isLocalFile())
+    if (url.isLocalFile())
+        replaceMissing(url.toLocalFile());
+}
+
+void FolderState::replaceMissing(const QString &path)
+{
+    if (!m_missing || m_moving || path.isEmpty())
         return;
-    m_failure.clear();
-    m_failureDetail.clear();
+    // A copy: `path` may be the suggestion or the real place cleared below.
+    const QString chosen = path;
+    // A refusal of the folder tried before is no longer the one to show.
+    clearCandidate();
+    emit changed();
     if (m_actions.replaceMissing)
-        m_actions.replaceMissing(url.toLocalFile());
+        m_actions.replaceMissing(chosen);
 }
 
 void FolderState::setPending(const Pending &pending)

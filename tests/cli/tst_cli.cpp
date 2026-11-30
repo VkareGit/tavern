@@ -51,7 +51,7 @@ class CommandLineTests : public QObject {
     Q_OBJECT
 
     // Every tavern command these tests start runs under a fake HOME and
-    // fake XDG directories (task 70: commands read the settings file that
+    // fake XDG directories (commands read the settings file that
     // names the Tavern folder), so nothing of the user's is read.
     QTemporaryDir m_home;
 
@@ -201,7 +201,7 @@ private slots:
                                      QStringLiteral("open")}));
     }
 
-    // DRAFT-41: `tavern logout` removes only a login Tavern saved, in a
+    // `tavern logout` removes only a login Tavern saved, in a
     // directory it recognises, and says what really happened.
     void logoutTouchesOnlyALoginTavernSaved()
     {
@@ -253,7 +253,7 @@ private slots:
         QTest::newRow("launch without a game") << QStringList{QStringLiteral("launch"), QStringLiteral("--check"), QStringLiteral("--game-dir"),
                                                               QStringLiteral("/nonexistent/hs"), QStringLiteral("--home"),
                                                               QStringLiteral("/nonexistent/home"), QStringLiteral("--json")};
-        // Task 70: no Tavern folder chosen yet, and no place named.
+        // No Tavern folder chosen yet, and no place named.
         QTest::newRow("status before a folder is chosen") << QStringList{QStringLiteral("status"), QStringLiteral("--json")};
         QTest::newRow("a folder that cannot be one") << QStringList{QStringLiteral("folder"), QStringLiteral("--set"), QStringLiteral("/"),
                                                                     QStringLiteral("--json")};

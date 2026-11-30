@@ -73,7 +73,7 @@ ProbeResult probeFileSystem(const QString &where)
     const QString root = where + QLatin1Char('/') + name;
     const QByteArray rootPath = native(root);
     // The folder's own times, put back afterwards: an empty folder that was
-    // there stays as it was (fourth review L5).
+    // there stays as it was.
     struct stat before{};
     const bool timed = ::stat(native(where).constData(), &before) == 0;
     if (::mkdir(rootPath.constData(), 0700) != 0) {
@@ -318,8 +318,7 @@ FolderCheck checkOne(const QString &path, const CheckContext &context)
             return refuse(Finding::NotEmpty);
         // A folder with something in it is taken only on positive evidence
         // that it is Tavern's (places.h lookInto): a directory that merely
-        // has one of Tavern's ordinary names is someone else's (third review
-        // T6). Other entries in a Tavern folder stay where they are and are
+        // has one of Tavern's ordinary names is someone else's. Other entries in a Tavern folder stay where they are and are
         // named; a move refuses to take them along (foldermove.h).
         if (!contents.evidence())
             return refuse(Finding::Foreign);

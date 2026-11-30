@@ -91,7 +91,7 @@ static void call_defaults_twice(void)
     CFStringGetLength(1);
 }
 
-/* DRAFT-53: CFRetain and CFRelease of one object from several threads, each
+/* CFRetain and CFRelease of one object from several threads, each
  * on a reference it owns (retain, then release its own), while the main
  * thread keeps the first one. Every change of the count must land: after the
  * threads the object is alive with its one reference, and one release frees

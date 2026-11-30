@@ -76,7 +76,7 @@ if [ "$built" = 1 ]; then
     fi
 
     # The same test under ThreadSanitizer, for the threads that share one
-    # object (DRAFT-53); skipped, and said so, where the compiler has no TSan.
+    # object; skipped, and said so, where the compiler has no TSan.
     echo "== 5. CoreFoundation behaviour (TSan)"
     if "$CC" -std=c11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror -Wno-unused-function -fsanitize=thread \
         -I"$DIR/out/src" -o "$DIR/test_corefoundation_tsan" \

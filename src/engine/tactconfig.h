@@ -2,14 +2,13 @@
 #pragma once
 
 // The build config and the CDN config, the two text files a `versions` row
-// names. Written from behaviour card doc-2 ("Karta: usługa wersji, CDN i
-// pliki konfiguracyjne"), facts 5 to 8, checked against
-// fixtures/ngdp/37.0.2.256589.255790-eu/*.buildconfig and *.cdnconfig;
-// public sources: https://wowdev.wiki/TACT#Build_Config,
+// names. Written from the public sources https://wowdev.wiki/TACT#Build_Config,
 // https://wowdev.wiki/TACT#CDN_Config and
-// https://cascette-rs.readthedocs.io/en/latest/formats/config-formats.html.
+// https://cascette-rs.readthedocs.io/en/latest/formats/config-formats.html,
+// checked against fixtures/ngdp/37.0.2.256589.255790-eu/*.buildconfig and
+// *.cdnconfig.
 //
-// The order the card prescribes: check the MD5 of the whole downloaded body
+// The order that keeps unproven bytes out of the parser: check the MD5 of the whole downloaded body
 // against the key it was asked for first, and only then read it as text.
 // readBuildConfig and readCdnConfig do both; the parse* functions read text
 // that has already been checked (and are what the fuzzer drives).
@@ -95,7 +94,7 @@ struct CdnConfig {
     // `archives`: the ordinary archives in file order; each id names an
     // `.index` and an archive under data/. Required, may be empty.
     QList<Md5> archives;
-    // `archives-index-size`, in file order. The card notes the first value
+    // `archives-index-size`, in file order. The first value (as measured)
     // differs from the recorded index's real length, so it is diagnostic and
     // not required to have one entry per archive.
     QList<quint64> archiveIndexSizes;

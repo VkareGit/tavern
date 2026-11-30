@@ -6,13 +6,13 @@ namespace tavern::login {
 LoginPolicy battleNetPolicy()
 {
     LoginPolicy policy;
-    // doc-7 fact 1, exactly as the game's launcher opens it.
+    // Exactly as the game's launcher opens it (seen in a recorded login).
     policy.loginUrl = QUrl::fromEncoded("https://battle.net/login/?ref=blizzard-hearthstone://localhost:0/&app=wtcg",
                                         QUrl::StrictMode);
-    // doc-7 fact 1: battle.net -> eu.battle.net -> identity.battle.net; the
+    // A recorded login went battle.net -> eu.battle.net -> identity.battle.net; the
     // privacy and support links of the form point at blizzard.com.
     policy.siteDomains = {QStringLiteral("battle.net"), QStringLiteral("blizzard.com")};
-    // The sign-in buttons of the form (offscreen render, task 35). Each
+    // The sign-in buttons of the form (offscreen render). Each
     // provider's own sign-in hosts: Google accounts.google.com; Apple
     // appleid.apple.com and idmsa.apple.com; Facebook www.facebook.com;
     // Xbox login.live.com, login.microsoftonline.com and *.xboxlive.com;
@@ -37,7 +37,7 @@ LoginPolicy battleNetPolicy()
         QStringLiteral("login.live.com"),       QStringLiteral("login.microsoftonline.com"),
         QStringLiteral("accounts.nintendo.com"),
     };
-    // doc-7 fact 7.
+    // Where an unlinked identity ends (seen with an unlinked Google identity).
     policy.accountHost = QStringLiteral("account.battle.net");
     policy.linkingPathPrefix = QStringLiteral("/creation/flow/linking");
     policy.creationPathPrefix = QStringLiteral("/creation/");
@@ -130,7 +130,7 @@ QString describeForLog(const LoginPolicy &policy, const QUrl &url)
     const QString host = url.host();
     const bool callback = isCallbackScheme(url);
     // A host by name only when the policy names it exactly; under an
-    // allowed domain otherwise only that domain (second review R21: the
+    // allowed domain otherwise only that domain (the
     // first labels of a host are free text).
     QString shown = QStringLiteral("<other host>");
     if (callback) {

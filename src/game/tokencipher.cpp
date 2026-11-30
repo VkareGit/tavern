@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Written from card doc-7 ("Karta: logowanie Battle.net i token"), fact 4;
-// see tokencipher.h for the derivation.
+// See tokencipher.h for the sources and the derivation.
 
 #include "tokencipher.h"
 
@@ -17,7 +16,7 @@ namespace tavern::game {
 
 namespace {
 
-// Registry.s_entropy: the FieldRVA data behind the field the card names,
+// Registry.s_entropy: the FieldRVA data behind that field,
 // copied by Registry..cctor with RuntimeHelpers.InitializeArray.
 constexpr std::array<unsigned char, tokenKeySize> entropy = {0xc8, 0x76, 0xf4, 0xae, 0x4c, 0x95, 0x2e, 0xfe,
                                                              0xf2, 0xfa, 0x0f, 0x54, 0x19, 0xc0, 0x9c, 0x43};

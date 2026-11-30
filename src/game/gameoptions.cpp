@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Written from card doc-8 F7 and card doc-9; see gameoptions.h.
+// See gameoptions.h for the sources.
 
 #include "gameoptions.h"
 
@@ -24,22 +24,22 @@ namespace tavern::game {
 namespace {
 
 constexpr GameOptionKey keys[] = {
-    {GameOption::GraphicsQuality, "graphicsquality", QLatin1StringView("doc-8 F7, doc-9 Ustawienia obrazu")},
-    {GameOption::FrameRateLimit, "targetframerate", QLatin1StringView("doc-9 Ustawienia obrazu")},
-    {GameOption::VSync, "vsync", QLatin1StringView("doc-9 Ustawienia obrazu")},
-    {GameOption::SoundVolume, "soundvolume", QLatin1StringView("doc-9 Dźwięk, tools/game_options_keys.json")},
-    {GameOption::MusicVolume, "musicvolume", QLatin1StringView("doc-9 Dźwięk, tools/game_options_keys.json")},
-    {GameOption::EffectsVolume, "soundeffectvolume", QLatin1StringView("doc-9 Dźwięk, tools/game_options_keys.json")},
-    {GameOption::DialogueVolume, "dialogvolume", QLatin1StringView("doc-9 Dźwięk, tools/game_options_keys.json")},
-    {GameOption::AmbienceVolume, "ambiencevolume", QLatin1StringView("doc-9 Dźwięk, tools/game_options_keys.json")},
-    {GameOption::MonoSound, "soundmonoenabled", QLatin1StringView("doc-9 Dźwięk, tools/game_options_keys.json")},
-    {GameOption::BackgroundSound, "backgroundsound", QLatin1StringView("doc-9 Dźwięk, tools/game_options_keys.json")},
-    {GameOption::ScreenShake, "ScreenshakeEnabled", QLatin1StringView("doc-9 Dźwięk i pozostałe, tools/game_options_keys.json")},
-    {GameOption::StreamerMode, "streamerMode", QLatin1StringView("doc-9 Dźwięk i pozostałe, tools/game_options_keys.json")},
+    {GameOption::GraphicsQuality, "graphicsquality", QLatin1StringView("Assembly-CSharp.dll (Option.GFX_QUALITY), tools/game_options_keys.json")},
+    {GameOption::FrameRateLimit, "targetframerate", QLatin1StringView("Assembly-CSharp.dll, tools/game_options_keys.json")},
+    {GameOption::VSync, "vsync", QLatin1StringView("Assembly-CSharp.dll, tools/game_options_keys.json")},
+    {GameOption::SoundVolume, "soundvolume", QLatin1StringView("Assembly-CSharp.dll (SoundManager), tools/game_options_keys.json")},
+    {GameOption::MusicVolume, "musicvolume", QLatin1StringView("Assembly-CSharp.dll (SoundManager), tools/game_options_keys.json")},
+    {GameOption::EffectsVolume, "soundeffectvolume", QLatin1StringView("Assembly-CSharp.dll (SoundManager), tools/game_options_keys.json")},
+    {GameOption::DialogueVolume, "dialogvolume", QLatin1StringView("Assembly-CSharp.dll (SoundManager), tools/game_options_keys.json")},
+    {GameOption::AmbienceVolume, "ambiencevolume", QLatin1StringView("Assembly-CSharp.dll (SoundManager), tools/game_options_keys.json")},
+    {GameOption::MonoSound, "soundmonoenabled", QLatin1StringView("Assembly-CSharp.dll (SoundManager), tools/game_options_keys.json")},
+    {GameOption::BackgroundSound, "backgroundsound", QLatin1StringView("Assembly-CSharp.dll (SoundManager), tools/game_options_keys.json")},
+    {GameOption::ScreenShake, "ScreenshakeEnabled", QLatin1StringView("Assembly-CSharp.dll, tools/game_options_keys.json")},
+    {GameOption::StreamerMode, "streamerMode", QLatin1StringView("Assembly-CSharp.dll, tools/game_options_keys.json")},
     {GameOption::NarrativeAutoplay, "spjNarrativeAutoplay",
-     QLatin1StringView("doc-9 Dźwięk i pozostałe, tools/game_options_keys.json")},
+     QLatin1StringView("Assembly-CSharp.dll, tools/game_options_keys.json")},
     {GameOption::SignatureText, "SignatureDisplayPreference",
-     QLatin1StringView("doc-9 Dźwięk i pozostałe, tools/game_options_keys.json")},
+     QLatin1StringView("Assembly-CSharp.dll, tools/game_options_keys.json")},
 };
 
 // The file format from which the game no longer migrates a volume
@@ -287,8 +287,7 @@ GameResult<AppliedOptions> applyGameOptions(const GameDirectories &directories, 
         // says is the player's choice in the game and stays...
         const bool changed = record.contains(name) ? record.value(name) != jsonOf(option.value) : !option.atDefault;
         // ...unless the file names nothing for a value Tavern wants there:
-        // graphics quality always (doc-8 F7: a game without one draws
-        // Medium), the others when the player chose them in Tavern.
+        // graphics quality always (a game without one draws Medium), the others when the player chose them in Tavern.
         const bool missing = value && (option.option == GameOption::GraphicsQuality || !option.atDefault) &&
                              (!existing || !optionValue(*existing, key));
         const bool write = changed || missing;

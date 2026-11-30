@@ -165,7 +165,7 @@ private:
             } else {
                 // <creation-time>, <signature>, <x-signature>: not needed,
                 // the package is checked by the MD5 Unity's API gives
-                // (doc-5 F2) and by the SHA-1 sums of the TOC.
+                // and by the SHA-1 sums of the TOC.
                 m_xml.skipCurrentElement();
             }
             if (m_xml.hasError())

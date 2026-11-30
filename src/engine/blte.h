@@ -1,12 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
-// The BLTE container every object on a TACT CDN arrives in. Written from
-// behaviour card doc-3 ("Karta: BLTE, tabela kodowania, manifest instalacji,
-// indeks archiwum"), section "BLTE — od obiektu CDN do treści", checked
-// against fixtures/ngdp/37.0.2.256589.255790-eu/*.encoding and *.install;
-// public sources: https://wowdev.wiki/BLTE and
-// https://cascette-rs.readthedocs.io/en/latest/compression/blte.html.
+// The BLTE container every object on a TACT CDN arrives in. Written from the
+// public sources https://wowdev.wiki/BLTE and
+// https://cascette-rs.readthedocs.io/en/latest/compression/blte.html, checked
+// against fixtures/ngdp/37.0.2.256589.255790-eu/*.encoding and *.install.
 //
 // The profile this decoder implements is the one Hearthstone's data uses:
 //

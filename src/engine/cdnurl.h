@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
-// The URLs of objects on a TACT CDN. Written from behaviour card doc-2
-// ("Karta: usługa wersji, CDN i pliki konfiguracyjne"), fact 4, checked
-// against all five CDN URLs recorded in
-// fixtures/ngdp/37.0.2.256589.255790-eu/index.json; public sources:
+// The URLs of objects on a TACT CDN. Written from the public sources
 // https://wowdev.wiki/TACT#Data_Files and
-// https://cascette-rs.readthedocs.io/en/latest/protocols/cdn.html.
+// https://cascette-rs.readthedocs.io/en/latest/protocols/cdn.html, checked
+// against all five CDN URLs recorded in
+// fixtures/ngdp/37.0.2.256589.255790-eu/index.json.
 //
 //   http://{host}/{path}/{area}/{k[0:2]}/{k[2:4]}/{k}{suffix}
 //

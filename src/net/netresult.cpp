@@ -18,8 +18,8 @@ Disposition dispositionOf(NetError kind)
     case NetError::Mismatch:
         return Disposition::Retry;
     // The same host will give the same answer again, but another mirror may
-    // have the object or behave correctly (doc-2, fact 3: "try the next host
-    // of the region").
+    // have the object or behave correctly: the hosts of a region serve the
+    // same files (mirrorlist.h).
     case NetError::NotFound:
     case NetError::HttpError:
     case NetError::RangeNotSatisfied:

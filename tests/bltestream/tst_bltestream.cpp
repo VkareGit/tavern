@@ -33,7 +33,7 @@ struct Recorded {
 };
 
 // Every BLTE object of the recording with the keys index.json gives (for the
-// two metadata objects, the build config's keys, doc-2's table).
+// two metadata objects, the build config's keys).
 QList<Recorded> recordedObjects()
 {
     QList<Recorded> objects{

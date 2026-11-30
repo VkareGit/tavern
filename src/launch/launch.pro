@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Starting the game (tasks 32 and 33; card doc-8): the launch check, the
+# Starting the game: the launch check, the
 # stand-in install and check, the launch description, the running game's
 # handle and the headless self-test. A static library of its own; it reads
 # the game area (src/game) and the Unity player installer (src/unity) and

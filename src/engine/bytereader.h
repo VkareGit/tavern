@@ -6,11 +6,10 @@
 // through ByteReader, so "read past the end of the buffer" is a class of bug
 // that is ruled out once, here, instead of in every parser.
 //
-// Written from no outside source: this is the project's own design, made for
-// task 14 ("Czytnik binarny ze sprawdzaniem granic"), so that every parser
-// of the formats in cards doc-2 and doc-3 reads through one bounds-checked
-// reader. Its byte orders and integer widths are the ones those cards (and
-// the recorded files under fixtures/ngdp/) need; tests/bytereader and the
+// Written from no outside source: this is the project's own design, so that
+// every parser of the TACT formats (https://wowdev.wiki/TACT) reads through
+// one bounds-checked reader. Its byte orders and integer widths are the ones
+// those formats (and the recorded files under fixtures/ngdp/) need; tests/bytereader and the
 // fuzz harness tests/fuzz/bytereader check the rules below.
 //
 // The rules a caller can rely on:

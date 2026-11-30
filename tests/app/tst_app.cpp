@@ -217,7 +217,7 @@ public:
     QQuickWindow *window = nullptr;
 };
 
-// The login of the screenshots (task 35): the real login view and
+// The login of the screenshots: the real login view and
 // controller from the login library, on tests/login's fake site, with the
 // system browser and xdg-mime replaced by recorders, and a game profile in a
 // temporary directory. One per process, shared by every window.
@@ -1025,7 +1025,7 @@ private slots:
         QVERIFY(!settings.retrySave());
     }
 
-    // Task 62: the game's own options on the settings page. Each name has
+    // The game's own options on the settings page. Each name has
     // its range; null gives the option back to the game; the file keeps
     // them under "game", with names a newer Tavern may add left as they are.
     void gameSettingsAreCheckedAndKept()
@@ -1112,7 +1112,7 @@ private slots:
 
     void anUnreadableFileIsNotOverwritten()
     {
-        // Task 39, criterion 3: the defaults are used, and nothing is written
+        // The defaults are used, and nothing is written
         // until the user asks, so a file the user may still repair survives.
         FakeBackend backend;
         Settings &settings = *backend.settings();
@@ -1233,7 +1233,7 @@ private slots:
 
     void theMouseAloneReachesEveryAction()
     {
-        // Decision 11: every action is a visible button. From nothing to
+        // Every action is a visible button. From nothing to
         // playing and back, by clicks only.
         Fixture fixture;
         QCOMPARE(fixture.backend.loadFile(sourceRoot + "/tests/app/scripts/flow.json"), QString());
@@ -1366,6 +1366,66 @@ private slots:
         QTRY_VERIFY(second.popupGone("quitDialog"));
         QCOMPARE(quitSecond.count(), 0);
         QVERIFY(second.window->isVisible());
+    }
+
+    void aCheckShowsItsProgressAfterAMoment()
+    {
+        // A check of the files that ends at once never shows its
+        // card; one that takes longer shows the files counted, then the
+        // bytes read, in the card a download uses, and a stop hides it.
+        Fixture fixture;
+        QVERIFY(fixture.load());
+        const QJsonObject installed{{"install", "Installed"}, {"login", "LoggedIn"}, {"game", "Stopped"},
+                                    {"installedVersion", "37.0.2.256589"}, {"availableVersion", "37.0.2.256589"},
+                                    {"bytesDone", 0}, {"bytesTotal", 0}, {"filesDone", 0}, {"filesTotal", 0},
+                                    {"bytesPerSecond", 0}, {"progressStage", "Transfer"}};
+        QCOMPARE(fixture.backend.apply({{"set", installed}}), QString());
+        QQuickItem *card = fixture.item("progress");
+        QVERIFY(card);
+        int appeared = 0;
+        connect(card, &QQuickItem::visibleChanged, this, [&] { appeared += card->isVisible() ? 1 : 0; });
+        auto checking = [&installed](qint64 filesDone, const char *stage) {
+            QJsonObject set = installed;
+            set["install"] = "Verifying";
+            set["filesDone"] = double(filesDone);
+            set["filesTotal"] = 5408;
+            set["progressStage"] = stage;
+            return QJsonObject{{"set", set}};
+        };
+        // The first frames after the window appears, out of the way.
+        QTest::qWait(500);
+        // Done in 150 ms: nothing to see.
+        QElapsedTimer quick;
+        quick.start();
+        QCOMPARE(fixture.backend.apply(checking(5408, "Checking")), QString());
+        QTest::qWait(150);
+        QCOMPARE(fixture.backend.apply({{"set", installed}}), QString());
+        const qint64 lasted = quick.elapsed();
+        QTest::qWait(600);
+        QVERIFY2(lasted < 400, qPrintable(QString("the quick check lasted %1 ms").arg(lasted)));
+        QCOMPARE(appeared, 0);
+        // A longer one.
+        QCOMPARE(fixture.backend.apply(checking(0, "Checking")), QString());
+        QVERIFY(!fixture.shown("progress"));
+        QTRY_VERIFY(fixture.shown("progress"));
+        QCOMPARE(fixture.backend.apply(checking(3210, "Checking")), QString());
+        QTRY_COMPARE(fixture.text("progressFirstLine"), QString("Checking files… 3,210 of 5,408"));
+        QVERIFY(!fixture.shown("progressSecondLine"));
+        QCOMPARE(fixture.text("progressPercent"), QString("59%"));
+        QJsonObject reading = checking(3206, "Hashing").value("set").toObject();
+        reading["bytesDone"] = 6e9;
+        reading["bytesTotal"] = 13245055500.0;
+        reading["bytesPerSecond"] = 1.4e9;
+        QCOMPARE(fixture.backend.apply({{"set", reading}}), QString());
+        QTRY_COMPARE(fixture.text("progressFirstLine"), QString("Checking files… 3,206 of 5,408"));
+        QCOMPARE(fixture.text("progressSecondLine"), QString("6.0 GB of 13.2 GB"));
+        QCOMPARE(fixture.text("progressPercent"), QString("45%"));
+        QCOMPARE(fixture.text("progressTimeLeft"), QString("About 6 s left"));
+        // Cancel stays the main action the whole time.
+        QCOMPARE(fixture.backend.primaryAction(), Backend::Action::Cancel);
+        QCOMPARE(fixture.backend.apply({{"set", installed}}), QString());
+        QTRY_VERIFY(!fixture.shown("progress"));
+        QCOMPARE(appeared, 1);
     }
 
     void errorIsShownWithItsRemedy()
@@ -1570,7 +1630,7 @@ private slots:
         QTRY_VERIFY(fixture.item("primaryButton")->hasActiveFocus());
     }
 
-    // Task 62: a volume slider, by keyboard and by mouse. A drag writes
+    // A volume slider, by keyboard and by mouse. A drag writes
     // once, when it is let go; the round button gives the volume back to
     // the game.
     void volumeSlidersWriteOnceAndCanBeGivenBack()
@@ -1683,7 +1743,7 @@ private slots:
         QCOMPARE(fixture.backend.writtenSettings().last().region, QString("kr"));
     }
 
-    // The first run (task 70): the page stands where the main page does,
+    // The first run: the page stands where the main page does,
     // nothing else can be done, and its buttons (and Enter) are the way on.
     void theFirstRunAsksForTheFolderFirst()
     {
@@ -1727,7 +1787,7 @@ private slots:
         QCOMPARE(fixture.backend.apply({{"folder", refused}}), QString());
         fixture.settle();
         QVERIFY(fixture.text("folderCheckSentence").contains("/mnt/games/Tavern"));
-        fixture.click("useRealPathButton");
+        fixture.click("folderCheckUseRealPath");
         QCOMPARE(fixture.backend.calls(), (QStringList{"chooseFolder", "checkFolder"}));
         // A warning is the person's to accept: the button says so.
         QJsonObject tight = ready;
@@ -1810,7 +1870,7 @@ private slots:
         QCOMPARE(fixture.backend.calls(), QStringList{"moveFolder"});
     }
 
-    // Task 79: before a move the folder card says in one sentence what stays
+    // Before a move the folder card says in one sentence what stays
     // where it is because it is not Tavern's (up to three names, then how
     // many more), and the result says it again.
     void theMoveSaysWhatStays()
@@ -1856,7 +1916,7 @@ private slots:
         QVERIFY(!fixture.shown("moveDoneStays"));
     }
 
-    // Task 79: a folder refused as it is, whose new subfolder passed the same
+    // A folder refused as it is, whose new subfolder passed the same
     // check, offers that subfolder as a button; pressing it looks at it, and
     // the flow goes on as for any folder (the confirmation stays).
     void aRefusedFolderOffersTheFolderInside()
@@ -1935,6 +1995,88 @@ private slots:
         state.setCheck(check, FolderState::Purpose::Choose);
         state.useSuggestion();
         QCOMPARE(asked.size(), 1);
+    }
+
+    // Starting over while the folder is missing, with a folder its check
+    // refuses: the same panel as the other pages, its suggestion as a
+    // button that starts over there at once (the start over was confirmed
+    // before the folder was chosen), and no second sentence above it.
+    void aRefusedStartOverOffersTheFolderInside()
+    {
+        Fixture fixture;
+        const QJsonObject refused{{"current", "/run/media/user/Games/Tavern"}, {"missing", true},
+                                  {"missingDetail", "/run/media/user/Games/Tavern is not there"}, {"purpose", "Replace"},
+                                  {"candidate", "~/Documents"}, {"candidatePath", "/home/user/Documents"}, {"finding", "Foreign"},
+                                  {"suggestion", "~/Documents/Tavern"}, {"suggestionPath", "/home/user/Documents/Tavern"},
+                                  {"failure", "foreign"}, {"failureDetail", "~/Documents already holds other files"}};
+        QCOMPARE(fixture.backend.apply({{"set", QJsonObject{{"install", "NotInstalled"}}}, {"folder", refused}}), QString());
+        QVERIFY(fixture.load());
+        fixture.settle();
+        QVERIFY(fixture.shown("startOverCheck"));
+        QVERIFY(!fixture.shown("missingError"));
+        QVERIFY(fixture.shown("startOverCheckUseSuggestion"));
+        QCOMPARE(fixture.text("startOverCheckUseSuggestion"), fixture.tr("Use %1").arg("~/Documents/Tavern"));
+        QVERIFY(fixture.shown("findFolderButton"));
+        QVERIFY(fixture.shown("startOverButton"));
+        QVERIFY(fixture.backend.calls().isEmpty());
+        fixture.click("startOverCheckUseSuggestion");
+        QCOMPARE(fixture.backend.calls(), QStringList{"replaceMissing"});
+        // The panel goes with the request; the result comes from the backend.
+        fixture.settle();
+        QVERIFY(!fixture.shown("startOverCheck"));
+        // No suggestion: the panel without the button.
+        QJsonObject plain = refused;
+        plain.remove("suggestion");
+        plain.remove("suggestionPath");
+        QCOMPARE(fixture.backend.apply({{"folder", plain}}), QString());
+        fixture.settle();
+        QVERIFY(fixture.shown("startOverCheck"));
+        QVERIFY(!fixture.shown("startOverCheckUseSuggestion"));
+        // A failure that is not a check's refusal stays a sentence.
+        QCOMPARE(fixture.backend.apply({{"folder", QJsonObject{{"current", "/run/media/user/Games/Tavern"}, {"missing", true},
+                                                               {"failure", "io"}, {"failureDetail", "cannot create /x"}}}}),
+                 QString());
+        fixture.settle();
+        QVERIFY(!fixture.shown("startOverCheck"));
+        QVERIFY(fixture.shown("missingError"));
+    }
+
+    // Replace: the suggestion and the real place go straight to starting
+    // over, not to another look.
+    void aRefusedStartOverUsesTheSuggestionAtOnce()
+    {
+        using tavern::app::FolderState;
+        FolderState state;
+        QStringList checked, replaced;
+        FolderState::Actions actions;
+        actions.check = [&](const QString &path, FolderState::Purpose) { checked << path; };
+        actions.replaceMissing = [&](const QString &path) { replaced << path; };
+        state.setActions(actions);
+        state.setMissing(true, "gone");
+        FolderState::Check check;
+        check.candidate = "~/Documents";
+        check.candidatePath = "/home/user/Documents";
+        check.finding = FolderState::Finding::Foreign;
+        check.suggestion = "~/Documents/Tavern";
+        check.suggestionPath = "/home/user/Documents/Tavern";
+        state.setCheck(check, FolderState::Purpose::Replace);
+        state.useSuggestion();
+        QCOMPARE(replaced, QStringList{"/home/user/Documents/Tavern"});
+        QVERIFY(checked.isEmpty());
+        // The refusal shown before is gone with the new request.
+        QCOMPARE(state.checkState(), FolderState::CheckState::Idle);
+        QVERIFY(state.suggestion().isEmpty());
+        check.finding = FolderState::Finding::ThroughLink;
+        check.realPath = "/mnt/big/Documents";
+        state.setCheck(check, FolderState::Purpose::Replace);
+        state.useRealPath();
+        QCOMPARE(replaced, (QStringList{"/home/user/Documents/Tavern", "/mnt/big/Documents"}));
+        // Not while the folder is back.
+        state.setMissing(false);
+        state.setCheck(check, FolderState::Purpose::Replace);
+        state.useSuggestion();
+        QCOMPARE(replaced.size(), 2);
+        QVERIFY(checked.isEmpty());
     }
 
     void closeOnLaunchQuitsWhenTheGameIsUp()
@@ -2047,7 +2189,7 @@ private slots:
         QTest::newRow("pl light") << "pl" << "#c6d0f5" << "pl-light" << false << true;
         // Checked, not saved: the longest language at the smallest size the
         // window allows.
-        // A dark accent, saved too (task 70): the window's ground is always
+        // A dark accent, saved too: the window's ground is always
         // dark, so the accent is what the desktop's theme changes, from the
         // light one above to this one.
         QTest::newRow("en dark") << "en" << "#7a1020" << "en-dark" << false << true;
@@ -2064,7 +2206,7 @@ private slots:
         QFETCH(bool, smallest);
         QFETCH(bool, save);
         const QJsonArray states = readJson(sourceRoot + "/tests/app/states.json").value("states").toArray();
-        QCOMPARE(states.size(), 62);
+        QCOMPARE(states.size(), 64);
 
         Fixture fixture(language, accent);
         QVERIFY(fixture.load());
@@ -2089,8 +2231,10 @@ private slots:
             for (const char *key : {"bytesDone", "bytesTotal", "filesDone", "filesTotal", "bytesPerSecond"})
                 if (!set.contains(key))
                     set.insert(key, 0);
+            if (!set.contains("progressStage"))
+                set.insert("progressStage", "Transfer");
             // The folder's whole state every time: a chosen folder unless the
-            // state says otherwise (task 70).
+            // state says otherwise.
             QJsonObject step{{"set", set}, {"folder", state.value("folder").toObject()}};
             if (state.contains("error"))
                 step.insert("error", state.value("error"));
@@ -2103,7 +2247,7 @@ private slots:
                 fixture.key(Qt::Key_Comma, Qt::ControlModifier);
                 QTRY_VERIFY(fixture.shown("settingsPage"));
             }
-            // The login page (task 35) on the fake site: "slow" keeps
+            // The login page on the fake site: "slow" keeps
             // loading, "styled" is a page shaped like Battle.net's,
             // "linking" ends at the account site's dead end, "drop" fails
             // to load, "browser" hands the login to the system browser.
@@ -2131,6 +2275,9 @@ private slots:
                 QTest::qWait(900);
             }
             fixture.settle();
+            // A check's progress card appears after a moment.
+            if (set.value("install").toString() == "Verifying" && !settingsPage)
+                QTRY_VERIFY(fixture.shown("progress"));
             if (state.contains("edit")) {
                 const QJsonObject edit = state.value("edit").toObject();
                 QQuickItem *field = fixture.item(qPrintable(edit.value("field").toString()));
@@ -2144,7 +2291,7 @@ private slots:
                 reveal(fixture, qPrintable(state.value("reveal").toString()));
 
             // A dialog by the way the person opens it; "forgetMove" and
-            // "startOver" are the folder's questions (fourth review F1-F3).
+            // "startOver" are the folder's questions.
             const QString popup = state.value("popup").toString();
             const char *popupName = popup == "quit"         ? "quitDialog"
                                   : popup == "forgetMove"   ? "forgetMoveDialog"

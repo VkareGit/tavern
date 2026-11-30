@@ -7,12 +7,12 @@ import QtQuick.Layouts
 import Tavern
 
 // The main window: a picture of the tavern, a sentence on where things
-// stand, and buttons for everything that can be done now (decision 11:
-// buttons first, keyboard second). Every decision (which action comes next,
+// stand, and buttons for everything that can be done now (buttons first,
+// keyboard second). Every decision (which action comes next,
 // which are allowed, whether quitting needs a question) is the backend's;
 // this file only says the state in words and binds the keys. Settings open
 // as a second page of the same window; before the Tavern folder is chosen
-// (task 70) the first-run page stands where the main page does.
+// the first-run page stands where the main page does.
 ApplicationWindow {
     id: win
     objectName: "mainWindow"
@@ -31,14 +31,14 @@ ApplicationWindow {
     Material.roundedScale: Material.MediumScale
 
     property bool settingsOpen: false
-    // No Tavern folder yet (task 70): the first-run page instead of the
+    // No Tavern folder yet: the first-run page instead of the
     // main page, and no action but choosing one.
     readonly property bool firstRun: backend.folder.firstRun
-    // The login page (task 35): while the backend logs in through a real
+    // The login page: while the backend logs in through a real
     // login component, it takes the window, with the picture dimmed behind.
     readonly property bool loginOpen: backend.loginState === Backend.LoggingIn
                                       && backend.loginComponent.toString() !== ""
-    // The Tavern folder the settings name is not there (fourth review F3):
+    // The Tavern folder the settings name is not there:
     // the main page offers to find it or to start over, and nothing else.
     readonly property bool folderMissing: backend.folder.missing
     readonly property bool popupOpen: shortcutOverlay.opened || quitDialog.opened || forgetMoveDialog.opened || startOverDialog.opened
@@ -119,6 +119,17 @@ ApplicationWindow {
 
     readonly property bool installBusy: backend.installState === Backend.Installing
                                         || backend.installState === Backend.Verifying
+    // A check of the files that ends at once (every size and time unchanged,
+    // nothing to read) would flash its progress card for a few milliseconds,
+    // so the card of a check appears only once it has run for a moment.
+    readonly property bool verifying: backend.installState === Backend.Verifying
+    property bool checkShown: false
+    onVerifyingChanged: if (!verifying) checkShown = false
+    Timer {
+        interval: 400
+        running: win.verifying && !win.checkShown
+        onTriggered: win.checkShown = true
+    }
     readonly property bool updating: backend.installState === Backend.Installing && backend.installedVersion !== ""
     readonly property bool gameUp: backend.gameState !== Backend.Stopped
 
@@ -267,6 +278,9 @@ ApplicationWindow {
     }
 
     function progressFirstLine() {
+        // A check of the files: compared by size and time, then read.
+        if (backend.progressStage !== Backend.Transfer && backend.filesTotal > 0)
+            return qsTr("Checking files… %1 of %2").arg(count(backend.filesDone)).arg(count(backend.filesTotal))
         if (backend.bytesTotal > 0) {
             const bytes = qsTr("%1 of %2").arg(size(backend.bytesDone)).arg(size(backend.bytesTotal))
             return backend.bytesPerSecond > 0 ? qsTr("%1 · %2/s").arg(bytes).arg(size(backend.bytesPerSecond)) : bytes
@@ -278,6 +292,8 @@ ApplicationWindow {
     }
 
     function progressSecondLine() {
+        if (backend.progressStage !== Backend.Transfer)
+            return backend.bytesTotal > 0 ? qsTr("%1 of %2").arg(size(backend.bytesDone)).arg(size(backend.bytesTotal)) : ""
         return backend.bytesTotal > 0 && backend.filesTotal > 0
             ? qsTr("%1 of %Ln files", "", backend.filesTotal).arg(count(backend.filesDone)) : ""
     }
@@ -597,7 +613,10 @@ ApplicationWindow {
                     objectName: "progress"
                     Layout.fillWidth: true
                     Layout.topMargin: 22
-                    visible: win.installBusy
+                    // From the state itself: through installBusy and verifying
+                    // a check's start would show the card for one update.
+                    visible: backend.installState === Backend.Installing
+                             || (backend.installState === Backend.Verifying && win.checkShown)
                     fraction: backend.fraction
                     percentText: backend.fraction >= 0 ? qsTr("%1%").arg(win.count(Math.floor(backend.fraction * 100))) : ""
                     timeLeft: win.progressTimeLeft()
@@ -622,8 +641,7 @@ ApplicationWindow {
                     onDismissed: backend.dismissError()
                 }
 
-                // A move of the folder that waits for a disk (fourth review
-                // F1, F2): said with its place on every start, the engine's
+                // A move of the folder that waits for a disk: said with its place on every start, the engine's
                 // whole sentence as the details, and the way out.
                 Notice {
                     objectName: "pendingMoveNotice"
@@ -645,13 +663,32 @@ ApplicationWindow {
                     Layout.fillWidth: true
                     Layout.topMargin: 18
                     horizontalAlignment: Text.AlignLeft
-                    visible: win.folderMissing && backend.folder.failure !== ""
+                    visible: win.folderMissing && backend.folder.failure !== "" && !startOverCheck.visible
                     text: backend.folder.failure === "not-the-missing-folder"
                           ? qsTr("That is not the Tavern folder Tavern is missing. Choose the folder itself, or start over.")
                           : qsTr("That did not work: %1").arg(backend.folder.failureDetail)
                     color: Ink.dangerInk
                     font.pixelSize: 13
                     wrapMode: Text.Wrap
+                }
+                // A folder refused for starting over: why, as the other
+                // pages say it, and the new folder inside it that would do.
+                FolderCheckPanel {
+                    id: startOverCheck
+                    objectName: "startOverCheck"
+                    Layout.fillWidth: true
+                    Layout.topMargin: 18
+                    visible: win.folderMissing && refused && !backend.folder.moving
+                             && backend.folder.purpose === FolderState.Replace
+                             && backend.folder.checkState === FolderState.Refused
+                    finding: backend.folder.finding
+                    realPath: backend.folder.realPath
+                    freeBytes: backend.folder.freeBytes
+                    neededBytes: backend.folder.neededBytes
+                    downloadBytes: backend.folder.downloadBytes
+                    suggestion: backend.folder.suggestion
+                    onUseReal: backend.folder.useRealPath()
+                    onUseSuggestion: backend.folder.useSuggestion()
                 }
                 Flow {
                     objectName: "missingActions"
@@ -743,7 +780,7 @@ ApplicationWindow {
             }
         }
 
-        // ---- The first run (task 70): where the Tavern folder goes, in
+        // ---- The first run: where the Tavern folder goes, in
         // the main page's place and over the same picture.
 
         FirstRunPage {
@@ -756,7 +793,7 @@ ApplicationWindow {
             onPickFolder: win.pickFolder(FolderState.Choose)
         }
 
-        // ---- The login page (task 35): the backend's login component
+        // ---- The login page: the backend's login component
         // (src/login LoginView.qml) with the backend's login controller as
         // its "controller", in the window's colours. It slides in a little
         // from the picture's side while the main page fades out.

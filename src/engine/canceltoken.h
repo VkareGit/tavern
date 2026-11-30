@@ -3,8 +3,8 @@
 
 // A request to stop, shared by everything one long operation runs: the
 // content fetcher, the Unity player download, the installer's own loops.
-// Written for task 26 (Ctrl+C cancels an install cleanly, draft 12) and
-// draft 18 (ensurePlayer had no way to be cancelled).
+// It exists so that Ctrl+C cancels an install cleanly, the Unity player's
+// download included.
 //
 // It is not a QObject: whoever starts a cancellable step subscribes a
 // callback (typically one that cancels a Downloader's requests) and
@@ -13,9 +13,9 @@
 // call cancel() itself; it wakes the loop (a self-pipe and a
 // QSocketNotifier) and the notifier's slot calls cancel().
 //
-// Written from no outside source: a list of callbacks of our own design
-// (task 26, drafts 12 and 18; second review R17 for the network source's
-// subscription). The way a signal reaches it follows Qt's documented pattern
+// Written from no outside source: a list of callbacks of our own design (the
+// network source subscribes too, so a cancel also ends a request that waits
+// for a retry). The way a signal reaches it follows Qt's documented pattern
 // for Unix signals (https://doc.qt.io/qt-6/unix-signals.html: the handler only
 // writes a byte, a QSocketNotifier reads it in the event loop; Qt shows it
 // with a socket pair, Tavern uses a pipe), and
