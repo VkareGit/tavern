@@ -228,6 +228,29 @@ private slots:
     // Unusable requests are refused before anything is sent.
     void invalidRequests();
 
+    // Task 59: the speed floor.
+    void dribbleIsCutByTheSpeedFloor();
+    void dribblingMirrorGivesWayToTheNext();
+    void slowSteadyLineIsNotCut();
+    void shortBodyBelowTheFloorIsNotCut();
+
+    // Task 60: a broken body goes on from its last byte.
+    void validatorParsers();
+    void resumeWholeObject_data();
+    void resumeWholeObject();
+    void resumeRangeOfAnArchive_data();
+    void resumeRangeOfAnArchive();
+    void resumeAcrossMirrorsByLastModified();
+    void resumeWithoutValidatorOnlyWhenProven();
+    void ignoredRangeStartsTheObjectAgain();
+    void ignoredRangeOfARangeStartsAgain();
+    void wrongContentRangeStartsAgain();
+    void unsatisfiableRestStartsAgain();
+    void changedObjectIsNeverGlued();
+    void changedObjectBehindAnIgnoredIfRange();
+    void changedObjectWithoutValidatorFailsItsMd5();
+    void smallBodyStartsAgain();
+
 private:
     std::unique_ptr<TestServer> m_server;
     std::unique_ptr<TestServer> m_second;
@@ -1001,6 +1024,445 @@ void TestNet::invalidRequests()
     negative.maxBytes = -1;
     EXPECT_ERROR(fetch(downloader, negative), NetError::InvalidRequest);
     QCOMPARE(m_server->hitCount("/x"), 0);
+}
+
+// --- task 59: the speed floor ----------------------------------------------
+
+namespace {
+
+// A floor of `perRequest` bytes per second for each request of quick()'s
+// two (a line floor eight times that: at most eight shares are assumed).
+Settings withFloor(qint64 perRequest, std::chrono::milliseconds window)
+{
+    Settings settings = quick();
+    settings.minLineSpeed = perRequest * 8;
+    settings.minSpeedWindow = window;
+    return settings;
+}
+
+} // namespace
+
+void TestNet::dribbleIsCutByTheSpeedFloor()
+{
+    // One byte every 250 ms with a 300 ms stall timeout: the stall timer
+    // never fires, and 2 000 bytes would take 500 s. A floor of 100 B/s
+    // over a 1 s window ends it after about a second.
+    m_server->route("/dribble", Script{.body = randomBytes(2000), .trickleIntervalMs = 250, .trickleBytes = 1});
+    Downloader downloader({m_server->base()}, withFloor(100, 1000ms));
+    qint64 elapsed = 0;
+    const Outcome outcome = timed(downloader, get("dribble"), elapsed);
+    EXPECT_ERROR(outcome, NetError::TooSlow);
+    QCOMPARE(dispositionOf(NetError::TooSlow), Disposition::Retry);
+    QVERIFY(demotesHost(NetError::TooSlow));
+    QCOMPARE(nameOf(NetError::TooSlow), QStringLiteral("too-slow"));
+    qInfo("a byte every 250 ms (stall timeout 300 ms), floor 100 B/s over 1 s: cut after %lld ms (%s)", elapsed,
+          qPrintable(outcome.message));
+    // The bound: the window and a tick of the floor's clock after the
+    // headers; slack for a loaded sanitizer build.
+    QVERIFY2(elapsed >= 1000 && elapsed < 4000, qPrintable(QString::number(elapsed)));
+
+    // The same server without a floor is still running when the floor's
+    // bound is long past.
+    Settings off = quick();
+    off.minLineSpeed = 0;
+    Downloader unlimited({m_server->base()}, off);
+    const RequestId id = unlimited.enqueue(get("dribble"));
+    QTest::qWait(3000);
+    QCOMPARE(unlimited.unfinished(), 1);
+    unlimited.cancel(id);
+}
+
+void TestNet::dribblingMirrorGivesWayToTheNext()
+{
+    const QByteArray body = randomBytes(5000);
+    m_server->route("/object", Script{.body = body, .trickleIntervalMs = 250, .trickleBytes = 1});
+    m_second->route("/object", Script{.body = body});
+    Settings settings = withFloor(100, 800ms);
+    settings.retries = 1;
+    Downloader downloader({m_server->base(), m_second->base()}, settings);
+    const Outcome outcome = fetch(downloader, get("object"));
+    QVERIFY2(outcome.ok(), qPrintable(explain(outcome)));
+    QCOMPARE(outcome.body, body);
+    QCOMPARE(outcome.url.port(), m_second->base().port());
+    QCOMPARE(outcome.history.size(), 1);
+    QVERIFY2(outcome.history.front().contains(QLatin1String("too-slow")), qPrintable(outcome.history.front()));
+    QCOMPARE(downloader.mirrorOrder(), (QList<QUrl>{m_second->base(), m_server->base()}));
+}
+
+void TestNet::slowSteadyLineIsNotCut()
+{
+    // 50 bytes every 100 ms, 500 B/s, five times the floor, for 3 s: three
+    // whole windows judged, none cut.
+    const QByteArray body = randomBytes(1500);
+    m_server->route("/steady", Script{.body = body, .trickleIntervalMs = 100, .trickleBytes = 50});
+    Downloader downloader({m_server->base()}, withFloor(100, 1000ms));
+    qint64 elapsed = 0;
+    const Outcome outcome = timed(downloader, get("steady"), elapsed);
+    QVERIFY2(outcome.ok(), qPrintable(explain(outcome)));
+    QCOMPARE(outcome.body, body);
+    QCOMPARE(outcome.attempts, 1);
+    qInfo("1500 bytes at 500 B/s over %lld ms with a floor of 100 B/s per 1 s window: not cut", elapsed);
+    QVERIFY(elapsed > 2500);
+}
+
+void TestNet::shortBodyBelowTheFloorIsNotCut()
+{
+    // 400 bytes at 500 B/s, half the floor of 1 000 B/s, after 250 ms of
+    // silence before the headers: done in about a second, before a 2 s
+    // window has passed, so its average is never judged; the wait for the
+    // headers is the stall timer's.
+    const QByteArray body = randomBytes(400);
+    m_server->route("/short", Script{.body = body, .headerDelayMs = 250, .trickleIntervalMs = 100, .trickleBytes = 50});
+    Downloader downloader({m_server->base()}, withFloor(1000, 2000ms));
+    const Outcome outcome = fetch(downloader, get("short"));
+    QVERIFY2(outcome.ok(), qPrintable(explain(outcome)));
+    QCOMPARE(outcome.body, body);
+    QCOMPARE(outcome.attempts, 1);
+}
+
+// --- task 60: resuming -----------------------------------------------------
+
+namespace {
+
+constexpr qint64 objectSize = 1'000'000;
+const QByteArray etagOne = "\"5d41402abc4b2a76b9719d911017c592\"";
+const QByteArray etagTwo = "\"7d793037a0760186574b0282f2f435e7\"";
+const QByteArray modified = "Mon, 28 Sep 2026 16:32:31 GMT";
+const QByteArray sentAt = "Mon, 30 Nov 2026 07:29:20 GMT";
+
+Settings resuming()
+{
+    Settings settings = quick();
+    settings.retries = 3;
+    return settings;
+}
+
+// The answers to a path's requests without a Range header: the first breaks
+// after `at` bytes, the rest are whole. Requests with a Range get `rest`.
+void serveBroken(TestServer &server, const QByteArray &path, const Script &whole, qint64 at, const Script &rest)
+{
+    Script broken = whole;
+    broken.sendBytes = at;
+    server.route(path, QByteArray(), QList<Script>{broken, whole});
+    server.route(path, rest);
+}
+
+// The requests that asked for a range, and those that did not, in order.
+QList<Hit> withRange(const TestServer &server, const QByteArray &path)
+{
+    QList<Hit> found;
+    for (const Hit &hit : server.hits(path))
+        if (!hit.range.isEmpty())
+            found.append(hit);
+    return found;
+}
+
+// Whether a request without a Range came after the first one with a Range:
+// the body was asked for from its start again.
+bool startedAgain(const TestServer &server, const QByteArray &path, const QByteArray &firstRange = {})
+{
+    bool afterResume = false;
+    for (const Hit &hit : server.hits(path)) {
+        if (afterResume && hit.range == firstRange)
+            return true;
+        if (!hit.range.isEmpty() && hit.range != firstRange)
+            afterResume = true;
+    }
+    return false;
+}
+
+} // namespace
+
+void TestNet::validatorParsers()
+{
+    QVERIFY(isStrongEntityTag("\"abc\""));
+    QVERIFY(isStrongEntityTag("\"\""));
+    QVERIFY(isStrongEntityTag(etagOne));
+    QVERIFY(!isStrongEntityTag("W/\"abc\""));
+    QVERIFY(!isStrongEntityTag("abc"));
+    QVERIFY(!isStrongEntityTag("\"a\"b\""));
+    QVERIFY(!isStrongEntityTag("\"a b\""));
+    QVERIFY(!isStrongEntityTag("\""));
+    QCOMPARE(parseHttpDate("Sun, 06 Nov 1994 08:49:37 GMT"), std::optional<qint64>(784111777));
+    QCOMPARE(parseHttpDate("Thu, 01 Jan 1970 00:00:00 GMT"), std::optional<qint64>(0));
+    QCOMPARE(parseHttpDate(modified), std::optional<qint64>(1790613151));
+    QVERIFY(!parseHttpDate("Mon, 06 Nov 1994 08:49:37 GMT")); // the wrong weekday
+    QVERIFY(!parseHttpDate("Sunday, 06-Nov-94 08:49:37 GMT"));
+    QVERIFY(!parseHttpDate("Sun Nov  6 08:49:37 1994"));
+    QVERIFY(!parseHttpDate("Sun, 06 Nov 1994 08:49:37 UTC"));
+    QVERIFY(!parseHttpDate("Sun, 31 Feb 1994 08:49:37 GMT"));
+    QVERIFY(!parseHttpDate("Sun, 06 Nov 1994 24:00:00 GMT"));
+    QVERIFY(isStrongLastModified(modified, sentAt));
+    QVERIFY(isStrongLastModified("Mon, 30 Nov 2026 07:28:20 GMT", sentAt));
+    QVERIFY(!isStrongLastModified("Mon, 30 Nov 2026 07:28:21 GMT", sentAt));
+    QVERIFY(!isStrongLastModified(modified, ""));
+}
+
+void TestNet::resumeWholeObject_data()
+{
+    QTest::addColumn<qint64>("breakAt");
+    QTest::addColumn<bool>("toFile");
+    QTest::addColumn<bool>("withEtag");
+    QTest::newRow("at 64 KiB, memory, ETag") << qint64(65536) << false << true;
+    QTest::newRow("at 300 000, memory, Last-Modified") << qint64(300000) << false << false;
+    QTest::newRow("one byte short, memory, ETag") << objectSize - 1 << false << true;
+    QTest::newRow("at 500 000, file, ETag") << qint64(500000) << true << true;
+    QTest::newRow("at 777 777, file, Last-Modified") << qint64(777777) << true << false;
+}
+
+void TestNet::resumeWholeObject()
+{
+    QFETCH(qint64, breakAt);
+    QFETCH(bool, toFile);
+    QFETCH(bool, withEtag);
+    const QByteArray body = randomBytes(objectSize);
+    Script whole{.body = body};
+    if (withEtag)
+        whole.etag = etagOne;
+    else
+        whole.lastModified = modified, whole.date = sentAt;
+    serveBroken(*m_server, "/object", whole, breakAt, whole);
+    QTemporaryDir dir;
+    Request request = get("object");
+    if (toFile)
+        request.destination = dir.filePath(QStringLiteral("object"));
+    Downloader downloader({m_server->base()}, resuming());
+    const Outcome outcome = fetch(downloader, request);
+    QVERIFY2(outcome.ok(), qPrintable(explain(outcome)));
+    QCOMPARE(outcome.attempts, 2);
+    QCOMPARE(outcome.size, objectSize);
+    QByteArray got = outcome.body;
+    if (toFile) {
+        QFile file(request.destination);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        got = file.readAll();
+    }
+    // The same bytes as a whole download, by MD5.
+    QCOMPARE(md5Of(got), md5Of(body));
+    const QList<Hit> resumed = withRange(*m_server, "/object");
+    QCOMPARE(resumed.size(), 1);
+    QCOMPARE(resumed[0].range, "bytes=" + QByteArray::number(breakAt) + '-' + QByteArray::number(objectSize - 1));
+    QCOMPARE(resumed[0].ifRange, withEtag ? etagOne : modified);
+    QVERIFY2(outcome.history.front().contains(QLatin1String("kept for the next attempt")), qPrintable(outcome.history.front()));
+}
+
+void TestNet::resumeRangeOfAnArchive_data()
+{
+    QTest::addColumn<qint64>("breakAt");
+    QTest::newRow("near the start") << qint64(70000);
+    QTest::newRow("in the middle") << qint64(200001);
+    QTest::newRow("one byte short") << qint64(399999);
+}
+
+void TestNet::resumeRangeOfAnArchive()
+{
+    // 500 000 bytes of a 268 MB archive at their real offset; the request
+    // is 400 000 of them, starting 100 bytes in. The resumed range must
+    // start at the archive offset of the next byte and end where the
+    // request's range ends.
+    QFETCH(qint64, breakAt);
+    const QByteArray slice = randomBytes(500000);
+    const qint64 sliceAt = 268000000;
+    const qint64 complete = 268435439;
+    const qint64 offset = sliceAt + 100;
+    const qint64 length = 400000;
+    const QByteArray first = "bytes=" + QByteArray::number(offset) + '-' + QByteArray::number(offset + length - 1);
+    const QByteArray rest = "bytes=" + QByteArray::number(offset + breakAt) + '-' + QByteArray::number(offset + length - 1);
+    const Script archive{.body = slice, .bodyOffset = sliceAt, .completeLength = complete, .etag = etagOne};
+    Script broken = archive;
+    broken.sendBytes = breakAt;
+    m_server->route("/archive", first, QList<Script>{broken, archive});
+    m_server->route("/archive", archive);
+    Downloader downloader({m_server->base()}, resuming());
+    const Outcome outcome = fetch(downloader, ranged("archive", offset, length));
+    QVERIFY2(outcome.ok(), qPrintable(explain(outcome)));
+    QCOMPARE(outcome.attempts, 2);
+    QCOMPARE(md5Of(outcome.body), md5Of(slice.mid(100, length)));
+    const QList<Hit> hits = m_server->hits("/archive");
+    QCOMPARE(hits.front().range, first);
+    QCOMPARE(hits.back().range, rest);
+    QCOMPARE(hits.back().ifRange, etagOne);
+}
+
+void TestNet::resumeAcrossMirrorsByLastModified()
+{
+    // Mirror A (with an ETag and a Last-Modified) breaks and is demoted;
+    // mirror B is asked for the rest with the date, never with A's ETag,
+    // which is A's own name for the object.
+    const QByteArray body = randomBytes(objectSize);
+    Script a{.body = body, .etag = etagOne, .lastModified = modified, .date = sentAt};
+    a.sendBytes = 400000;
+    m_server->route("/object", a);
+    m_second->route("/object", Script{.body = body, .lastModified = modified, .date = sentAt});
+    Downloader downloader({m_server->base(), m_second->base()}, resuming());
+    const Outcome outcome = fetch(downloader, get("object"));
+    QVERIFY2(outcome.ok(), qPrintable(explain(outcome)));
+    QCOMPARE(md5Of(outcome.body), md5Of(body));
+    QCOMPARE(m_second->hitCount("/object"), 1);
+    QCOMPARE(m_second->hits("/object").front().range, QByteArray("bytes=400000-999999"));
+    QCOMPARE(m_second->hits("/object").front().ifRange, modified);
+}
+
+void TestNet::resumeWithoutValidatorOnlyWhenProven()
+{
+    // No ETag, no Last-Modified: a body kept only in memory, with nothing
+    // that proves it, starts again; one with an expected MD5 resumes
+    // without If-Range, the MD5 being the judge.
+    const QByteArray body = randomBytes(objectSize);
+    serveBroken(*m_server, "/plain", Script{.body = body}, 300000, Script{.body = body});
+    serveBroken(*m_server, "/proven", Script{.body = body}, 300000, Script{.body = body});
+    Downloader downloader({m_server->base()}, resuming());
+    const Outcome plain = fetch(downloader, get("plain"));
+    QVERIFY2(plain.ok(), qPrintable(explain(plain)));
+    QCOMPARE(plain.body, body);
+    QCOMPARE(withRange(*m_server, "/plain").size(), 0);
+    Request proven = get("proven");
+    proven.expectedMd5 = md5Of(body);
+    const Outcome resumed = fetch(downloader, proven);
+    QVERIFY2(resumed.ok(), qPrintable(explain(resumed)));
+    QCOMPARE(resumed.body, body);
+    const QList<Hit> hits = withRange(*m_server, "/proven");
+    QCOMPARE(hits.size(), 1);
+    QCOMPARE(hits[0].range, QByteArray("bytes=300000-999999"));
+    QCOMPARE(hits[0].ifRange, QByteArray());
+}
+
+void TestNet::ignoredRangeStartsTheObjectAgain()
+{
+    // The rest is asked for, the whole object comes with 200: it is taken
+    // as the body from its first byte, not appended.
+    const QByteArray body = randomBytes(objectSize);
+    const Script whole{.body = body, .etag = etagOne};
+    Script ignoring = whole;
+    ignoring.honourRange = false;
+    serveBroken(*m_server, "/object", whole, 300000, ignoring);
+    Downloader downloader({m_server->base()}, resuming());
+    const Outcome outcome = fetch(downloader, get("object"));
+    QVERIFY2(outcome.ok(), qPrintable(explain(outcome)));
+    QCOMPARE(outcome.body, body);
+    QCOMPARE(outcome.attempts, 2);
+    QCOMPARE(withRange(*m_server, "/object").size(), 1);
+    QCOMPARE(withRange(*m_server, "/object").front().range, QByteArray("bytes=300000-999999"));
+    QVERIFY2(outcome.history.join(u'|').contains(QLatin1String("answered 200 to the rest of the body; starting again from byte 0")),
+             qPrintable(outcome.history.join(u'|')));
+}
+
+void TestNet::ignoredRangeOfARangeStartsAgain()
+{
+    // For an archive range, a 200 is the whole archive: the rest is not
+    // read, and the range is asked for again from its start, once.
+    const QByteArray slice = randomBytes(500000);
+    const Script archive{.body = slice, .etag = etagOne};
+    Script broken = archive;
+    broken.sendBytes = 250000;
+    Script ignoring = archive;
+    ignoring.honourRange = false;
+    const QByteArray first = "bytes=1000-400999";
+    m_server->route("/archive", first, QList<Script>{broken, archive});
+    m_server->route("/archive", ignoring);
+    Downloader downloader({m_server->base()}, resuming());
+    const Outcome outcome = fetch(downloader, ranged("archive", 1000, 400000));
+    QVERIFY2(outcome.ok(), qPrintable(explain(outcome)));
+    QCOMPARE(outcome.body, slice.mid(1000, 400000));
+    QCOMPARE(outcome.attempts, 3);
+    const QList<Hit> hits = m_server->hits("/archive");
+    QVERIFY(std::any_of(hits.begin(), hits.end(), [](const Hit &hit) { return hit.range == "bytes=251000-400999"; }));
+    QVERIFY(startedAgain(*m_server, "/archive", first));
+    QCOMPARE(hits.back().range, first);
+    QCOMPARE(hits.back().ifRange, QByteArray());
+}
+
+void TestNet::wrongContentRangeStartsAgain()
+{
+    const QByteArray body = randomBytes(objectSize);
+    const Script whole{.body = body, .etag = etagOne};
+    Script wrong = whole;
+    wrong.contentRange = QByteArray("bytes 299999-999999/1000000");
+    serveBroken(*m_server, "/object", whole, 300000, wrong);
+    Downloader downloader({m_server->base()}, resuming());
+    const Outcome outcome = fetch(downloader, get("object"));
+    QVERIFY2(outcome.ok(), qPrintable(explain(outcome)));
+    QCOMPARE(outcome.body, body);
+    QCOMPARE(outcome.attempts, 3);
+    QVERIFY(startedAgain(*m_server, "/object"));
+    QVERIFY2(outcome.history.join(u'|').contains(QLatin1String("sent Content-Range 'bytes 299999-999999/1000000'")),
+             qPrintable(outcome.history.join(u'|')));
+}
+
+void TestNet::unsatisfiableRestStartsAgain()
+{
+    const QByteArray body = randomBytes(objectSize);
+    serveBroken(*m_server, "/object", Script{.body = body, .etag = etagOne}, 300000, Script{.status = 416});
+    Downloader downloader({m_server->base()}, resuming());
+    const Outcome outcome = fetch(downloader, get("object"));
+    QVERIFY2(outcome.ok(), qPrintable(explain(outcome)));
+    QCOMPARE(outcome.body, body);
+    QVERIFY(startedAgain(*m_server, "/object"));
+}
+
+void TestNet::changedObjectIsNeverGlued()
+{
+    // The object changed between the attempts and the server knows (its
+    // ETag differs from the If-Range): the new object comes whole.
+    const QByteArray before = randomBytes(objectSize);
+    QByteArray after = before;
+    after.replace(600000, 4, "new!");
+    serveBroken(*m_server, "/object", Script{.body = before, .etag = etagOne}, 300000, Script{.body = after, .etag = etagTwo});
+    Downloader downloader({m_server->base()}, resuming());
+    const Outcome outcome = fetch(downloader, get("object"));
+    QVERIFY2(outcome.ok(), qPrintable(explain(outcome)));
+    QCOMPARE(md5Of(outcome.body), md5Of(after));
+    QCOMPARE(withRange(*m_server, "/object").front().ifRange, etagOne);
+}
+
+void TestNet::changedObjectBehindAnIgnoredIfRange()
+{
+    // A server that ignores If-Range sends the rest of the new object with
+    // 206; its ETag gives it away, and the body starts again rather than
+    // gluing the two.
+    const QByteArray before = randomBytes(objectSize);
+    QByteArray after = before;
+    after.replace(600000, 4, "new!");
+    const Script careless{.body = after, .etag = etagTwo, .honourIfRange = false};
+    serveBroken(*m_server, "/object", Script{.body = before, .etag = etagOne}, 300000, careless);
+    Downloader downloader({m_server->base()}, resuming());
+    const Outcome outcome = fetch(downloader, get("object"));
+    QVERIFY2(outcome.ok(), qPrintable(explain(outcome)));
+    QCOMPARE(md5Of(outcome.body), md5Of(before));
+    QVERIFY(startedAgain(*m_server, "/object"));
+    QVERIFY2(outcome.history.join(u'|').contains(QLatin1String("sent ETag")), qPrintable(outcome.history.join(u'|')));
+}
+
+void TestNet::changedObjectWithoutValidatorFailsItsMd5()
+{
+    // No validator, so the rest of a changed object is glued; the MD5 of
+    // the whole body refuses it, and the retry starts from the first byte.
+    const QByteArray before = randomBytes(objectSize);
+    QByteArray after = before;
+    after.replace(600000, 4, "new!");
+    serveBroken(*m_server, "/object", Script{.body = before}, 300000, Script{.body = after});
+    Request request = get("object");
+    request.expectedMd5 = md5Of(before);
+    Downloader downloader({m_server->base()}, resuming());
+    const Outcome outcome = fetch(downloader, request);
+    QVERIFY2(outcome.ok(), qPrintable(explain(outcome)));
+    QCOMPARE(outcome.body, before);
+    QCOMPARE(withRange(*m_server, "/object").size(), 1);
+    QCOMPARE(withRange(*m_server, "/object").front().range, QByteArray("bytes=300000-999999"));
+    QVERIFY(startedAgain(*m_server, "/object"));
+    QVERIFY(outcome.history.at(1).contains(QLatin1String("mismatch")));
+}
+
+void TestNet::smallBodyStartsAgain()
+{
+    // Below resumeMinBytes the retry asks for the whole object.
+    const QByteArray body = randomBytes(objectSize);
+    serveBroken(*m_server, "/object", Script{.body = body, .etag = etagOne}, 30000, Script{.body = body});
+    Downloader downloader({m_server->base()}, resuming());
+    const Outcome outcome = fetch(downloader, get("object"));
+    QVERIFY2(outcome.ok(), qPrintable(explain(outcome)));
+    QCOMPARE(outcome.body, body);
+    QCOMPARE(withRange(*m_server, "/object").size(), 0);
 }
 
 QTEST_GUILESS_MAIN(TestNet)

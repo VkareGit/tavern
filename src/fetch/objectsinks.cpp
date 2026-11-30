@@ -36,7 +36,14 @@ NetError ObjectSink::begin(QString &message)
     m_writer = std::move(*writer);
     m_decoder = std::make_unique<BlteStreamDecoder>(
         BlteExpected{m_object.encodingKey, m_object.contentKey, m_object.encodedSize, m_object.contentSize}, *m_writer);
+    m_fed = 0;
+    m_failed = false;
     return NetError::None;
+}
+
+bool ObjectSink::resume(qint64 offset)
+{
+    return m_decoder && m_writer && !m_failed && !m_stored && offset == m_fed;
 }
 
 NetError ObjectSink::write(QByteArrayView bytes, QString &message)
@@ -46,9 +53,11 @@ NetError ObjectSink::write(QByteArrayView bytes, QString &message)
         return NetError::FileError;
     }
     const Status fed = m_decoder->feed(bytes);
+    m_fed += bytes.size();
     if (m_received)
         m_received(bytes.size());
     if (!fed) {
+        m_failed = true;
         message = QStringLiteral("object %1: %2").arg(toHex(m_object.encodingKey), fed.error().message);
         return netErrorOf(fed.error());
     }
@@ -95,7 +104,21 @@ NetError SpanSink::begin(QString &)
     abort();
     m_position = 0;
     m_current = 0;
+    m_failed = false;
     return NetError::None;
+}
+
+bool SpanSink::resume(qint64 offset)
+{
+    // The member being written goes on where it stopped; members stored
+    // before stay stored, the bytes between members are skipped as before.
+    if (m_failed || offset < 0 || quint64(offset) != m_position)
+        return false;
+    if (m_open && m_current < m_members.size()) {
+        const Member &member = m_members.at(m_current);
+        return member.sink->resume(qint64(m_position - member.offset));
+    }
+    return true;
 }
 
 NetError SpanSink::write(QByteArrayView bytes, QString &message)
@@ -118,12 +141,12 @@ NetError SpanSink::write(QByteArrayView bytes, QString &message)
             if (!m_open) {
                 const NetError begun = member.sink->begin(message);
                 if (begun != NetError::None)
-                    return begun;
+                    return m_failed = true, begun;
                 m_open = true;
             }
             const NetError written = member.sink->write(bytes.first(take), message);
             if (written != NetError::None)
-                return written;
+                return m_failed = true, written;
         }
         bytes = bytes.sliced(take);
         m_position += quint64(take);
@@ -132,7 +155,7 @@ NetError SpanSink::write(QByteArrayView bytes, QString &message)
                 m_open = false;
                 const NetError ended = member.sink->end(message);
                 if (ended != NetError::None)
-                    return ended;
+                    return m_failed = true, ended;
             }
             ++m_current;
         }
@@ -164,13 +187,20 @@ ProvingMemorySink::ProvingMemorySink(qint64 maxBytes, Proof proof) : m_maxBytes(
 NetError ProvingMemorySink::begin(QString &)
 {
     m_body.clear();
+    m_failed = false;
     return NetError::None;
+}
+
+bool ProvingMemorySink::resume(qint64 offset)
+{
+    return !m_failed && offset == m_body.size();
 }
 
 NetError ProvingMemorySink::write(QByteArrayView bytes, QString &message)
 {
     if (m_body.size() + bytes.size() > m_maxBytes) {
         message = QStringLiteral("more than %1 bytes").arg(m_maxBytes);
+        m_failed = true;
         return NetError::TooLarge;
     }
     m_body.append(bytes);

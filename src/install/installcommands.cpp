@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cerrno>
 #include <csignal>
 #include <memory>
 
@@ -75,19 +76,27 @@ std::optional<Options> parseOptions(const CommandContext &context, QLatin1String
     return options;
 }
 
-// --- Ctrl+C ----------------------------------------------------------------------
+// --- Ctrl+C and SIGTERM ------------------------------------------------------------
 //
-// The handler only writes a byte to a pipe (async-signal-safe); the event
-// loop, which every long step keeps turning, reads it and cancels the token.
-// SA_RESETHAND makes a second signal kill the process, which the
-// transaction is built to survive.
+// The handler only writes the signal's number as one byte to a pipe and
+// keeps errno as it found it: write(2) is async-signal-safe and nothing
+// else is done there (signal-safety(7),
+// https://man7.org/linux/man-pages/man7/signal-safety.7.html). The event
+// loop, which every long step keeps turning, reads the byte through a
+// QSocketNotifier and cancels the token, which cancels every request of the
+// command (canceltoken.h). SA_RESETHAND puts the default action back as the
+// first signal is delivered, so a second one while the first is being
+// handled ends the process the default way, which the transaction is built
+// to survive (the kill test, task 27).
 
 int signalPipe[2] = {-1, -1};
 
-extern "C" void onStopSignal(int)
+extern "C" void onStopSignal(int signal)
 {
-    const char byte = 1;
+    const int saved = errno;
+    const char byte = static_cast<char>(signal);
     [[maybe_unused]] const ssize_t written = ::write(signalPipe[1], &byte, 1);
+    errno = saved;
 }
 
 class StopOnSignal {
@@ -97,10 +106,12 @@ public:
         if (::pipe2(signalPipe, O_CLOEXEC | O_NONBLOCK) != 0)
             return;
         m_notifier = std::make_unique<QSocketNotifier>(signalPipe[0], QSocketNotifier::Read);
-        QObject::connect(m_notifier.get(), &QSocketNotifier::activated, m_notifier.get(), [&token] {
+        QObject::connect(m_notifier.get(), &QSocketNotifier::activated, m_notifier.get(), [this, &token] {
             char buffer[16];
-            while (::read(signalPipe[0], buffer, sizeof buffer) > 0) {
-            }
+            ssize_t got = 0;
+            while ((got = ::read(signalPipe[0], buffer, sizeof buffer)) > 0)
+                if (m_signal == 0)
+                    m_signal = static_cast<unsigned char>(buffer[0]);
             token.cancel();
         });
         struct sigaction action{};
@@ -127,11 +138,15 @@ public:
     StopOnSignal(const StopOnSignal &) = delete;
     StopOnSignal &operator=(const StopOnSignal &) = delete;
 
+    // The first signal that arrived (SIGINT or SIGTERM), 0 if none.
+    int signal() const { return m_signal; }
+
 private:
     std::unique_ptr<QSocketNotifier> m_notifier;
     struct sigaction m_oldInt{};
     struct sigaction m_oldTerm{};
     bool m_installed = false;
+    int m_signal = 0;
 };
 
 // TAVERN_CRASH_AT=<point>[:<n>]: SIGKILL at the n-th visit of the point.
@@ -350,17 +365,32 @@ constexpr OptionSpec sharedSpecs[] = {
     {QLatin1StringView("--cdn-url"), true, true},    {QLatin1StringView("--unity-api")},
 };
 
-int cancelled(const CommandContext &context)
+// Exit status 130 (128 + SIGINT, what a shell reports for Ctrl+C) for a
+// command stopped on request, by Ctrl+C or SIGTERM alike, so a script can
+// tell "stopped" from "failed" (1) by one number.
+constexpr int stoppedOnRequest = 130;
+
+// The command was stopped by `signal` (SIGINT, SIGTERM; 0: the token was
+// cancelled some other way) before it finished; `state` says what is left.
+int stopped(const CommandContext &context, int signal, const QString &state)
 {
-    const QString message = QStringLiteral("cancelled; the game directory is as it was, and the next run resumes");
-    if (context.json)
-        context.err << QJsonDocument(QJsonObject{{QStringLiteral("error"), message}, {QStringLiteral("cancelled"), true}}).toJson(QJsonDocument::Compact)
-                    << '\n';
-    else
+    const QString by = signal == SIGTERM ? QStringLiteral("SIGTERM") : signal == SIGINT ? QStringLiteral("Ctrl+C") : QString();
+    const QString message = QStringLiteral("stopped on request%1; %2").arg(by.isEmpty() ? QString() : QStringLiteral(" (%1)").arg(by), state);
+    if (context.json) {
+        QJsonObject json{{QStringLiteral("error"), message}, {QStringLiteral("kind"), QStringLiteral("cancelled")},
+                         {QStringLiteral("cancelled"), true}};
+        if (signal != 0)
+            json.insert(QStringLiteral("signal"), signal == SIGTERM ? QStringLiteral("SIGTERM") : QStringLiteral("SIGINT"));
+        context.err << QJsonDocument(json).toJson(QJsonDocument::Compact) << '\n';
+    } else {
         context.err << "tavern: " << message << '\n';
+    }
     context.err.flush();
-    return 130;
+    return stoppedOnRequest;
 }
+
+const QString installLeftAsItWas =
+    QStringLiteral("the game directory is as it was, and the next run continues where this one stopped");
 
 QString errorKindName(ErrorKind kind);
 
@@ -387,13 +417,15 @@ int runInstall(const CommandContext &context)
         return status;
     settings->dryRun = options->has(QStringLiteral("--dry-run"));
     CancelToken token;
-    const StopOnSignal stop(token);
+    StopOnSignal stop(token);
     settings->cancel = &token;
     Progress progress(context);
     settings->onEvent = [&progress](const InstallEvent &event) { progress(event); };
     const InstallOutcome outcome = installGame(*settings);
-    if (outcome.cancelled || token.cancelled())
-        return cancelled(context);
+    // A stop that came after the last step is too late to stop anything:
+    // the install is complete, and says so.
+    if (!outcome.ok() && (outcome.cancelled || token.cancelled()))
+        return stopped(context, stop.signal(), installLeftAsItWas);
     if (!outcome.ok())
         return failedWith(context, outcome.error, outcome.errorKind);
     QJsonObject json = reportJson(*outcome.report);
@@ -418,13 +450,13 @@ int runVerify(const CommandContext &context)
     settings.deep = options->has(QStringLiteral("--deep"));
     settings.repair = !options->has(QStringLiteral("--no-repair"));
     CancelToken token;
-    const StopOnSignal stop(token);
+    StopOnSignal stop(token);
     settings.install.cancel = &token;
     Progress progress(context);
     settings.install.onEvent = [&progress](const InstallEvent &event) { progress(event); };
     const VerifyOutcome outcome = verifyGame(settings);
-    if (outcome.cancelled || token.cancelled())
-        return cancelled(context);
+    if (!outcome.ok() && (outcome.cancelled || token.cancelled()))
+        return stopped(context, stop.signal(), installLeftAsItWas);
     if (!outcome.ok())
         return failedWith(context, outcome.error, outcome.errorKind);
     const VerifyReport &report = *outcome.report;
@@ -519,7 +551,15 @@ int runStatus(const CommandContext &context)
         for (const QString &url : options->all(QStringLiteral("--patch-url")))
             settings.network.patchService.append(QUrl(url));
     }
+    // The version check waits for the network; Ctrl+C ends it at once.
+    CancelToken token;
+    StopOnSignal stop(token);
+    settings.network.cancel = &token;
     const GameStatusReport report = checkGameStatus(settings);
+    // Stopped only if the stop cut the check short; an answer already in
+    // is reported as usual.
+    if (token.cancelled() && report.versionError)
+        return stopped(context, stop.signal(), QStringLiteral("nothing was changed"));
 
     QJsonObject json{{QStringLiteral("gameDir"), report.gameDir},
                      {QStringLiteral("installed"), report.installed()},

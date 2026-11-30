@@ -23,6 +23,7 @@
 #include <QProcess>
 #include <QRandomGenerator>
 #include <QTemporaryDir>
+#include <QThread>
 #include <QTimer>
 #include <QtTest>
 #include <QScopeGuard>
@@ -598,6 +599,10 @@ private slots:
     void interruptedUpdateKeepsThePreviousInstall();
     void killedCommandKeepsAWorkingInstall();
     void ctrlCCancelsCleanly();
+    void sigtermStopsAnInstallWithWholeJsonLines();
+    void ctrlCStopsARepairingVerify();
+    void secondSignalEndsTheProcessTheDefaultWay();
+    void ctrlCStopsTheStatusCheck();
     void cancelTokenStopsTheDownload();
     void recoveryRolls();
     void fallbackSwitchRollsBack();
@@ -1098,6 +1103,242 @@ void TestInstall::ctrlCCancelsCleanly()
     const CommandRun finished = runTavern(cliArguments(world));
     QVERIFY2(finished.exitCode == 0, qPrintable(finished.err));
     checkInstalledBuild(world, world.second);
+}
+
+namespace {
+
+// Trickles every archive of `build` that `earlier` (if any) lacks, so a
+// signal lands while one is in flight.
+void trickleArchives(World &world, const SyntheticBuild &build, const SyntheticBuild *earlier = nullptr)
+{
+    for (auto it = build.archives.cbegin(); it != build.archives.cend(); ++it)
+        if (!earlier || !earlier->archives.contains(it.key())) {
+            Script slow{.body = it.value()};
+            slow.trickleIntervalMs = 20;
+            slow.trickleBytes = 2048;
+            world.server.route(it.key(), slow);
+        }
+}
+
+// Every line is one whole JSON object; the objects.
+QList<QJsonObject> jsonLines(const QStringList &lines, bool *allWhole)
+{
+    QList<QJsonObject> objects;
+    *allWhole = true;
+    for (const QString &line : lines) {
+        QJsonParseError error{};
+        const QJsonDocument document = QJsonDocument::fromJson(line.toUtf8(), &error);
+        if (error.error != QJsonParseError::NoError || !document.isObject())
+            *allWhole = false;
+        objects.append(document.object());
+    }
+    return objects;
+}
+
+// The signals a process catches and has pending, from /proc/PID/status
+// (proc_pid_status(5)): SigCgt, ShdPnd and SigPnd as bit masks.
+struct SignalMasks {
+    bool read = false;
+    quint64 caught = 0;
+    quint64 pending = 0;
+    QChar state;
+};
+
+SignalMasks signalMasks(qint64 pid)
+{
+    SignalMasks masks;
+    QFile status(QStringLiteral("/proc/%1/status").arg(pid));
+    if (!status.open(QIODevice::ReadOnly))
+        return masks;
+    for (const QByteArray &line : status.readAll().split('\n')) {
+        const QByteArray value = line.mid(line.indexOf(':') + 1).trimmed();
+        if (line.startsWith("SigCgt:"))
+            masks.caught = value.toULongLong(nullptr, 16), masks.read = true;
+        else if (line.startsWith("ShdPnd:") || line.startsWith("SigPnd:"))
+            masks.pending |= value.toULongLong(nullptr, 16);
+        else if (line.startsWith("State:"))
+            masks.state = QChar::fromLatin1(value.at(0));
+    }
+    return masks;
+}
+
+// A home and XDG directories of the test's own, so the command run never
+// reads or writes the real user's settings.
+QProcessEnvironment isolated(const World &world)
+{
+    QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
+    const QString home = world.root.filePath(QStringLiteral("home"));
+    QDir().mkpath(home);
+    environment.insert(QStringLiteral("HOME"), home);
+    environment.insert(QStringLiteral("XDG_CONFIG_HOME"), home + QStringLiteral("/.config"));
+    environment.insert(QStringLiteral("XDG_DATA_HOME"), home + QStringLiteral("/.local/share"));
+    environment.insert(QStringLiteral("XDG_STATE_HOME"), home + QStringLiteral("/.local/state"));
+    environment.insert(QStringLiteral("XDG_CACHE_HOME"), home + QStringLiteral("/.cache"));
+    return environment;
+}
+
+constexpr quint64 bitOf(int signal)
+{
+    return quint64(1) << (signal - 1);
+}
+
+} // namespace
+
+void TestInstall::sigtermStopsAnInstallWithWholeJsonLines()
+{
+    // SIGTERM (what a service manager or `kill` sends) during an update's
+    // download: the same clean stop as Ctrl+C, said to be a stop on
+    // request, and with --json every line on both outputs a whole object.
+    World world;
+    VERIFY_INSTALLED(installGame(world.settings()));
+    serveBuild(world.server, world.second);
+    trickleArchives(world, world.second, &world.first);
+    QStringList arguments = cliArguments(world);
+    arguments << QStringLiteral("--json");
+    const CommandRun stopped = runTavern(arguments, isolated(world),
+                                         [](const QString &line) { return line.contains(QLatin1String("\"phase\":\"fetch\"")); }, SIGTERM);
+    QCOMPARE(stopped.crashed, false);
+    QCOMPARE(stopped.exitCode, 130);
+    bool whole = false;
+    (void)jsonLines(stopped.out, &whole);
+    QVERIFY2(whole, qPrintable(stopped.out.join(u'\n')));
+    const QList<QJsonObject> errors = jsonLines(stopped.err.split(u'\n', Qt::SkipEmptyParts), &whole);
+    QVERIFY2(whole && errors.size() == 1, qPrintable(stopped.err));
+    const QJsonObject error = errors.front();
+    QCOMPARE(error.value(QLatin1String("kind")).toString(), QStringLiteral("cancelled"));
+    QCOMPARE(error.value(QLatin1String("signal")).toString(), QStringLiteral("SIGTERM"));
+    QCOMPARE(error.value(QLatin1String("cancelled")).toBool(), true);
+    QVERIFY2(error.value(QLatin1String("error")).toString().startsWith(QLatin1String("stopped on request (SIGTERM); the game directory is as it was")),
+             qPrintable(stopped.err));
+    // On disk: the previous build whole, the staged one kept for the next run.
+    checkInstalledBuild(world, world.first);
+    QVERIFY(QFileInfo::exists(world.side() + QStringLiteral("/next/.tavern/staging.json")));
+    serveBuild(world.server, world.second);
+    const CommandRun finished = runTavern(cliArguments(world), isolated(world));
+    QVERIFY2(finished.exitCode == 0, qPrintable(finished.err));
+    checkInstalledBuild(world, world.second);
+    QVERIFY(!QFileInfo::exists(world.side()));
+}
+
+void TestInstall::ctrlCStopsARepairingVerify()
+{
+    // A verify that found a missing file and downloads it again: Ctrl+C
+    // while that download runs stops it; the directory is as it was before
+    // the verify, the lock is released, and the next verify repairs it.
+    World world;
+    VERIFY_INSTALLED(installGame(world.settings()));
+    const QString victim = world.game() + QStringLiteral("/Data/OSX/cards0.unity3d");
+    QVERIFY(QFile::remove(victim));
+    const QStringList before = treeOf(world.game());
+    trickleArchives(world, world.first);
+    const CommandRun stopped = runTavern(cliArguments(world, QStringLiteral("verify")), isolated(world),
+                                         [](const QString &line) { return line.startsWith(QLatin1String("fetch: ")); });
+    QCOMPARE(stopped.crashed, false);
+    QCOMPARE(stopped.exitCode, 130);
+    QVERIFY2(stopped.err.contains(QLatin1String("tavern: stopped on request (Ctrl+C); the game directory is as it was, and the next run "
+                                                "continues where this one stopped")),
+             qPrintable(stopped.err));
+    QCOMPARE(treeOf(world.game()), before);
+    QVERIFY(!QFileInfo::exists(victim));
+    serveBuild(world.server, world.first);
+    const CommandRun repaired = runTavern(cliArguments(world, QStringLiteral("verify")), isolated(world));
+    QVERIFY2(repaired.exitCode == 0, qPrintable(repaired.err));
+    checkInstalledBuild(world, world.first);
+}
+
+void TestInstall::secondSignalEndsTheProcessTheDefaultWay()
+{
+    // The first SIGINT's delivery puts the default action back
+    // (SA_RESETHAND), so a second one, sent while the first is being
+    // handled, ends the process as SIGINT does. To send it at that moment
+    // for sure, the process is stopped (SIGSTOP) right after the first and
+    // /proc shows that the first was delivered: SIGINT no longer caught
+    // and no longer pending. Then the second, and SIGCONT. A delivery the
+    // stop beat (another thread took SIGSTOP first) is let go and the
+    // round tried again.
+    World world;
+    trickleArchives(world, world.first);
+    bool proven = false;
+    for (int round = 0; round < 5 && !proven; ++round) {
+        QProcess process;
+        process.setProcessEnvironment(isolated(world));
+        process.setProcessChannelMode(QProcess::SeparateChannels);
+        process.start(QStringLiteral(TAVERN_BINARY), cliArguments(world) << QStringLiteral("--json"));
+        QVERIFY(process.waitForStarted(10000));
+        QByteArray out;
+        QElapsedTimer clock;
+        clock.start();
+        // The test server answers from this thread's event loop.
+        while (!out.contains("\"phase\":\"fetch\"") && clock.elapsed() < 30000 && process.state() == QProcess::Running) {
+            QTest::qWait(10);
+            out += process.readAllStandardOutput();
+        }
+        QVERIFY2(out.contains("\"phase\":\"fetch\""), out.constData());
+        const auto pid = pid_t(process.processId());
+        QVERIFY(signalMasks(pid).caught & bitOf(SIGINT));
+        ::kill(pid, SIGINT);
+        ::kill(pid, SIGSTOP);
+        SignalMasks masks;
+        for (clock.restart(); clock.elapsed() < 5000; QThread::msleep(1)) {
+            masks = signalMasks(pid);
+            if (masks.state == u'T' || masks.state == u't')
+                break;
+        }
+        QVERIFY2(masks.read, "no /proc status");
+        if (masks.pending & bitOf(SIGINT)) {
+            ::kill(pid, SIGCONT);
+            QTRY_VERIFY_WITH_TIMEOUT(process.state() == QProcess::NotRunning, 30000);
+            QCOMPARE(process.exitCode(), 130);
+            qInfo("round %d: the stop came before the first SIGINT was delivered; again", round + 1);
+            continue;
+        }
+        // Delivered (no longer pending): its handler must be gone already.
+        const bool stillCaught = masks.caught & bitOf(SIGINT);
+        ::kill(pid, stillCaught ? SIGKILL : SIGINT);
+        ::kill(pid, SIGCONT);
+        QTRY_VERIFY_WITH_TIMEOUT(process.state() == QProcess::NotRunning, 30000);
+        QVERIFY2(!stillCaught, "SIGINT is still caught after its first delivery, so a second one would not end the process");
+        QCOMPARE(process.exitStatus(), QProcess::CrashExit);
+        QCOMPARE(process.exitCode(), SIGINT);
+        proven = true;
+    }
+    QVERIFY2(proven, "the first SIGINT was never delivered before the stop in five rounds");
+    // Like SIGKILL: nothing half done, and the next run finishes.
+    QVERIFY(!QFileInfo::exists(world.game()) || readInstallState(world.game())->has_value());
+    serveBuild(world.server, world.first);
+    const CommandRun finished = runTavern(cliArguments(world), isolated(world));
+    QVERIFY2(finished.exitCode == 0, qPrintable(finished.err));
+    checkInstalledBuild(world, world.first);
+}
+
+void TestInstall::ctrlCStopsTheStatusCheck()
+{
+    // The version check of `status` waits for a patch service that does
+    // not answer; Ctrl+C ends it at once, as a stop on request.
+    World world;
+    world.server.route("/hsb/versions", Script{.body = "x", .headerDelayMs = 60000});
+    QProcess process;
+    process.setProcessEnvironment(isolated(world));
+    process.start(QStringLiteral(TAVERN_BINARY), {QStringLiteral("status"), QStringLiteral("--game-dir"), world.game(),
+                                                  QStringLiteral("--patch-url"), world.server.base().toString(), QStringLiteral("--json")});
+    QVERIFY(process.waitForStarted(10000));
+    QElapsedTimer clock;
+    clock.start();
+    while (world.server.hitCount("/hsb/versions") == 0 && clock.elapsed() < 10000)
+        QTest::qWait(10);
+    QCOMPARE(world.server.hitCount("/hsb/versions"), 1);
+    ::kill(pid_t(process.processId()), SIGINT);
+    clock.restart();
+    while (process.state() != QProcess::NotRunning && clock.elapsed() < 10000)
+        QTest::qWait(10);
+    QCOMPARE(process.state(), QProcess::NotRunning);
+    qInfo("status stopped %lld ms after Ctrl+C", clock.elapsed());
+    QCOMPARE(process.exitStatus(), QProcess::NormalExit);
+    QCOMPARE(process.exitCode(), 130);
+    QCOMPARE(process.readAllStandardOutput(), QByteArray());
+    const QJsonObject error = QJsonDocument::fromJson(process.readAllStandardError()).object();
+    QCOMPARE(error.value(QLatin1String("signal")).toString(), QStringLiteral("SIGINT"));
+    QCOMPARE(error.value(QLatin1String("error")).toString(), QStringLiteral("stopped on request (Ctrl+C); nothing was changed"));
 }
 
 void TestInstall::cancelTokenStopsTheDownload()

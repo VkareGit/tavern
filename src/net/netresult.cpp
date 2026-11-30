@@ -11,6 +11,7 @@ Disposition dispositionOf(NetError kind)
     // connection is the usual cause.
     case NetError::Timeout:
     case NetError::Stalled:
+    case NetError::TooSlow:
     case NetError::Network:
     case NetError::ServerError:
     case NetError::LengthMismatch:
@@ -39,6 +40,7 @@ bool demotesHost(NetError kind)
     switch (kind) {
     case NetError::Timeout:
     case NetError::Stalled:
+    case NetError::TooSlow:
     case NetError::Network:
     case NetError::ServerError:
     case NetError::LengthMismatch:
@@ -64,6 +66,7 @@ QString nameOf(NetError kind)
     case NetError::None: return QStringLiteral("ok");
     case NetError::Timeout: return QStringLiteral("timeout");
     case NetError::Stalled: return QStringLiteral("stalled");
+    case NetError::TooSlow: return QStringLiteral("too-slow");
     case NetError::Network: return QStringLiteral("network");
     case NetError::ServerError: return QStringLiteral("server-error");
     case NetError::NotFound: return QStringLiteral("not-found");

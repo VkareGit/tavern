@@ -140,7 +140,7 @@ Error netError(const net::Outcome &outcome, const QString &what)
         kind = ErrorKind::TooLarge;
     else if (outcome.error == net::NetError::Mismatch || outcome.error == net::NetError::LengthMismatch)
         kind = ErrorKind::Mismatch;
-    else if (outcome.error == net::NetError::Timeout || outcome.error == net::NetError::Stalled
+    else if (outcome.error == net::NetError::Timeout || outcome.error == net::NetError::Stalled || outcome.error == net::NetError::TooSlow
              || outcome.error == net::NetError::Network || outcome.error == net::NetError::ServerError)
         kind = ErrorKind::Network;
     return makeError(kind, QStringLiteral("%1: %2 (%3)").arg(what, outcome.message, net::nameOf(outcome.error)));

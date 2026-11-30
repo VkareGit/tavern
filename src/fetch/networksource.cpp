@@ -24,6 +24,7 @@ Error fromOutcome(const net::Outcome &outcome, const QString &what)
     case net::NetError::InvalidRequest: kind = ErrorKind::Malformed; break;
     case net::NetError::Timeout:
     case net::NetError::Stalled:
+    case net::NetError::TooSlow:
     case net::NetError::Network:
     case net::NetError::ServerError:
     case net::NetError::Cancelled: kind = ErrorKind::Network; break;
@@ -276,6 +277,8 @@ public:
         refund();
         m_inner->abort();
     }
+    // The bytes kept stay charged: they are still held.
+    bool resume(qint64 offset) override { return m_charged == offset && m_inner->resume(offset); }
 
 private:
     void refund()

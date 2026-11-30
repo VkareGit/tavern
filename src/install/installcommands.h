@@ -10,7 +10,8 @@
 // output are the project's own design (tasks 26 and 28), in the shape of the
 // engine's commands (src/engine/commandline.h); what they do is installer.h
 // and gamestatus.h, and Ctrl+C reaches them by Qt's pattern for Unix signals
-// (https://doc.qt.io/qt-6/unix-signals.html), see canceltoken.h.
+// (https://doc.qt.io/qt-6/unix-signals.html) with signal-safety(7) for the
+// handler, see canceltoken.h.
 //
 //   tavern install [--game-dir DIR] [--store DIR] [--region eu] [--locale enUS]
 //                  [--stand-ins DIR] [--parallel N] [--dry-run] [--json]
@@ -48,9 +49,18 @@
 // built stand-ins do not cover the build, or the engine's error kind.
 //
 // Exit status: 0 done; 1 failed (or, verify --no-repair, a problem found);
-// 130 cancelled by Ctrl+C or SIGTERM (the transaction stops cleanly; the
-// game directory is as it was and the next run resumes). A second Ctrl+C
-// kills the process at once, which is just as safe.
+// 130 stopped on request by Ctrl+C (SIGINT) or SIGTERM, for install,
+// verify and status alike (task 61): every request is cancelled through
+// the command's cancel token, the transaction stops cleanly, the game
+// directory is as it was and the next run continues where this one
+// stopped. The message on standard error says so ("stopped on request
+// (Ctrl+C); ..."); with --json it is one object, {"error": ..., "kind":
+// "cancelled", "cancelled": true, "signal": "SIGINT" or "SIGTERM"}, and
+// every line before it on standard output is a whole JSON object. A stop
+// that arrives after the last step changes nothing: the command reports
+// what it finished, with status 0. A second signal while the first is
+// handled ends the process the default way at once, which the transaction
+// survives as it survives SIGKILL (the kill test).
 
 #include <span>
 

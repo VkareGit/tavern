@@ -276,6 +276,12 @@ private slots:
     void theIndexBudgetIsChargedWhileTheBytesArrive();
     void theIndexBudgetsHoldBeforeAnythingIsReadOrKept();
     void theVersionTablesComeOverHttps();
+    // Task 60: a broken body resumes into the same sink.
+    void brokenLooseObjectResumes_data();
+    void brokenLooseObjectResumes();
+    void brokenSpanResumesInAMemberAndInAGap_data();
+    void brokenSpanResumesInAMemberAndInAGap();
+    void brokenIndexResumesWithinItsBudget();
 
 private:
     std::unique_ptr<QTemporaryDir> m_dir;
@@ -796,6 +802,142 @@ void TestFetch::theIndexBudgetsHoldBeforeAnythingIsReadOrKept()
     const long grownKiB = after.ru_maxrss - before.ru_maxrss;
     QVERIFY2(grownKiB < 128 * 1024, qPrintable(QStringLiteral("the stored index was read: the peak grew by %1 KiB").arg(grownKiB)));
     QVERIFY(QFile::remove(stored));
+}
+
+namespace {
+
+QList<test::Hit> rangedHits(const TestServer &server, const QByteArray &path)
+{
+    QList<test::Hit> found;
+    for (const test::Hit &hit : server.hits(path))
+        if (!hit.range.isEmpty())
+            found.append(hit);
+    return found;
+}
+
+} // namespace
+
+void TestFetch::brokenLooseObjectResumes_data()
+{
+    QTest::addColumn<qint64>("breakAt");
+    QTest::newRow("in the BLTE header") << qint64(30);
+    QTest::newRow("inside a stored chunk") << qint64(5000);
+    QTest::newRow("inside a zlib chunk") << qint64(20000);
+    QTest::newRow("one byte short") << qint64(-1);
+}
+
+void TestFetch::brokenLooseObjectResumes()
+{
+    // The decoder and the store's writer are kept across the break and the
+    // next bytes continue them; the content key the store proves is the
+    // same as for a download in one piece.
+    QFETCH(qint64, breakAt);
+    const Synthetic object = makeObject(100000, 60);
+    if (breakAt < 0)
+        breakAt = object.encoded.size() - 1;
+    const QByteArray path = loosePath(object.request.encodingKey);
+    const Script whole{.body = object.encoded, .etag = "\"loose\""};
+    Script broken = whole;
+    broken.sendBytes = breakAt;
+    m_server->route(path, QByteArray(), QList<Script>{broken, whole});
+    m_server->route(path, whole);
+    net::Settings settings = quick();
+    settings.resumeMinBytes = 1;
+    net::Downloader downloader({m_server->base()}, settings);
+    const FetchReport report = fetchContent(downloader, *m_store, {FetchItem{object.request, {}}}, fetchOptions());
+    QVERIFY2(report.ok(), qPrintable(report.failures.isEmpty() ? QString() : report.failures.front().message));
+    QCOMPARE(*m_store->read(StoreArea::Content, object.request.contentKey), object.content);
+    const QList<test::Hit> resumed = rangedHits(*m_server, path);
+    QCOMPARE(resumed.size(), 1);
+    QCOMPARE(resumed[0].range, "bytes=" + QByteArray::number(breakAt) + '-' + QByteArray::number(object.encoded.size() - 1));
+    // Every byte received once: the break and the rest.
+    QCOMPARE(report.progress.bytesReceived, qint64(object.encoded.size()));
+    QCOMPARE(filesUnder(storeRoot() + QStringLiteral("/tmp")), 0);
+}
+
+void TestFetch::brokenSpanResumesInAMemberAndInAGap_data()
+{
+    QTest::addColumn<int>("member");
+    QTest::addColumn<qint64>("into");
+    // Bytes into the member (its size or more: into the gap after it).
+    QTest::newRow("inside the first member") << 0 << qint64(100);
+    QTest::newRow("inside a middle member") << 4 << qint64(777);
+    QTest::newRow("at a member's end") << 5 << qint64(0);
+    QTest::newRow("inside a gap") << 6 << qint64(-150);
+    QTest::newRow("inside the last member") << 11 << qint64(1);
+}
+
+void TestFetch::brokenSpanResumesInAMemberAndInAGap()
+{
+    // Twelve members 200 bytes apart, fetched as one coalesced range that
+    // starts inside the archive; the range breaks inside a member, at a
+    // member's end or in a gap. The rest is asked for from the archive
+    // offset of the next byte, members stored before the break are not
+    // written again, and every object comes out with its content key.
+    QFETCH(int, member);
+    QFETCH(qint64, into);
+    Archive archive = makeArchive(12, 200, 61);
+    // Something before the first member, so the span is a range of a range.
+    const QByteArray lead(5000, '\x11');
+    archive.body.prepend(lead);
+    for (FetchItem &item : archive.items)
+        item.archive->offset += quint64(lead.size());
+    const ArchiveLocation &at = *archive.items.at(member).archive;
+    const qint64 spanStart = qint64(archive.items.front().archive->offset);
+    const qint64 spanEnd = qint64(archive.items.back().archive->offset + archive.items.back().archive->size);
+    const qint64 breakAt = into >= 0 ? qint64(at.offset) - spanStart + into : qint64(at.offset - quint64(spanStart) + at.size) - into;
+    const QByteArray first = "bytes=" + QByteArray::number(spanStart) + '-' + QByteArray::number(spanEnd - 1);
+    const QByteArray path = archivePath(archive.name);
+    const Script whole{.body = archive.body, .etag = "\"archive\""};
+    Script broken = whole;
+    broken.sendBytes = breakAt;
+    m_server->route(path, first, QList<Script>{broken, whole});
+    m_server->route(path, whole);
+    net::Settings settings = quick(1);
+    settings.resumeMinBytes = 1;
+    net::Downloader downloader({m_server->base()}, settings);
+    FetchOptions options = fetchOptions(1024);
+    options.maxSpanBytes = 1 << 20;
+    const FetchReport report = fetchContent(downloader, *m_store, archive.items, options);
+    QVERIFY2(report.ok(), qPrintable(report.failures.isEmpty() ? QString() : report.failures.front().message));
+    QCOMPARE(report.requests, qint64(1));
+    for (const Synthetic &object : std::as_const(archive.objects))
+        QCOMPARE(md5Of(*m_store->read(StoreArea::Content, object.request.contentKey)), object.request.contentKey);
+    const QList<test::Hit> hits = m_server->hits(path);
+    QCOMPARE(hits.front().range, first);
+    QCOMPARE(hits.back().range, "bytes=" + QByteArray::number(spanStart + breakAt) + '-' + QByteArray::number(spanEnd - 1));
+    QCOMPARE(hits.back().ifRange, QByteArray("\"archive\""));
+    QCOMPARE(report.progress.filesDone, qint64(12));
+    QCOMPARE(filesUnder(storeRoot() + QStringLiteral("/tmp")), 0);
+}
+
+void TestFetch::brokenIndexResumesWithinItsBudget()
+{
+    // The budgeted index sink keeps what it was charged across the break,
+    // and charges only the rest: a budget of exactly the index's size
+    // holds, which a second charge for the resumed bytes would not.
+    serveRecording(*m_server);
+    const Md5 archive = *md5FromHex(u"76ac32f6a96482834d4b2e5e55a117cd");
+    const QByteArray path = "/tpr/hs/data/76/ac/76ac32f6a96482834d4b2e5e55a117cd.index";
+    const QByteArray index = recordedFile(QStringLiteral("76ac32f6a96482834d4b2e5e55a117cd.index"));
+    QCOMPARE(index.size(), qsizetype(45348));
+    const Script whole{.body = index, .lastModified = "Thu, 21 May 2026 15:25:54 GMT", .date = "Mon, 30 Nov 2026 07:29:20 GMT"};
+    Script broken = whole;
+    broken.sendBytes = 20000;
+    m_server->route(path, QByteArray(), QList<Script>{broken, whole});
+    m_server->route(path, whole);
+    NetworkSourceOptions options = optionsFor(*m_server);
+    options.settings.resumeMinBytes = 1;
+    options.maxIndexBytesTotal = index.size();
+    NetworkSource network(options, &*m_store);
+    const auto located = network.locateArchives({archive});
+    VERIFY_OK(located);
+    QVERIFY(located->entryCount() > 0);
+    const QList<test::Hit> resumed = rangedHits(*m_server, path);
+    QCOMPARE(resumed.size(), 1);
+    QCOMPARE(resumed[0].range, QByteArray("bytes=20000-45347"));
+    QCOMPARE(resumed[0].ifRange, QByteArray("Thu, 21 May 2026 15:25:54 GMT"));
+    QCOMPARE(*m_store->read(StoreArea::Index, archive), index);
 }
 
 QTEST_GUILESS_MAIN(TestFetch)

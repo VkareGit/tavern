@@ -7,13 +7,22 @@
 // Why it exists: in the earlier launcher a hung connection could stop an
 // install for good and Stop did nothing (task 22). Here no wait is unbounded:
 //
-//   - every attempt has a connect timer (lookup, connect, request sent) and a
-//     stall timer (no byte for stallTimeout, restarted by every byte), and the
-//     body is capped, so even a server that sends one byte just before each
-//     stall deadline is cut off after connectTimeout + cap * stallTimeout;
-//     a silent or dead one after connectTimeout or stallTimeout;
-//   - the number of attempts is at most 1 + retries + number of mirrors, and
-//     every pause between them is at most maxRetryDelay;
+//   - every attempt has a connect timer (lookup, connect, request sent), a
+//     stall timer (no byte for stallTimeout, restarted by every byte) and a
+//     speed floor (an average over minSpeedWindow, task 59), and the body is
+//     capped: a silent or dead server is cut off after connectTimeout or
+//     stallTimeout, one that sends a byte just before each stall deadline
+//     after connectTimeout + stallTimeout + minSpeedWindow (and a tick of
+//     the floor's clock), and one that keeps exactly to the floor after
+//     body / floor at most (4 MB at 1 000 B/s: 70 minutes);
+//   - the number of attempts is at most 2 + retries + number of mirrors
+//     (the one extra: a resumed answer that is not the rest of the same
+//     object starts the body again once), and every pause between them is
+//     at most maxRetryDelay;
+//   - a broken connection after resumeMinBytes of the body is continued
+//     from the next byte by the retry (task 60), so a slow line that breaks
+//     now and then still finishes a large body; what is glued is the same
+//     object or it is not glued (request.h, resumeMinBytes);
 //   - cancel() ends a request (queued, waiting for a retry, or in flight) at
 //     once; finished() follows on the next turn of the event loop.
 //
@@ -33,13 +42,16 @@
 // host), and Qt's QNetworkAccessManager documentation. The timeouts, the
 // retry limits and the cancel behaviour are the project's own design for
 // task 22 ("Klient HTTP z limitami czasu, ponawianiem, zakresami i
-// anulowaniem"), checked by tests/net against a local server
-// (tests/net/testserver.cpp), never the network.
+// anulowaniem"), the speed floor and resuming for tasks 59 and 60 with
+// RFC 9110 sections 13.1.5 (If-Range) and 8.8 (validators); all of it is
+// checked by tests/net against a local server (tests/net/testserver.cpp),
+// never the network.
 
 #include "mirrorlist.h"
 #include "netresult.h"
 #include "request.h"
 
+#include <QElapsedTimer>
 #include <QObject>
 
 #include <deque>
@@ -48,6 +60,7 @@
 #include <vector>
 
 class QNetworkAccessManager;
+class QTimer;
 
 namespace tavern::net {
 
@@ -78,9 +91,9 @@ public:
     QList<QUrl> mirrorOrder() const { return m_mirrors.orderedBases(); }
 
 signals:
-    // Bytes received so far in the current attempt, and the length expected
-    // (range length, expected size or Content-Length), or -1 if unknown.
-    // A retry starts again from 0.
+    // Bytes of the body kept so far, and the length expected (range length,
+    // expected size or Content-Length), or -1 if unknown. A retry that
+    // resumes goes on from the bytes kept; one that starts again, from 0.
     void progress(tavern::net::RequestId id, qint64 received, qint64 total);
     void finished(tavern::net::RequestId id, const tavern::net::Outcome &outcome);
 
@@ -99,9 +112,18 @@ private:
     bool checkHeaders(Job &job);
     bool readBody(Job &job);
     void reportProgress(Job &job, bool force);
+    void onSpeedTick();
     void failAttempt(Job &job, NetError kind, const QString &message);
+    void restartFromZero(Job &job, const QString &message);
+    bool worthResuming(const Job &job, NetError kind) const;
     void succeed(Job &job);
-    void discardAttempt(Job &job);
+    // Ends the attempt in flight, if any; and unless the body is kept for
+    // the next attempt, drops it too.
+    void discardAttempt(Job &job, bool keepBody = false);
+    // The body kept: dropped (the sink aborted, the file removed), or
+    // started anew for an attempt from the first byte.
+    void dropBody(Job &job);
+    NetError startBody(Job &job, QString &message);
     void finishJob(RequestId id, Outcome outcome);
     void finishLater(RequestId id, Outcome outcome);
     Outcome failureOutcome(const Job &job) const;
@@ -114,6 +136,10 @@ private:
     std::deque<RequestId> m_queue;
     RequestId m_nextId = 1;
     bool m_pumpScheduled = false;
+    // The speed floor's clock: runs while a body arrives.
+    QElapsedTimer m_clock;
+    QTimer *m_speedTimer = nullptr;
+    qint64 m_lastTick = -1;
 };
 
 } // namespace tavern::net

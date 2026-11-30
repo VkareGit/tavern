@@ -33,6 +33,10 @@ enum class NetError : quint8 {
     // After the request was sent, no byte (header or body) arrived for the
     // stall timeout.
     Stalled,
+    // The body arrived, but slower than the speed floor over a whole window
+    // (Settings::minLineSpeed): a server that trickles just enough to keep
+    // the stall timer from firing.
+    TooSlow,
     // The connection failed or broke: refused, reset, closed early, garbage
     // instead of HTTP.
     Network,

@@ -4,7 +4,9 @@
 // A local HTTP/1.1 server for the download tests, on 127.0.0.1 only, that
 // answers each path from a script: the right answer, or one of the ways a
 // CDN host goes wrong (silence, a dropped connection, wrong lengths, an
-// ignored Range header, error statuses, an endless body, a slow trickle).
+// ignored Range header, error statuses, an endless body, a slow trickle,
+// validators and If-Range as RFC 9110 13.1.5 has a server answer it, or a
+// server that ignores If-Range).
 // It runs in the test's own thread; the Downloader's network work runs in
 // Qt's network thread, so the two never wait on each other.
 
@@ -55,11 +57,23 @@ struct Script {
     int trickleIntervalMs = 0;
     qint64 trickleBytes = 1;
     QList<QPair<QByteArray, QByteArray>> headers{};
+    // Sent as ETag, Last-Modified and Date when not empty. A ranged request
+    // with If-Range gets its range only when If-Range equals the ETag (a
+    // strong one) or the Last-Modified, and the whole body with 200
+    // otherwise; unless honourIfRange is false, a server that ignores the
+    // header and slices whatever it has.
+    QByteArray etag{};
+    QByteArray lastModified{};
+    QByteArray date{};
+    bool honourIfRange = true;
+    // With a trickle: the first burstBytes of the body go at once.
+    qint64 burstBytes = 0;
 };
 
 struct Hit {
     QByteArray path;
     QByteArray range;
+    QByteArray ifRange;
     // Milliseconds since the server started, when the request arrived.
     qint64 atMs = 0;
 };
@@ -77,6 +91,13 @@ public:
     // The nth request to `path` gets sequence[n]; the last one repeats.
     void route(const QByteArray &path, QList<Script> sequence);
     void route(const QByteArray &path, Script script) { route(path, QList<Script>{std::move(script)}); }
+    // The same for the requests to `path` whose Range header is exactly
+    // `range` (empty: those without one), before the route for the path.
+    // Qt sometimes sends a request again by itself on a new connection
+    // when the server closes one early (measured: the same GET twice, 2 ms
+    // apart); routes by Range keep such a copy from using up the answer
+    // meant for the next step of a test.
+    void route(const QByteArray &path, const QByteArray &range, QList<Script> sequence);
 
     QList<Hit> hits(const QByteArray &path) const;
     int hitCount(const QByteArray &path) const { return int(hits(path).size()); }
@@ -91,7 +112,7 @@ private:
     struct Connection;
     void onNewConnection();
     void onReadyRead(QTcpSocket *socket);
-    void respond(QTcpSocket *socket, const Script &script, const QByteArray &range);
+    void respond(QTcpSocket *socket, const Script &script, const QByteArray &range, const QByteArray &ifRange);
     void writeBody(QTcpSocket *socket, QByteArray payload, const Script &script);
     void finish(QTcpSocket *socket, const Script &script);
 

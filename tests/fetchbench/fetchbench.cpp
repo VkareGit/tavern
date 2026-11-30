@@ -15,7 +15,10 @@
 //       The one real-network smoke check: the two recorded archive indexes
 //       (74 KB) and the three recorded sample objects (2.1 MB) from
 //       Blizzard's CDN through NetworkSource and ContentFetcher, each
-//       compared with the content key in fixtures/.../index.json.
+//       compared with the content key in fixtures/.../index.json. It also
+//       prints every CDN request's attempts and its body's speed from the
+//       first byte, against the speed floor (task 59, net/request.h), so a
+//       floor that cut a working line would show as a retry here.
 
 #include <QCoreApplication>
 #include <QElapsedTimer>
@@ -29,6 +32,7 @@
 #include <zlib.h>
 
 #include <csignal>
+#include <map>
 #include <cstdio>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -291,7 +295,31 @@ int runReal(const QStringList &arguments, int &argc, char **argv)
     options.region = QStringLiteral("eu");
     options.cdnMirrors = {QUrl(QStringLiteral("http://level3.blizzard.com")), QUrl(QStringLiteral("http://eu.cdn.blizzard.com"))};
     options.cdnPath = index.value(QLatin1String("cdn_path")).toString();
+    // Every progress signal, so the first byte of each body is timed.
+    options.settings.progressInterval = std::chrono::milliseconds(0);
     NetworkSource network(options, &*store);
+    // Every CDN request as it ends: its attempts, its history, and how long
+    // its body took from the first byte (what the speed floor judges).
+    struct Ended {
+        qint64 bytes = 0;
+        qint64 bodyMs = 0;
+        int attempts = 0;
+        QStringList history;
+    };
+    QList<Ended> ended;
+    QElapsedTimer clock;
+    clock.start();
+    std::map<net::RequestId, qint64> firstByte;
+    net::Downloader *cdn = *network.cdnDownloader();
+    QObject::connect(cdn, &net::Downloader::progress, cdn, [&](net::RequestId id, qint64 received, qint64) {
+        if (received > 0 && !firstByte.count(id))
+            firstByte[id] = clock.elapsed();
+    });
+    QObject::connect(cdn, &net::Downloader::finished, cdn, [&](net::RequestId id, const net::Outcome &outcome) {
+        const auto first = firstByte.find(id);
+        ended.append(Ended{outcome.size, first == firstByte.end() ? 0 : clock.elapsed() - first->second, outcome.attempts,
+                           outcome.history});
+    });
     QList<Md5> archives;
     QList<ObjectRequest> objects;
     QList<QString> paths;
@@ -330,6 +358,23 @@ int runReal(const QStringList &arguments, int &argc, char **argv)
     std::printf("network requests: %lld for metadata, %lld for content; %lld body bytes received\n",
                 static_cast<long long>(network.networkRequests()), static_cast<long long>(result.requests),
                 static_cast<long long>(result.progress.bytesReceived));
+    const net::Settings &settings = cdn->settings();
+    const qint64 floor = settings.minLineSpeed / std::max(settings.parallel, 8);
+    int retried = 0;
+    for (const Ended &request : std::as_const(ended)) {
+        // Bodies that took under 50 ms say nothing about speed.
+        const double speed = request.bodyMs >= 50 ? double(request.bytes) * 1000.0 / double(request.bodyMs) : 0.0;
+        std::printf("cdn request: %lld bytes, body %lld ms%s, %d attempt(s)\n", static_cast<long long>(request.bytes),
+                    static_cast<long long>(request.bodyMs), speed > 0 ? qPrintable(QStringLiteral(" (%1 B/s)").arg(qint64(speed))) : "",
+                    request.attempts);
+        if (request.attempts > 1)
+            ++retried;
+        for (const QString &line : request.history)
+            std::printf("  %s\n", qPrintable(line));
+    }
+    std::printf("speed floor: %lld B/s per request over %lld ms (parallel %d); %lld CDN requests, %d retried\n",
+                static_cast<long long>(floor), static_cast<long long>(settings.minSpeedWindow.count()), settings.parallel,
+                static_cast<long long>(ended.size()), retried);
     return report("real", result, statusField("VmRSS:"));
 }
 

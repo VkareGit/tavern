@@ -16,11 +16,18 @@
 
 #include <algorithm>
 #include <cmath>
+#include <deque>
 #include <limits>
+#include <utility>
 
 namespace tavern::net {
 
 BodySink::~BodySink() = default;
+
+bool BodySink::resume(qint64)
+{
+    return false;
+}
 
 namespace {
 
@@ -45,6 +52,13 @@ QString bytes(qint64 count) { return QString::number(count) + QLatin1String(" by
 
 QString millis(std::chrono::milliseconds duration) { return QString::number(duration.count()) + QLatin1String(" ms"); }
 
+// The speed floor's clock: at least 30 ticks per window, so the window it
+// judges is at most a thirtieth longer than set, and at most one a second.
+std::chrono::milliseconds speedTick(std::chrono::milliseconds window)
+{
+    return std::clamp(window / 30, std::chrono::milliseconds(20), std::chrono::milliseconds(1000));
+}
+
 void requireOwnThread(const QObject *object)
 {
     // Every member touches Qt network objects that belong to this thread;
@@ -57,22 +71,26 @@ void requireOwnThread(const QObject *object)
 
 struct Downloader::Attempt {
     int mirror = -1;
-    // The request's sink has begun this attempt and not ended it.
-    bool sinkActive = false;
     QUrl url;
     QNetworkReply *reply = nullptr;
     TimerPtr connectTimer;
     TimerPtr stallTimer;
-    std::unique_ptr<QSaveFile> file;
-    QByteArray memory;
-    QCryptographicHash md5{QCryptographicHash::Md5};
-    qint64 received = 0;
-    // The exact body length this attempt must deliver, or -1 if only the cap
-    // bounds it (no range, no expected size, no Content-Length).
+    // The byte of the body this attempt starts at: 0, or what an earlier
+    // attempt kept when this one resumes.
+    qint64 start = 0;
+    // The exact body length the request must deliver in all (not only this
+    // attempt), or -1 if only the cap bounds it (no range, no expected size,
+    // no Content-Length).
     qint64 expected = -1;
     bool headersChecked = false;
     int httpStatus = 0;
+    // The attempt failed because the connection broke, not because of what
+    // the server sent: the bytes kept so far are good and may be resumed.
+    bool cut = false;
     QElapsedTimer sinceProgress;
+    // The speed floor's samples (Downloader clock ms, body bytes), oldest
+    // first, taken from the headers on.
+    std::deque<std::pair<qint64, qint64>> samples;
 };
 
 struct Downloader::Job {
@@ -91,6 +109,29 @@ struct Downloader::Job {
     QString lastMessage;
     QUrl lastUrl;
     int lastStatus = 0;
+
+    // The body as kept so far: by the attempt in flight, or, between a
+    // broken attempt and the one that resumes it, what that one continues.
+    std::unique_ptr<QSaveFile> file;
+    QByteArray memory;
+    QCryptographicHash md5{QCryptographicHash::Md5};
+    // The request's sink has begun the body and not ended or aborted it.
+    bool sinkActive = false;
+    qint64 received = 0;
+    // What is known of the object, from the attempt that started the body
+    // kept: the body's whole length (-1 unknown), the object's complete
+    // length (Content-Range, or Content-Length of a 200; -1 unknown), and
+    // its validators.
+    qint64 length = -1;
+    qint64 complete = -1;
+    QByteArray etag;
+    int etagMirror = -1;
+    QByteArray lastModified;
+    // The next attempt continues the body kept.
+    bool resumeNext = false;
+    // A resumed answer was not the rest of the same object: from now on
+    // every attempt starts from the first byte.
+    bool resumeOff = false;
 };
 
 // One request at a time per slot, each with its own access manager: Qt
@@ -109,11 +150,18 @@ Downloader::Downloader(QList<QUrl> mirrors, Settings settings, QObject *parent)
     m_settings.retries = std::max(0, m_settings.retries);
     m_settings.maxRedirects = std::max(0, m_settings.maxRedirects);
     m_settings.retryJitter = std::clamp(m_settings.retryJitter, 0.0, 0.9);
+    m_settings.minLineSpeed = std::clamp<qint64>(m_settings.minLineSpeed, 0, qint64(1) << 40);
+    m_settings.minSpeedWindow = std::max(m_settings.minSpeedWindow, std::chrono::milliseconds(0));
+    m_settings.resumeMinBytes = std::max<qint64>(0, m_settings.resumeMinBytes);
     for (int i = 0; i < m_settings.parallel; ++i) {
         auto slot = std::make_unique<Slot>();
         slot->manager = new QNetworkAccessManager(this);
         m_slots.push_back(std::move(slot));
     }
+    m_clock.start();
+    m_speedTimer = new QTimer(this);
+    m_speedTimer->setInterval(speedTick(m_settings.minSpeedWindow));
+    connect(m_speedTimer, &QTimer::timeout, this, &Downloader::onSpeedTick);
 }
 
 Downloader::~Downloader()
@@ -121,8 +169,7 @@ Downloader::~Downloader()
     // Abort without signals: whoever deletes the Downloader is no longer
     // listening.
     for (auto &[id, job] : m_jobs)
-        if (job->attempt)
-            discardAttempt(*job);
+        discardAttempt(*job);
     m_jobs.clear();
 }
 
@@ -247,6 +294,47 @@ void Downloader::pump()
     }
 }
 
+void Downloader::dropBody(Job &job)
+{
+    if (job.file) {
+        job.file->cancelWriting();
+        job.file.reset();
+    }
+    job.memory = QByteArray();
+    job.md5.reset();
+    if (job.sinkActive) {
+        job.sinkActive = false;
+        job.request.sink->abort();
+    }
+    job.received = 0;
+    job.length = -1;
+    job.complete = -1;
+    job.etag.clear();
+    job.etagMirror = -1;
+    job.lastModified.clear();
+    job.resumeNext = false;
+}
+
+NetError Downloader::startBody(Job &job, QString &message)
+{
+    dropBody(job);
+    if (!job.request.destination.isEmpty()) {
+        job.file = std::make_unique<QSaveFile>(job.request.destination);
+        if (!job.file->open(QIODevice::WriteOnly)) {
+            message = QStringLiteral("cannot open %1: %2").arg(job.request.destination, job.file->errorString());
+            job.file.reset();
+            return NetError::FileError;
+        }
+    }
+    if (job.request.sink) {
+        const NetError begun = job.request.sink->begin(message);
+        if (begun != NetError::None)
+            return begun;
+        job.sinkActive = true;
+    }
+    return NetError::None;
+}
+
 void Downloader::startAttempt(Job &job, Slot &slot)
 {
     const int mirror = m_mirrors.best(job.excluded);
@@ -268,21 +356,35 @@ void Downloader::startAttempt(Job &job, Slot &slot)
         failAttempt(job, NetError::InvalidRequest, QStringLiteral("'%1' is not a valid URL").arg(base + QLatin1Char('/') + job.request.path));
         return;
     }
-    if (!job.request.destination.isEmpty()) {
-        a.file = std::make_unique<QSaveFile>(job.request.destination);
-        if (!a.file->open(QIODevice::WriteOnly)) {
-            failAttempt(job, NetError::FileError, QStringLiteral("cannot open %1: %2").arg(job.request.destination, a.file->errorString()));
-            return;
-        }
+
+    // The body: the rest of what a broken attempt kept, or from its first
+    // byte. A strong ETag is asked of the host that gave it; a Last-Modified
+    // of any (the CDN hosts serve one origin's dates). Without either only
+    // a body that is proven whole anyway is resumed.
+    bool resume = job.resumeNext && !job.resumeOff && job.received > 0;
+    job.resumeNext = false;
+    QByteArray ifRange;
+    if (resume) {
+        if (!job.etag.isEmpty() && job.etagMirror == mirror)
+            ifRange = job.etag;
+        else if (!job.lastModified.isEmpty())
+            ifRange = job.lastModified;
+        const bool proven = job.request.expectedMd5.has_value() || job.request.sink != nullptr;
+        if (ifRange.isEmpty() && !proven)
+            resume = false;
+        else if (job.request.sink && !job.request.sink->resume(job.received))
+            resume = false;
     }
-    if (job.request.sink) {
+    if (resume) {
+        a.start = job.received;
+    } else {
+        ifRange.clear();
         QString message;
-        const NetError begun = job.request.sink->begin(message);
+        const NetError begun = startBody(job, message);
         if (begun != NetError::None) {
             failAttempt(job, begun, message);
             return;
         }
-        a.sinkActive = true;
     }
 
     QNetworkRequest request(a.url);
@@ -301,10 +403,14 @@ void Downloader::startAttempt(Job &job, Slot &slot)
     // server stores.
     request.setRawHeader("Accept-Encoding", "identity");
     request.setRawHeader("User-Agent", "Tavern");
-    if (job.request.range) {
-        const ByteRange &range = *job.request.range;
-        request.setRawHeader("Range", "bytes=" + QByteArray::number(range.offset) + '-'
-                                          + QByteArray::number(range.offset + range.length - 1));
+    if (job.request.range || a.start > 0) {
+        // A resumed range of an archive range starts inside it and ends
+        // where it ends; a resumed whole object ends at its last byte.
+        const qint64 first = (job.request.range ? job.request.range->offset : 0) + a.start;
+        const qint64 last = job.request.range ? job.request.range->offset + job.request.range->length - 1 : job.length - 1;
+        request.setRawHeader("Range", "bytes=" + QByteArray::number(first) + '-' + QByteArray::number(last));
+        if (!ifRange.isEmpty())
+            request.setRawHeader("If-Range", ifRange);
     }
 
     const RequestId id = job.id;
@@ -323,9 +429,11 @@ void Downloader::startAttempt(Job &job, Slot &slot)
                         QStringLiteral("no connection within %1").arg(millis(m_settings.connectTimeout)));
     });
     connect(a.stallTimer.get(), &QTimer::timeout, this, [this, id] {
-        if (Job *j = this->job(id); j && j->attempt)
+        if (Job *j = this->job(id); j && j->attempt) {
+            j->attempt->cut = j->attempt->headersChecked;
             failAttempt(*j, NetError::Stalled,
-                        QStringLiteral("no data for %1 after %2").arg(millis(m_settings.stallTimeout), bytes(j->attempt->received)));
+                        QStringLiteral("no data for %1 after %2").arg(millis(m_settings.stallTimeout), bytes(j->received)));
+        }
     });
 
     a.reply = slot.manager->get(request);
@@ -392,25 +500,44 @@ bool Downloader::checkHeaders(Job &job)
         return true;
     a.headersChecked = true;
     a.httpStatus = status;
-    const bool ranged = job.request.range.has_value();
+    const bool rangedRequest = job.request.range.has_value();
+    const bool resumed = a.start > 0;
     const QString answered = QStringLiteral("answered %1").arg(status);
 
     if (status == 404 || status == 410)
         return failAttempt(job, NetError::NotFound, answered), false;
+    if (status == 416 && resumed)
+        return restartFromZero(job, answered + QStringLiteral(" to the rest of the body")), false;
     if (status == 416)
         return failAttempt(job, NetError::RangeNotSatisfied, answered + QStringLiteral(" (range not satisfiable)")), false;
     if (status >= 500 || status == 408 || status == 429)
         return failAttempt(job, NetError::ServerError, answered), false;
-    if (ranged && status == 200)
+    if (status == 200 && resumed && !rangedRequest) {
+        // The server ignored the Range, or If-Range found another object:
+        // this is the whole object again, so the body starts again with it.
+        job.history.append(QStringLiteral("attempt %1: %2: answered 200 to the rest of the body; starting again from byte 0")
+                               .arg(job.attempts)
+                               .arg(a.url.toDisplayString()));
+        QString message;
+        const NetError begun = startBody(job, message);
+        if (begun != NetError::None)
+            return failAttempt(job, begun, message), false;
+        a.start = 0;
+    }
+    const bool asked = rangedRequest || a.start > 0;
+    if (asked && status == 200) {
+        if (resumed)
+            return restartFromZero(job, QStringLiteral("answered 200 with the whole object to the rest of the range")), false;
         // Reading on would mean receiving the whole archive (hundreds of MB)
         // to keep a few KB of it; give up at the headers instead and let
         // another mirror serve the range.
         return failAttempt(job, NetError::RangeNotSatisfied,
                            QStringLiteral("ignored the Range header and answered 200 with the whole object")),
                false;
-    if (!ranged && status == 206)
+    }
+    if (!asked && status == 206)
         return failAttempt(job, NetError::BadResponse, QStringLiteral("answered 206 to a request without a range")), false;
-    if (status != (ranged ? 206 : 200))
+    if (status != (asked ? 206 : 200))
         return failAttempt(job, NetError::HttpError, answered), false;
 
     const QByteArray encoding = reply->rawHeader("Content-Encoding").trimmed();
@@ -429,23 +556,49 @@ bool Downloader::checkHeaders(Job &job)
                    false;
     }
 
-    if (ranged) {
-        const ByteRange &want = *job.request.range;
-        const qint64 wantLast = want.offset + want.length - 1;
+    // The rest of a body must come from the same object as its start: a
+    // validator that changed means it did not, whatever the range says.
+    const QByteArray etag = reply->rawHeader("ETag").trimmed();
+    const QByteArray lastModified = reply->rawHeader("Last-Modified").trimmed();
+    if (a.start > 0) {
+        if (!etag.isEmpty() && !job.etag.isEmpty() && job.etagMirror == a.mirror && etag != job.etag)
+            return restartFromZero(job, QStringLiteral("sent ETag %1 for the rest of a body that began with %2")
+                                            .arg(QString::fromLatin1(etag.left(80)), QString::fromLatin1(job.etag))),
+                   false;
+        if (!lastModified.isEmpty() && !job.lastModified.isEmpty() && lastModified != job.lastModified)
+            return restartFromZero(job, QStringLiteral("sent Last-Modified %1 for the rest of a body that began with %2")
+                                            .arg(QString::fromLatin1(lastModified.left(80)), QString::fromLatin1(job.lastModified))),
+                   false;
+    }
+
+    if (asked) {
+        const qint64 wantFirst = (rangedRequest ? job.request.range->offset : 0) + a.start;
+        const qint64 wantLast = rangedRequest ? job.request.range->offset + job.request.range->length - 1 : job.length - 1;
         const QByteArray text = reply->rawHeader("Content-Range").trimmed();
         const auto got = parseContentRange(text);
-        if (!got || got->first != want.offset || got->last != wantLast)
-            return failAttempt(job, NetError::RangeNotSatisfied,
-                               QStringLiteral("sent Content-Range '%1' for bytes %2-%3")
-                                   .arg(QString::fromLatin1(text.left(80)))
-                                   .arg(want.offset)
-                                   .arg(wantLast)),
-                   false;
-        if (contentLength && *contentLength != want.length)
-            return failAttempt(job, NetError::LengthMismatch,
-                               QStringLiteral("announced %1 for a range of %2").arg(bytes(*contentLength), bytes(want.length))),
-                   false;
-        a.expected = want.length;
+        // A resumed answer must also name the object's length it named
+        // before, when both are known.
+        const bool sameObject = a.start == 0 || !got || job.complete < 0 || got->complete < 0 || got->complete == job.complete;
+        if (!got || got->first != wantFirst || got->last != wantLast || !sameObject) {
+            const QString message = QStringLiteral("sent Content-Range '%1' for bytes %2-%3%4")
+                                        .arg(QString::fromLatin1(text.left(80)))
+                                        .arg(wantFirst)
+                                        .arg(wantLast)
+                                        .arg(job.complete >= 0 && a.start > 0 ? QStringLiteral("/%1").arg(job.complete) : QString());
+            if (a.start > 0)
+                return restartFromZero(job, message), false;
+            return failAttempt(job, NetError::RangeNotSatisfied, message), false;
+        }
+        const qint64 wantLength = wantLast - wantFirst + 1;
+        if (contentLength && *contentLength != wantLength) {
+            const QString message = QStringLiteral("announced %1 for a range of %2").arg(bytes(*contentLength), bytes(wantLength));
+            if (a.start > 0)
+                return restartFromZero(job, message), false;
+            return failAttempt(job, NetError::LengthMismatch, message), false;
+        }
+        a.expected = rangedRequest ? job.request.range->length : job.length;
+        if (a.start == 0)
+            job.complete = got->complete;
     } else {
         if (contentLength && *contentLength > job.cap)
             return failAttempt(job, NetError::TooLarge,
@@ -460,9 +613,22 @@ bool Downloader::checkHeaders(Job &job)
         } else if (contentLength) {
             a.expected = *contentLength;
         }
+        job.complete = contentLength ? *contentLength : -1;
     }
-    if (!a.file && !a.sinkActive && a.expected > 0)
-        a.memory.reserve(qsizetype(a.expected));
+    if (a.start == 0) {
+        // What the body kept from now on is, for a later resume.
+        job.length = a.expected;
+        job.etag = isStrongEntityTag(etag) ? etag : QByteArray();
+        job.etagMirror = a.mirror;
+        job.lastModified = isStrongLastModified(lastModified, reply->rawHeader("Date").trimmed()) ? lastModified : QByteArray();
+        if (!job.file && !job.sinkActive && a.expected > 0)
+            job.memory.reserve(qsizetype(a.expected));
+    }
+    // The speed floor judges the body from here on.
+    if (m_settings.minLineSpeed > 0 && m_settings.minSpeedWindow.count() > 0 && !m_speedTimer->isActive()) {
+        m_lastTick = m_clock.elapsed();
+        m_speedTimer->start();
+    }
     return true;
 }
 
@@ -477,30 +643,30 @@ bool Downloader::readBody(Job &job)
         const qint64 size = chunk.size();
         // Checked before storing, so neither memory nor the file ever holds
         // a byte past the limit.
-        if (a.expected >= 0 && a.received + size > a.expected)
+        if (a.expected >= 0 && job.received + size > a.expected)
             return failAttempt(job, NetError::LengthMismatch,
                                QStringLiteral("sent more than the %1 expected").arg(bytes(a.expected))),
                    false;
-        if (a.received + size > job.cap)
+        if (job.received + size > job.cap)
             return failAttempt(job, NetError::TooLarge,
                                QStringLiteral("sent more than the cap of %1").arg(bytes(job.cap))),
                    false;
-        if (a.file) {
-            if (a.file->write(chunk) != size)
+        if (job.file) {
+            if (job.file->write(chunk) != size)
                 return failAttempt(job, NetError::FileError,
-                                   QStringLiteral("cannot write %1: %2").arg(job.request.destination, a.file->errorString())),
+                                   QStringLiteral("cannot write %1: %2").arg(job.request.destination, job.file->errorString())),
                        false;
-        } else if (a.sinkActive) {
+        } else if (job.sinkActive) {
             QString message;
             const NetError written = job.request.sink->write(chunk, message);
             if (written != NetError::None)
                 return failAttempt(job, written, message), false;
         } else {
-            a.memory.append(chunk);
+            job.memory.append(chunk);
         }
         if (job.request.expectedMd5)
-            a.md5.addData(chunk);
-        a.received += size;
+            job.md5.addData(chunk);
+        job.received += size;
     }
     return true;
 }
@@ -512,7 +678,60 @@ void Downloader::reportProgress(Job &job, bool force)
         return;
     a.sinceProgress.restart();
     // Last statement: a slot may cancel the request from here.
-    emit progress(job.id, a.received, a.expected);
+    emit progress(job.id, job.received, a.expected);
+}
+
+void Downloader::onSpeedTick()
+{
+    const qint64 now = m_clock.elapsed();
+    const qint64 tick = m_speedTimer->interval();
+    // A tick much later than due means this thread was busy (a slow disk,
+    // a long callback): what did not arrive meanwhile is not the servers'
+    // fault, so every window starts again.
+    const bool late = m_lastTick >= 0 && now - m_lastTick > tick + std::max<qint64>(tick, 500);
+    m_lastTick = now;
+    const qint64 window = m_settings.minSpeedWindow.count();
+    const qint64 floor = m_settings.minLineSpeed / std::max(m_settings.parallel, 8);
+    struct Slow {
+        RequestId id;
+        QString message;
+    };
+    std::vector<Slow> slow;
+    bool judging = false;
+    for (auto &[id, job] : m_jobs) {
+        if (!job->attempt || !job->attempt->headersChecked || !job->attempt->reply)
+            continue;
+        judging = true;
+        Attempt &a = *job->attempt;
+        if (late)
+            a.samples.clear();
+        // Bytes Qt holds for us count as arrived.
+        const qint64 have = job->received + a.reply->bytesAvailable();
+        a.samples.emplace_back(now, have);
+        while (a.samples.size() >= 2 && a.samples[1].first <= now - window)
+            a.samples.pop_front();
+        const auto [since, had] = a.samples.front();
+        const qint64 span = now - since;
+        if (span < window)
+            continue;
+        qint64 need = floor * span / 1000;
+        if (a.expected >= 0)
+            need = std::min(need, a.expected - had);
+        if (have - had < need)
+            slow.push_back({id, QStringLiteral("%1 in the last %2, below the floor of %3 bytes/s (%4 needed)")
+                                    .arg(bytes(have - had), millis(std::chrono::milliseconds(span)))
+                                    .arg(floor)
+                                    .arg(bytes(need))});
+    }
+    if (!judging) {
+        m_speedTimer->stop();
+        m_lastTick = -1;
+    }
+    for (const Slow &s : slow)
+        if (Job *j = job(s.id); j && j->attempt) {
+            j->attempt->cut = true;
+            failAttempt(*j, NetError::TooSlow, s.message);
+        }
 }
 
 void Downloader::onReplyFinished(RequestId id)
@@ -531,9 +750,12 @@ void Downloader::onReplyFinished(RequestId id)
         const QString qtSays = a.reply->errorString();
         if (error == QNetworkReply::TooManyRedirectsError || error == QNetworkReply::InsecureRedirectError)
             return failAttempt(*j, NetError::HttpError, qtSays);
-        if (a.headersChecked && a.expected >= 0 && a.received < a.expected)
+        // From here the connection broke after the headers were right: the
+        // bytes kept are good.
+        a.cut = a.headersChecked;
+        if (a.headersChecked && a.expected >= 0 && j->received < a.expected)
             return failAttempt(*j, NetError::LengthMismatch,
-                               QStringLiteral("connection ended after %1 of %2 (%3)").arg(bytes(a.received), bytes(a.expected), qtSays));
+                               QStringLiteral("connection ended after %1 of %2 (%3)").arg(bytes(j->received), bytes(a.expected), qtSays));
         if (error == QNetworkReply::TimeoutError)
             return failAttempt(*j, a.headersChecked ? NetError::Stalled : NetError::Timeout, qtSays);
         return failAttempt(*j, NetError::Network, qtSays);
@@ -544,11 +766,14 @@ void Downloader::onReplyFinished(RequestId id)
             return failAttempt(*j, NetError::HttpError, QStringLiteral("answered %1 and the redirect was not followed").arg(status.toInt()));
         return failAttempt(*j, NetError::BadResponse, QStringLiteral("finished without an HTTP status"));
     }
-    if (a.expected >= 0 && a.received != a.expected)
+    if (a.expected >= 0 && j->received != a.expected) {
+        // Fewer bytes than announced on a clean close: cut short, too.
+        a.cut = true;
         return failAttempt(*j, NetError::LengthMismatch,
-                           QStringLiteral("sent %1 of %2").arg(bytes(a.received), bytes(a.expected)));
+                           QStringLiteral("sent %1 of %2").arg(bytes(j->received), bytes(a.expected)));
+    }
     if (j->request.expectedMd5) {
-        const QByteArray digest = a.md5.result();
+        const QByteArray digest = j->md5.result();
         const Md5 &want = *j->request.expectedMd5;
         if (digest.size() != qsizetype(want.size()) || !std::equal(want.begin(), want.end(), digest.begin(),
                                                                     [](quint8 w, char d) { return w == quint8(d); }))
@@ -560,26 +785,29 @@ void Downloader::onReplyFinished(RequestId id)
 void Downloader::succeed(Job &job)
 {
     Attempt &a = *job.attempt;
-    if (a.file && !a.file->commit())
-        return failAttempt(job, NetError::FileError,
-                           QStringLiteral("cannot finish %1: %2").arg(job.request.destination, a.file->errorString()));
-    if (a.sinkActive) {
+    if (job.file) {
+        if (!job.file->commit())
+            return failAttempt(job, NetError::FileError,
+                               QStringLiteral("cannot finish %1: %2").arg(job.request.destination, job.file->errorString()));
+        job.file.reset();
+    }
+    if (job.sinkActive) {
         QString message;
         const NetError ended = job.request.sink->end(message);
         if (ended != NetError::None)
             return failAttempt(job, ended, message);
-        a.sinkActive = false;
+        job.sinkActive = false;
     }
     Outcome outcome;
     outcome.url = a.url;
     outcome.httpStatus = a.httpStatus;
-    outcome.size = a.received;
+    outcome.size = job.received;
     outcome.attempts = job.attempts;
     outcome.history = job.history;
-    if (!a.file)
-        outcome.body = std::move(a.memory);
+    if (job.request.destination.isEmpty() && !job.request.sink)
+        outcome.body = std::move(job.memory);
     const RequestId id = job.id;
-    const qint64 received = a.received;
+    const qint64 received = job.received;
     // The final progress is sent once the request is no longer ours to
     // touch: finishJob() emits it first, so a listener sees 100% before the
     // result.
@@ -588,41 +816,66 @@ void Downloader::succeed(Job &job)
         finishJob(id, std::move(outcome));
 }
 
-void Downloader::discardAttempt(Job &job)
+void Downloader::discardAttempt(Job &job, bool keepBody)
 {
-    if (!job.attempt)
-        return;
-    Attempt &a = *job.attempt;
-    if (a.reply) {
-        // Disconnected first: abort() emits finished() synchronously, and
-        // this attempt is already decided.
-        QObject::disconnect(a.reply, nullptr, this, nullptr);
-        a.reply->abort();
-        a.reply->deleteLater();
-        a.reply = nullptr;
+    if (job.attempt) {
+        Attempt &a = *job.attempt;
+        if (a.reply) {
+            // Disconnected first: abort() emits finished() synchronously, and
+            // this attempt is already decided.
+            QObject::disconnect(a.reply, nullptr, this, nullptr);
+            a.reply->abort();
+            a.reply->deleteLater();
+            a.reply = nullptr;
+        }
+        job.attempt.reset();
     }
-    if (a.file)
-        a.file->cancelWriting();
-    if (a.sinkActive) {
-        a.sinkActive = false;
-        job.request.sink->abort();
-    }
-    job.attempt.reset();
+    if (!keepBody)
+        dropBody(job);
     if (job.slot) {
         job.slot->job = 0;
         job.slot = nullptr;
     }
 }
 
+bool Downloader::worthResuming(const Job &job, NetError kind) const
+{
+    return job.attempt && job.attempt->cut && job.attempt->headersChecked && dispositionOf(kind) == Disposition::Retry
+           && job.retriesUsed < m_settings.retries && !job.resumeOff && m_settings.resumeMinBytes > 0
+           && job.received >= m_settings.resumeMinBytes && job.length > 0 && job.received < job.length;
+}
+
+void Downloader::restartFromZero(Job &job, const QString &message)
+{
+    // Not a failure of the host (it served the start of this body), but the
+    // body kept cannot be continued: it is dropped, and from now on this
+    // request starts every attempt from its first byte. At most once per
+    // request, so it adds at most one attempt.
+    job.lastUrl = job.attempt ? job.attempt->url : QUrl();
+    job.lastStatus = job.attempt ? job.attempt->httpStatus : 0;
+    job.history.append(QStringLiteral("attempt %1: %2: %3; starting again from byte 0")
+                           .arg(job.attempts)
+                           .arg(job.lastUrl.toDisplayString(), message));
+    job.resumeOff = true;
+    discardAttempt(job);
+    m_queue.push_front(job.id);
+    schedulePump();
+}
+
 void Downloader::failAttempt(Job &job, NetError kind, const QString &message)
 {
     const int mirror = job.attempt ? job.attempt->mirror : -1;
+    const bool keep = worthResuming(job, kind);
     job.lastUrl = job.attempt ? job.attempt->url : QUrl();
     job.lastStatus = job.attempt ? job.attempt->httpStatus : 0;
     job.lastError = kind;
     job.lastMessage = job.lastUrl.isEmpty() ? message : job.lastUrl.toDisplayString() + QLatin1String(": ") + message;
-    job.history.append(QStringLiteral("attempt %1: %2: %3").arg(job.attempts).arg(nameOf(kind), job.lastMessage));
-    discardAttempt(job);
+    job.history.append(QStringLiteral("attempt %1: %2: %3%4")
+                           .arg(job.attempts)
+                           .arg(nameOf(kind), job.lastMessage,
+                                keep ? QStringLiteral(" (%1 kept for the next attempt)").arg(bytes(job.received)) : QString()));
+    discardAttempt(job, keep);
+    job.resumeNext = keep;
     schedulePump();
     if (mirror >= 0 && demotesHost(kind))
         m_mirrors.demote(mirror);

@@ -77,6 +77,11 @@ void TestServer::route(const QByteArray &path, QList<Script> sequence)
     m_served.insert(path, 0);
 }
 
+void TestServer::route(const QByteArray &path, const QByteArray &range, QList<Script> sequence)
+{
+    route(path + "\nrange=" + range, std::move(sequence));
+}
+
 QList<Hit> TestServer::hits(const QByteArray &path) const
 {
     QList<Hit> matching;
@@ -119,6 +124,8 @@ void TestServer::onReadyRead(QTcpSocket *socket)
         const qsizetype colon = line.indexOf(':');
         if (colon > 0 && line.left(colon).trimmed().compare("range", Qt::CaseInsensitive) == 0)
             hit.range = line.mid(colon + 1).trimmed();
+        if (colon > 0 && line.left(colon).trimmed().compare("if-range", Qt::CaseInsensitive) == 0)
+            hit.ifRange = line.mid(colon + 1).trimmed();
     }
     m_hits.append(hit);
     socket->setProperty("counted", true);
@@ -126,36 +133,44 @@ void TestServer::onReadyRead(QTcpSocket *socket)
     m_maxConcurrent = std::max(m_maxConcurrent, m_open);
 
     Script script;
-    const auto route = m_routes.constFind(hit.path);
+    QByteArray key = hit.path + "\nrange=" + hit.range;
+    if (!m_routes.contains(key))
+        key = hit.path;
+    const auto route = m_routes.constFind(key);
     if (route == m_routes.constEnd() || route->isEmpty()) {
         script.status = 404;
     } else {
-        int &served = m_served[hit.path];
+        int &served = m_served[key];
         script = route->at(std::min<qsizetype>(served, route->size() - 1));
         ++served;
     }
     const QPointer<QTcpSocket> guard(socket);
     const QByteArray range = hit.range;
+    const QByteArray ifRange = hit.ifRange;
     if (script.headerDelayMs > 0)
-        QTimer::singleShot(script.headerDelayMs, this, [this, guard, script, range] {
+        QTimer::singleShot(script.headerDelayMs, this, [this, guard, script, range, ifRange] {
             if (guard)
-                respond(guard, script, range);
+                respond(guard, script, range, ifRange);
         });
     else
-        respond(socket, script, range);
+        respond(socket, script, range, ifRange);
 }
 
-void TestServer::respond(QTcpSocket *socket, const Script &script, const QByteArray &range)
+void TestServer::respond(QTcpSocket *socket, const Script &script, const QByteArray &range, const QByteArray &ifRange)
 {
     int status = script.status;
     QByteArray payload = script.body;
     QByteArray contentRange;
     const auto wanted = parseRange(range);
+    // RFC 9110 13.1.5: the range only for the same representation.
+    const bool sameObject = ifRange.isEmpty() || !script.honourIfRange
+                            || (!script.etag.isEmpty() && !script.etag.startsWith("W/") && ifRange == script.etag)
+                            || (!script.lastModified.isEmpty() && ifRange == script.lastModified);
     if (script.contentRange) {
         contentRange = *script.contentRange;
         if (status == 200)
             status = 206;
-    } else if (wanted && script.honourRange && status == 200) {
+    } else if (wanted && script.honourRange && status == 200 && sameObject) {
         const qint64 sliceEnd = script.bodyOffset + script.body.size();
         const qint64 total = script.completeLength >= 0 ? script.completeLength : sliceEnd;
         const qint64 last = std::min(wanted->second, total - 1);
@@ -178,6 +193,12 @@ void TestServer::respond(QTcpSocket *socket, const Script &script, const QByteAr
         head += "Content-Length: " + QByteArray::number(script.contentLength) + "\r\n";
     if (!contentRange.isEmpty())
         head += "Content-Range: " + contentRange + "\r\n";
+    if (!script.etag.isEmpty())
+        head += "ETag: " + script.etag + "\r\n";
+    if (!script.lastModified.isEmpty())
+        head += "Last-Modified: " + script.lastModified + "\r\n";
+    if (!script.date.isEmpty())
+        head += "Date: " + script.date + "\r\n";
     for (const auto &[name, value] : script.headers)
         head += name + ": " + value + "\r\n";
     head += "Connection: close\r\n\r\n";
@@ -211,6 +232,16 @@ void TestServer::writeBody(QTcpSocket *socket, QByteArray payload, const Script 
     }
     if (script.trickleIntervalMs > 0 && !payload.isEmpty()) {
         const QPointer<QTcpSocket> guard(socket);
+        const qint64 burst = std::min<qint64>(script.burstBytes, payload.size());
+        if (burst > 0) {
+            socket->write(payload.left(burst));
+            m_bodyBytes += burst;
+            payload.remove(0, burst);
+        }
+        if (payload.isEmpty()) {
+            finish(socket, script);
+            return;
+        }
         auto rest = std::make_shared<QByteArray>(std::move(payload));
         auto timer = new QTimer(socket);
         timer->setInterval(script.trickleIntervalMs);

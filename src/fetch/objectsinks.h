@@ -17,6 +17,13 @@
 // - ProvingMemorySink: a small whole body kept in memory and handed to a
 //   proof (a config's MD5, an index's footer) before it counts.
 //
+// All three can go on after a broken connection (net::BodySink::resume,
+// task 60): the decoder, the span's position and the memory are kept as
+// they were, and the next bytes continue them. Each proves the whole body
+// (the encoding and content keys, every member, the proof), so a resumed
+// body that is not the object fails like any wrong body. One that failed
+// for its own reason (a wrong byte, a full disk) does not resume.
+//
 // Written from behaviour card doc-3 ("Karta: BLTE, tabela kodowania,
 // manifest instalacji, indeks archiwum": BLTE, the archive index and its
 // footer) and card doc-2 (a config is named by its MD5), for task 24
@@ -65,6 +72,7 @@ public:
     net::NetError write(QByteArrayView bytes, QString &message) override;
     net::NetError end(QString &message) override;
     void abort() override;
+    bool resume(qint64 offset) override;
 
     const ObjectRequest &object() const { return m_object; }
     // The object is in the store (committed by this sink).
@@ -76,6 +84,9 @@ private:
     std::function<void(qint64)> m_received;
     std::unique_ptr<StoreWriter> m_writer;
     std::unique_ptr<BlteStreamDecoder> m_decoder;
+    // Bytes fed to the decoder since begin(); a failed write ends resuming.
+    qint64 m_fed = 0;
+    bool m_failed = false;
     bool m_stored = false;
 };
 
@@ -94,6 +105,7 @@ public:
     net::NetError write(QByteArrayView bytes, QString &message) override;
     net::NetError end(QString &message) override;
     void abort() override;
+    bool resume(qint64 offset) override;
 
     const QList<Member> &members() const { return m_members; }
 
@@ -102,6 +114,7 @@ private:
     quint64 m_position = 0;
     qsizetype m_current = 0;
     bool m_open = false;
+    bool m_failed = false;
 };
 
 class ProvingMemorySink final : public net::BodySink {
@@ -113,6 +126,7 @@ public:
     net::NetError write(QByteArrayView bytes, QString &message) override;
     net::NetError end(QString &message) override;
     void abort() override;
+    bool resume(qint64 offset) override;
 
     // The proven body, after a successful end().
     const QByteArray &body() const { return m_body; }
@@ -121,6 +135,7 @@ private:
     qint64 m_maxBytes = 0;
     Proof m_proof;
     QByteArray m_body;
+    bool m_failed = false;
 };
 
 } // namespace tavern
