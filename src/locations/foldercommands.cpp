@@ -131,6 +131,8 @@ struct FolderOptions {
     QString set;
     QString move;
     bool allowLittleRoom = false;
+    bool replace = false;
+    bool forgetMove = false;
 };
 
 std::optional<FolderOptions> parseFolderOptions(const CommandContext &context, int &status)
@@ -141,6 +143,14 @@ std::optional<FolderOptions> parseFolderOptions(const CommandContext &context, i
         const QString &argument = arguments.at(i);
         if (argument == QLatin1String("--allow-little-room")) {
             options.allowLittleRoom = true;
+            continue;
+        }
+        if (argument == QLatin1String("--replace")) {
+            options.replace = true;
+            continue;
+        }
+        if (argument == QLatin1String("--forget-move")) {
+            options.forgetMove = true;
             continue;
         }
         QString *target = argument == QLatin1String("--settings") ? &options.settings
@@ -157,8 +167,12 @@ std::optional<FolderOptions> parseFolderOptions(const CommandContext &context, i
         }
         *target = arguments.at(++i);
     }
-    if (!options.set.isEmpty() && !options.move.isEmpty()) {
-        status = commandFailed(context, QStringLiteral("give --set or --move, not both"));
+    if (int(!options.set.isEmpty()) + int(!options.move.isEmpty()) + int(options.forgetMove) > 1) {
+        status = commandFailed(context, QStringLiteral("give one of --set, --move and --forget-move"));
+        return std::nullopt;
+    }
+    if (options.replace && options.set.isEmpty()) {
+        status = commandFailed(context, QStringLiteral("--replace goes with --set DIR"));
         return std::nullopt;
     }
     return options;
@@ -203,6 +217,18 @@ int show(const CommandContext &context, const QString &settings)
                 << "' keeps using it where it is\n";
         }
     }
+    if (layout.pendingMove) {
+        const PendingMove &pending = *layout.pendingMove;
+        json.insert(QStringLiteral("pendingMove"), QJsonObject{{QStringLiteral("from"), pending.from},
+                                                               {QStringLiteral("to"), pending.to},
+                                                               {QStringLiteral("switched"), pending.switched},
+                                                               {QStringLiteral("waitingFor"), pending.waitingFor},
+                                                               {QStringLiteral("leftBehind"), pending.leftBehind}});
+    }
+    if (layout.missing) {
+        json.insert(QStringLiteral("missing"), true);
+        json.insert(QStringLiteral("missingReason"), layout.missingReason);
+    }
     if (!layout.problem.isEmpty()) {
         json.insert(QStringLiteral("problem"), layout.problem);
         out << "  note: " << layout.problem << '\n';
@@ -211,10 +237,30 @@ int show(const CommandContext &context, const QString &settings)
     return commandSucceeded(context, json, text);
 }
 
+int forget(const CommandContext &context, const FolderOptions &options)
+{
+    const ForgetOutcome outcome = forgetMove(options.settings.isEmpty() ? defaultSettingsPath() : absolutePath(options.settings));
+    if (!outcome.ok)
+        return commandFailed(context, outcome.error, QJsonObject{{QStringLiteral("kind"), outcome.kind}});
+    QJsonObject json{{QStringLiteral("forgotten"), outcome.forgotten}};
+    QString text;
+    if (outcome.forgotten) {
+        json.insert(QStringLiteral("leftBehind"), outcome.leftBehind);
+        text = QStringLiteral("the unfinished move is forgotten; Tavern no longer looks after %1. Remove it by hand once you no longer need it\n")
+                   .arg(outcome.leftBehind);
+    } else {
+        if (!outcome.message.isEmpty())
+            json.insert(QStringLiteral("message"), outcome.message);
+        text = outcome.message.isEmpty() ? QStringLiteral("no move of the Tavern folder is waiting\n")
+                                         : QStringLiteral("no move is waiting any more: %1\n").arg(outcome.message);
+    }
+    return commandSucceeded(context, json, text);
+}
+
 int set(const CommandContext &context, const FolderOptions &options)
 {
     const ChoiceOutcome outcome = chooseFolder(options.settings.isEmpty() ? defaultSettingsPath() : absolutePath(options.settings), options.set,
-                                               options.allowLittleRoom, crashInjection());
+                                               options.allowLittleRoom, crashInjection(), {}, options.replace);
     if (!outcome.ok) {
         QString message = outcome.error;
         if (outcome.finding == Finding::LittleRoom)
@@ -314,6 +360,8 @@ int runFolder(const CommandContext &context)
         return set(context, *options);
     if (!options->move.isEmpty())
         return move(context, *options);
+    if (options->forgetMove)
+        return forget(context, *options);
     return show(context, options->settings);
 }
 
@@ -321,6 +369,10 @@ constexpr CommandOption folderOptions[] = {
     {QLatin1StringView("--set"), QLatin1StringView("DIR"), QLatin1StringView("choose DIR as the Tavern folder, where the game and everything Tavern keeps for it live")},
     {QLatin1StringView("--move"), QLatin1StringView("DIR"), QLatin1StringView("move the Tavern folder to DIR, without downloading the game again")},
     {QLatin1StringView("--allow-little-room"), {}, QLatin1StringView("--set: choose the folder even if the download needs more room than is free")},
+    {QLatin1StringView("--replace"), {},
+     QLatin1StringView("--set: start over with DIR while the chosen folder is missing (a game not in DIR is downloaded again)")},
+    {QLatin1StringView("--forget-move"), {},
+     QLatin1StringView("stop waiting for an unfinished move whose disk is not connected; what it left stays where it is")},
     {QLatin1StringView("--settings"), QLatin1StringView("FILE"), QLatin1StringView("the settings file (default $XDG_CONFIG_HOME/tavern/settings.json)")},
 };
 
@@ -404,6 +456,7 @@ PreparedArguments prepareArguments(const QStringList &arguments)
         }
     }
     const Layout layout = resolve(overrides, needs);
+    prepared.notice = layout.problem;
     switch (layout.source) {
     case Source::Explicit:
         return prepared;

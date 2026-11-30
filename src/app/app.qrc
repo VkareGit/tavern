@@ -16,6 +16,7 @@
         <file>qml/ErrorPanel.qml</file>
         <file>qml/ShortcutOverlay.qml</file>
         <file>qml/QuitDialog.qml</file>
+        <file>qml/ConfirmDialog.qml</file>
         <file>qml/SettingsPage.qml</file>
         <file>qml/SettingsSection.qml</file>
         <file>qml/SettingRow.qml</file>

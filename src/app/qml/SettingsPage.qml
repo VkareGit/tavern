@@ -17,6 +17,8 @@ Item {
     signal back()
     // The system's folder picker, for a move of the Tavern folder.
     signal pickFolder()
+    // The question before forgetting a move that waits for a disk.
+    signal forgetMove()
     readonly property var folder: backend.folder
 
     function size(bytes) {
@@ -373,6 +375,7 @@ Item {
                             ActionButton {
                                 objectName: "moveFolderButton"
                                 visible: !page.folder.custom && !page.folder.moving && !page.folder.temporary
+                                         && !page.folder.pendingMove && !page.folder.missing
                                 enabled: page.folder.moveAllowed
                                 text: qsTr("Move…")
                                 iconName: "folder"
@@ -384,8 +387,31 @@ Item {
                             Layout.fillWidth: true
                             horizontalAlignment: Text.AlignLeft
                             visible: !page.folder.custom && !page.folder.moving && !page.folder.moveAllowed && !page.folder.temporary
+                                     && !page.folder.pendingMove && !page.folder.missing
                             text: qsTr("The folder can be moved while the game is closed and nothing is being installed or checked.")
                             color: Ink.faint
+                            font.pixelSize: 12
+                            wrapMode: Text.Wrap
+                        }
+
+                        Notice {
+                            objectName: "settingsPendingMove"
+                            Layout.fillWidth: true
+                            visible: page.folder.pendingMove
+                            title: qsTr("The folder move is not finished")
+                            body: qsTr("Tavern finishes it by itself once it can reach %1 again. No other move can start until then.").arg(page.folder.pendingWaitingFor)
+                            details: page.folder.pendingDetail
+                            actionText: qsTr("Stop waiting…")
+                            actionIcon: "cancel"
+                            onAction: page.forgetMove()
+                        }
+                        Label {
+                            objectName: "settingsMissingFolder"
+                            Layout.fillWidth: true
+                            horizontalAlignment: Text.AlignLeft
+                            visible: page.folder.missing
+                            text: qsTr("This folder is not there, or another folder has taken its place. The main page lets you find it or start over.")
+                            color: Ink.warning
                             font.pixelSize: 12
                             wrapMode: Text.Wrap
                         }

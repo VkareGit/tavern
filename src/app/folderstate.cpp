@@ -178,4 +178,49 @@ void FolderState::setMoved(bool moved, const QString &note)
     emit changed();
 }
 
+void FolderState::forgetMove()
+{
+    if (!m_pending.pending || m_moving)
+        return;
+    m_failure.clear();
+    m_failureDetail.clear();
+    if (m_actions.forgetMove)
+        m_actions.forgetMove();
+}
+
+void FolderState::findMissingUrl(const QUrl &url)
+{
+    if (!m_missing || m_moving || !url.isLocalFile())
+        return;
+    m_failure.clear();
+    m_failureDetail.clear();
+    if (m_actions.findMissing)
+        m_actions.findMissing(url.toLocalFile());
+}
+
+void FolderState::replaceMissingUrl(const QUrl &url)
+{
+    if (!m_missing || m_moving || !url.isLocalFile())
+        return;
+    m_failure.clear();
+    m_failureDetail.clear();
+    if (m_actions.replaceMissing)
+        m_actions.replaceMissing(url.toLocalFile());
+}
+
+void FolderState::setPending(const Pending &pending)
+{
+    m_pending = pending;
+    if (!m_pending.pending)
+        m_pending = Pending{};
+    emit changed();
+}
+
+void FolderState::setMissing(bool missing, const QString &detail)
+{
+    m_missing = missing;
+    m_missingDetail = missing ? detail : QString();
+    emit changed();
+}
+
 } // namespace tavern::app

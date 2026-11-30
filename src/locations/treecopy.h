@@ -37,6 +37,10 @@
 //           name); a directory only when it is empty. Whatever changed or
 //           came in since stays and is named.
 //
+// Names travel as the bytes they are (fourth review L3): a name that is not
+// valid UTF-8 is scanned, copied, written to the manifest (base64 then) and
+// removed by its bytes; messages show it with its odd bytes as \xNN.
+//
 // Written from the Linux man pages: openat2(2) and the handle rules of
 // dirhandle.h, fstatat(2), mkdirat(2), linkat(2), symlinkat(2),
 // readlinkat(2), fchown(2), fchmod(2), utimensat(2) and futimens(3)
@@ -90,8 +94,8 @@ bool isWithin(int inner, const Identity &outer);
 enum class Kind : quint8 { Directory, File, Link };
 
 struct Entry {
-    // Relative to the root, with '/'; "." is the root itself.
-    QString path;
+    // Relative to the root, with '/', as bytes; "." is the root itself.
+    QByteArray path;
     Kind kind = Kind::File;
     quint32 mode = 0;
     quint32 gid = 0;
@@ -104,7 +108,7 @@ struct Entry {
     // A file: the MD5 (hex) of the bytes copied; a link: its text.
     QByteArray digest;
     // A second name of an earlier file entry (a hard link): its path.
-    QString linkOf;
+    QByteArray linkOf;
     // The copy has its own entry under this name, written by the caller (the
     // folder's marker naming the move): not copied, not compared, but
     // removed from the source with the rest.
@@ -112,7 +116,16 @@ struct Entry {
     // The modification time the copy gets, when not the source's: a
     // directory the move's own lock changed (foldermove.cpp).
     qint64 copyMtimeNs = -1;
+    // What the copy wrote, once it is complete: the inode and change time
+    // of the copy's own entry, so a roll-back removes only what is still
+    // exactly that (fourth review L2). Zero when not known.
+    quint64 copyInode = 0;
+    qint64 copyCtimeNs = 0;
 };
+
+// A relative path as a person reads it: its bytes as UTF-8, any byte that
+// is not shown as \xNN.
+QString shownName(const QByteArray &path);
 
 struct Manifest {
     QString id;
@@ -121,7 +134,7 @@ struct Manifest {
     qint64 files = 0;
     QByteArray toJson() const;
     static std::optional<Manifest> fromJson(const QByteArray &bytes);
-    const Entry *find(const QString &path) const;
+    const Entry *find(const QByteArray &path) const;
 };
 
 struct Control {
@@ -159,13 +172,21 @@ struct ScanOptions {
 Outcome scanTree(int root, const QString &shown, const ScanOptions &options, Manifest &manifest);
 
 // The copy into `target` (an empty directory the caller made, 0700), and
-// the root's own metadata last.
+// the root's own metadata last; then the inode and change time of every
+// entry of the copy go into the manifest (Entry::copyInode).
 Outcome copyTree(int source, const QString &sourceShown, int target, const QString &targetShown, Manifest &manifest,
                  const Control &control);
 
 // The check after the copy (see above).
 Outcome verifyCopy(int source, const QString &sourceShown, int target, const QString &targetShown, const Manifest &manifest,
                    const Control &control);
+
+// The copy placed under its final name, against the manifest, without
+// reading any bytes again: every entry there, of its kind, a file of its
+// size and modification time, a link with its text (fourth review L1). What
+// is missing or different, as "missing: PATH" and "changed: PATH"; empty
+// when it holds everything the manifest lists.
+QStringList checkPlaced(int target, const Manifest &manifest);
 
 struct Removed {
     // Kept because they changed since the copy was checked.
@@ -187,11 +208,24 @@ Removed removeVerified(int source, const QString &sourceShown, const Manifest &m
 // a link or a mount point is touched (dirhandle.h removeAt).
 Status removeOwnedDirectory(int parent, const QString &name, const Identity &expected, const QString &shown);
 
-// The entries of the manifest in the directory `target` (a copy placed under
-// its final name that is not used after all), each only while it is what the
-// copy made by kind and size; the marker named `extra` too. Its directories
-// go when empty; true when the directory itself could go.
-bool removeCopy(int parent, const QString &name, const Identity &expected, const Manifest &manifest, const QStringList &extra,
-                const QString &shown, QString *error);
+// The entries of the manifest in the directory `name` of `parent` (a copy
+// that is not used after all), each only while it is exactly what the copy
+// wrote (its inode, size, modification and change time; fourth review L2),
+// the copy's own marker too; its directories when empty, and then the
+// directory itself.
+struct CopyRemoval {
+    // Nothing of the copy is left under the name (removed now, or not there).
+    bool gone = false;
+    // Under the name is not the copy this move made: left as it is.
+    bool notTheCopy = false;
+    // Kept: changed since the copy wrote them, or not the copy's.
+    QStringList changed;
+    QStringList added;
+    // What could not be reached or removed (a disk error, no permission):
+    // what is left there is not known to be clean.
+    QString error;
+    QString describe(const QString &where) const;
+};
+CopyRemoval removeCopy(int parent, const QString &name, const Identity &expected, const Manifest &manifest, const QString &shown);
 
 } // namespace tavern::locations::tree

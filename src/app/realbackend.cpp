@@ -714,6 +714,17 @@ void RealBackend::applyWhere(const Where &where)
     folder()->setWhere(shown);
     folder()->setFound(FolderState::Found{m_found.game || m_found.token, locations::shownPath(m_found.folder), m_found.version,
                                           m_found.token});
+    // A move that waits for a disk, and a folder that is missing: shown, not
+    // only logged (fourth review F1-F3).
+    FolderState::Pending pending;
+    if (m_layout.pendingMove) {
+        pending.pending = true;
+        pending.waitingFor = locations::shownPath(m_layout.pendingMove->waitingFor);
+        pending.leftBehind = m_layout.pendingMove->leftBehind;
+        pending.detail = m_layout.problem;
+    }
+    folder()->setPending(pending);
+    folder()->setMissing(m_layout.missing && m_options.folder.isEmpty(), m_layout.missingReason);
     if (!where.problem.isEmpty())
         qInfo().noquote() << "folder:" << where.problem;
     if (!m_layout.problem.isEmpty())
@@ -1133,13 +1144,19 @@ void RealBackend::poll()
     const QString shown = m_layout.folder;
     const QString settingsPath = m_settingsPath;
     const locations::Overrides given = overrides();
-    postFile([this, gameDir, followsSettings, shown, settingsPath, given] {
+    const bool waiting = m_layout.pendingMove.has_value() || m_layout.missing;
+    postFile([this, gameDir, followsSettings, shown, settingsPath, given, waiting] {
         // A folder another Tavern moved meanwhile (`tavern folder --move`):
         // the settings name it now, and the window follows (T12).
         std::optional<Where> where;
         if (followsSettings) {
             const locations::Saved saved = locations::readSaved(settingsPath);
             if (saved.unreadable.isEmpty() && !saved.move && saved.storeFrom.isEmpty() && !saved.folder.isEmpty() && saved.folder != shown)
+                where = locate(given);
+            // A move that waits for a disk, or a missing folder: looked at
+            // again, so a disk plugged back in is noticed (and the move
+            // finished) without a restart.
+            else if (waiting)
                 where = locate(given);
         }
         const quint64 seen = observe();
@@ -1385,7 +1402,36 @@ void RealBackend::cancelFolderMove()
     cancelEngine();
 }
 
-void RealBackend::runFolderJob(const QString &chosen, bool keepFound, const QString &moveTo)
+void RealBackend::forgetFolderMove()
+{
+    folder()->setMoving(true, false);
+    const QString settingsPath = m_settingsPath;
+    const locations::Overrides given = overrides();
+    postEngine([this, settingsPath, given](const CancelToken &) {
+        const locations::ForgetOutcome outcome = locations::forgetMove(settingsPath);
+        if (outcome.forgotten)
+            qInfo().noquote() << "folder: the unfinished move is forgotten; left behind:" << outcome.leftBehind;
+        const Where where = locate(given);
+        toWindow([this, outcome, where] {
+            folder()->setMoving(false, false);
+            if (!outcome.ok)
+                folder()->setFailure(outcome.kind, outcome.error);
+            applyWhere(where);
+        });
+    });
+}
+
+void RealBackend::findMissingFolder(const QString &path)
+{
+    runFolderJob(locations::absolutePath(path), false, {});
+}
+
+void RealBackend::replaceMissingFolder(const QString &path)
+{
+    runFolderJob(locations::absolutePath(path), false, {}, true);
+}
+
+void RealBackend::runFolderJob(const QString &chosen, bool keepFound, const QString &moveTo, bool replace)
 {
     Q_UNUSED(keepFound);
     folder()->setMoved(false);
@@ -1396,11 +1442,11 @@ void RealBackend::runFolderJob(const QString &chosen, bool keepFound, const QStr
     const QString shown = m_layout.source == locations::Source::Folder ? m_layout.folder : QString();
     m_folderStop = std::make_shared<std::atomic<bool>>(false);
     const std::shared_ptr<std::atomic<bool>> stop = m_folderStop;
-    postEngine([this, chosen, moveTo, settingsPath, given, shown, stop](const CancelToken &token) {
+    postEngine([this, chosen, moveTo, settingsPath, given, shown, stop, replace](const CancelToken &token) {
         QString kind, error, note;
         bool moved = false;
         if (!chosen.isEmpty()) {
-            const locations::ChoiceOutcome outcome = locations::chooseFolder(settingsPath, chosen, true);
+            const locations::ChoiceOutcome outcome = locations::chooseFolder(settingsPath, chosen, true, {}, {}, replace);
             if (!outcome.ok) {
                 kind = outcome.kind;
                 error = outcome.error;

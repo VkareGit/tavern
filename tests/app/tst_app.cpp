@@ -1937,7 +1937,7 @@ private slots:
         QFETCH(bool, smallest);
         QFETCH(bool, save);
         const QJsonArray states = readJson(sourceRoot + "/tests/app/states.json").value("states").toArray();
-        QCOMPARE(states.size(), 55);
+        QCOMPARE(states.size(), 61);
 
         Fixture fixture(language, accent);
         QVERIFY(fixture.load());
@@ -2016,13 +2016,23 @@ private slots:
             if (state.contains("reveal"))
                 reveal(fixture, qPrintable(state.value("reveal").toString()));
 
+            // A dialog by the way the person opens it; "forgetMove" and
+            // "startOver" are the folder's questions (fourth review F1-F3).
             const QString popup = state.value("popup").toString();
+            const char *popupName = popup == "quit"         ? "quitDialog"
+                                  : popup == "forgetMove"   ? "forgetMoveDialog"
+                                  : popup == "startOver"    ? "startOverDialog"
+                                                            : "shortcutOverlay";
             if (popup == "quit")
                 fixture.key(Qt::Key_Q, Qt::ControlModifier);
             else if (popup == "shortcuts")
                 fixture.key(Qt::Key_Question);
+            else if (popup == "forgetMove")
+                fixture.click("pendingMoveNoticeAction");
+            else if (popup == "startOver")
+                fixture.click("startOverButton");
             if (!popup.isEmpty())
-                QTRY_VERIFY(fixture.popupOpen(popup == "quit" ? "quitDialog" : "shortcutOverlay"));
+                QTRY_VERIFY(fixture.popupOpen(popupName));
             fixture.settle();
             // Saved first, so a failing check below can be looked at.
             if (save)
@@ -2103,8 +2113,8 @@ private slots:
                                  qPrintable(where + ": " + part + " runs into the foot of the window"));
             }
             if (!popup.isEmpty()) {
-                fixture.key(popup == "quit" ? Qt::Key_Escape : Qt::Key_Question);
-                QTRY_VERIFY(fixture.popupGone(popup == "quit" ? "quitDialog" : "shortcutOverlay"));
+                fixture.key(popup == "shortcuts" ? Qt::Key_Question : Qt::Key_Escape);
+                QTRY_VERIFY(fixture.popupGone(popupName));
             }
             if (settingsPage) {
                 fixture.key(Qt::Key_Escape);

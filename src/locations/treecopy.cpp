@@ -37,20 +37,38 @@ struct timespec timespecOf(qint64 ns)
     return time;
 }
 
-QString join(const QString &root, const QString &relative)
+QString join(const QString &root, const QByteArray &relative)
 {
-    return relative == QLatin1String(".") ? root : root + u'/' + relative;
+    return relative == "." ? root : root + u'/' + shownName(relative);
 }
 
-QString parentOf(const QString &relative)
+QByteArray parentOf(const QByteArray &relative)
 {
-    const qsizetype slash = relative.lastIndexOf(u'/');
-    return slash < 0 ? QString() : relative.left(slash);
+    const qsizetype slash = relative.lastIndexOf('/');
+    return slash < 0 ? QByteArray() : relative.left(slash);
 }
 
-QByteArray nameOf(const QString &relative)
+QByteArray nameOf(const QByteArray &relative)
 {
-    return QFile::encodeName(relative.mid(relative.lastIndexOf(u'/') + 1));
+    return relative.mid(relative.lastIndexOf('/') + 1);
+}
+
+QByteArray childOf(const QByteArray &relative, const QByteArray &name)
+{
+    return relative == "." || relative.isEmpty() ? name : relative + '/' + name;
+}
+
+bool validUtf8(const QByteArray &bytes)
+{
+    return QString::fromUtf8(bytes).toUtf8() == bytes;
+}
+
+QList<QByteArray> bytesOf(const QStringList &names)
+{
+    QList<QByteArray> list;
+    for (const QString &name : names)
+        list.append(QFile::encodeName(name));
+    return list;
 }
 
 Outcome failure(const QString &kind, const QString &error)
@@ -65,15 +83,15 @@ Outcome ioFailure(const QString &what, int error)
 
 // The directory `relative` below `root` (the root itself for "" or "."),
 // opened without links and mount points.
-fs::Fd openDirectoryAt(int root, const QString &relative, int *error)
+fs::Fd openDirectoryAt(int root, const QByteArray &relative, int *error)
 {
-    if (relative.isEmpty() || relative == QLatin1String(".")) {
+    if (relative.isEmpty() || relative == ".") {
         const int fd = ::fcntl(root, F_DUPFD_CLOEXEC, 0);
         if (fd < 0 && error)
             *error = errno;
         return fs::Fd(fd);
     }
-    const int fd = fs::openBeneath(root, QFile::encodeName(relative), O_RDONLY | O_DIRECTORY);
+    const int fd = fs::openBeneath(root, relative, O_RDONLY | O_DIRECTORY);
     if (fd < 0 && error)
         *error = errno;
     return fs::Fd(fd);
@@ -176,6 +194,21 @@ Outcome applyMetadata(int sourceFd, int targetFd, const Entry &entry, const QStr
 
 } // namespace
 
+QString shownName(const QByteArray &path)
+{
+    if (validUtf8(path))
+        return QString::fromUtf8(path);
+    QString shown;
+    for (const char byte : path) {
+        const auto value = uchar(byte);
+        if (value >= 0x20 && value < 0x7f)
+            shown += QLatin1Char(byte);
+        else
+            shown += QStringLiteral("\\x%1").arg(uint(value), 2, 16, QLatin1Char('0'));
+    }
+    return shown;
+}
+
 Identity identityOf(int fd)
 {
     struct stat status{};
@@ -228,8 +261,7 @@ QByteArray Manifest::toJson() const
 {
     QJsonArray list;
     for (const Entry &entry : entries) {
-        QJsonObject object{{QStringLiteral("p"), entry.path},
-                           {QStringLiteral("k"), entry.kind == Kind::Directory ? QStringLiteral("d") : entry.kind == Kind::Link ? QStringLiteral("l") : QStringLiteral("f")},
+        QJsonObject object{{QStringLiteral("k"), entry.kind == Kind::Directory ? QStringLiteral("d") : entry.kind == Kind::Link ? QStringLiteral("l") : QStringLiteral("f")},
                            {QStringLiteral("m"), double(entry.mode)},
                            {QStringLiteral("g"), double(entry.gid)},
                            {QStringLiteral("s"), QString::number(entry.size)},
@@ -239,8 +271,20 @@ QByteArray Manifest::toJson() const
                            {QStringLiteral("i"), QString::number(entry.inode)},
                            {QStringLiteral("n"), QString::number(entry.links)},
                            {QStringLiteral("h"), QString::fromLatin1(entry.digest.toBase64())}};
+        // A name that is not valid UTF-8 as its bytes, in base64.
+        const auto putPath = [&object](const char *text, const char *bytes, const QByteArray &path) {
+            if (validUtf8(path))
+                object.insert(QLatin1String(text), QString::fromUtf8(path));
+            else
+                object.insert(QLatin1String(bytes), QString::fromLatin1(path.toBase64()));
+        };
+        putPath("p", "P", entry.path);
         if (!entry.linkOf.isEmpty())
-            object.insert(QStringLiteral("o"), entry.linkOf);
+            putPath("o", "O", entry.linkOf);
+        if (entry.copyInode != 0) {
+            object.insert(QStringLiteral("I"), QString::number(entry.copyInode));
+            object.insert(QStringLiteral("C"), QString::number(entry.copyCtimeNs));
+        }
         if (entry.ownCopy)
             object.insert(QStringLiteral("w"), true);
         if (entry.copyMtimeNs >= 0)
@@ -268,13 +312,17 @@ std::optional<Manifest> Manifest::fromJson(const QByteArray &bytes)
     for (const QJsonValue value : root.value(QStringLiteral("entries")).toArray()) {
         const QJsonObject object = value.toObject();
         Entry entry;
-        entry.path = object.value(QStringLiteral("p")).toString();
-        bool ok = false;
-        const QList<QByteArray> parts = QFile::encodeName(entry.path).split('/');
-        if (entry.path != QLatin1String(".")) {
-            fs::componentsOf(entry.path, ok);
-            if (!ok || entry.path.isEmpty() || parts.contains(QByteArray()))
+        const auto pathOf = [&object](const char *text, const char *bytes) {
+            return object.contains(QLatin1String(bytes)) ? QByteArray::fromBase64(object.value(QLatin1String(bytes)).toString().toLatin1())
+                                                         : object.value(QLatin1String(text)).toString().toUtf8();
+        };
+        entry.path = pathOf("p", "P");
+        if (entry.path != ".") {
+            if (entry.path.isEmpty() || entry.path.startsWith('/'))
                 return std::nullopt;
+            for (const QByteArray &part : entry.path.split('/'))
+                if (!fs::isComponent(part))
+                    return std::nullopt;
         }
         const QString kind = object.value(QStringLiteral("k")).toString();
         if (kind != QLatin1String("d") && kind != QLatin1String("f") && kind != QLatin1String("l"))
@@ -289,17 +337,19 @@ std::optional<Manifest> Manifest::fromJson(const QByteArray &bytes)
         entry.inode = object.value(QStringLiteral("i")).toString().toULongLong();
         entry.links = object.value(QStringLiteral("n")).toString().toULongLong();
         entry.digest = QByteArray::fromBase64(object.value(QStringLiteral("h")).toString().toLatin1());
-        entry.linkOf = object.value(QStringLiteral("o")).toString();
+        entry.linkOf = pathOf("o", "O");
+        entry.copyInode = object.value(QStringLiteral("I")).toString().toULongLong();
+        entry.copyCtimeNs = object.value(QStringLiteral("C")).toString().toLongLong();
         entry.ownCopy = object.value(QStringLiteral("w")).toBool();
         entry.copyMtimeNs = object.contains(QStringLiteral("T")) ? object.value(QStringLiteral("T")).toString().toLongLong() : -1;
         manifest.entries.push_back(entry);
     }
-    if (manifest.entries.empty() || manifest.entries.front().path != QLatin1String("."))
+    if (manifest.entries.empty() || manifest.entries.front().path != ".")
         return std::nullopt;
     return manifest;
 }
 
-const Entry *Manifest::find(const QString &path) const
+const Entry *Manifest::find(const QByteArray &path) const
 {
     for (const Entry &entry : entries)
         if (entry.path == path)
@@ -312,13 +362,14 @@ const Entry *Manifest::find(const QString &path) const
 namespace {
 
 struct Scanner {
-    const ScanOptions &options;
     const QString &shown;
     Manifest &manifest;
-    std::map<std::pair<quint64, quint64>, QString> seen;
+    QList<QByteArray> skip, ownCopy, dropWhenOnlySkipped;
+    QList<std::pair<QByteArray, qint64>> copyMtimes;
+    std::map<std::pair<quint64, quint64>, QByteArray> seen;
     uid_t owner = ::geteuid();
 
-    Entry entryOf(const QString &path, const struct stat &status) const
+    Entry entryOf(const QByteArray &path, const struct stat &status) const
     {
         Entry entry;
         entry.path = path;
@@ -331,13 +382,13 @@ struct Scanner {
         entry.ctimeNs = nanoseconds(status.st_ctim);
         entry.inode = quint64(status.st_ino);
         entry.links = quint64(status.st_nlink);
-        for (const auto &[at, time] : options.copyMtimes)
+        for (const auto &[at, time] : copyMtimes)
             if (at == path)
                 entry.copyMtimeNs = time;
         return entry;
     }
 
-    Outcome walk(int dir, const QString &relative)
+    Outcome walk(int dir, const QByteArray &relative)
     {
         const QString where = join(shown, relative);
         const auto names = fs::namesIn(dir, where);
@@ -346,8 +397,8 @@ struct Scanner {
         QList<QByteArray> sorted = *names;
         std::sort(sorted.begin(), sorted.end());
         for (const QByteArray &name : sorted) {
-            const QString path = relative == QLatin1String(".") ? QFile::decodeName(name) : relative + u'/' + QFile::decodeName(name);
-            if (options.skip.contains(path))
+            const QByteArray path = childOf(relative, name);
+            if (skip.contains(path))
                 continue;
             struct stat status{};
             if (!fs::statAt(dir, name, status))
@@ -369,12 +420,12 @@ struct Scanner {
                     return failure(QStringLiteral("io"), fs::refusedPath(join(shown, path), errno).message);
                 }
                 const fs::Fd child(fd);
-                if (options.dropWhenOnlySkipped.contains(path)) {
+                if (dropWhenOnlySkipped.contains(path)) {
                     const auto inner = fs::namesIn(child.get(), join(shown, path));
                     bool onlySkipped = inner.ok();
                     if (inner)
                         for (const QByteArray &innerName : *inner)
-                            if (!options.skip.contains(path + u'/' + QFile::decodeName(innerName)))
+                            if (!skip.contains(path + '/' + innerName))
                                 onlySkipped = false;
                     if (onlySkipped)
                         continue;
@@ -385,7 +436,7 @@ struct Scanner {
                 continue;
             }
             Entry entry = entryOf(path, status);
-            entry.ownCopy = options.ownCopy.contains(path);
+            entry.ownCopy = ownCopy.contains(path);
             if (S_ISLNK(status.st_mode)) {
                 entry.digest = linkTextAt(dir, name);
                 if (entry.digest.isEmpty())
@@ -420,9 +471,11 @@ Outcome scanTree(int root, const QString &shown, const ScanOptions &options, Man
     struct stat status{};
     if (::fstat(root, &status) != 0)
         return ioFailure(QStringLiteral("cannot inspect %1").arg(shown), errno);
-    Scanner scanner{options, shown, manifest, {}};
-    manifest.entries.push_back(scanner.entryOf(QStringLiteral("."), status));
-    return scanner.walk(root, QStringLiteral("."));
+    Scanner scanner{shown, manifest, bytesOf(options.skip), bytesOf(options.ownCopy), bytesOf(options.dropWhenOnlySkipped), {}, {}};
+    for (const auto &[at, time] : options.copyMtimes)
+        scanner.copyMtimes.append({QFile::encodeName(at), time});
+    manifest.entries.push_back(scanner.entryOf(QByteArrayLiteral("."), status));
+    return scanner.walk(root, QByteArrayLiteral("."));
 }
 
 // ---- copy -------------------------------------------------------------------------------
@@ -446,7 +499,7 @@ struct Copier {
 
     Outcome stopped() const { return failure(QStringLiteral("cancelled"), QStringLiteral("cancelled")); }
 
-    Outcome changed(const QString &path) const
+    Outcome changed(const QByteArray &path) const
     {
         return failure(QStringLiteral("changed"),
                        QStringLiteral("%1 changed while it was being copied; nothing was moved, try again").arg(join(sourceShown, path)));
@@ -514,7 +567,7 @@ struct Copier {
             return stopped();
         if (control.checkpoint && !control.point.isEmpty())
             control.checkpoint(control.point);
-        const QString parent = parentOf(entry.path);
+        const QByteArray parent = parentOf(entry.path);
         int error = 0;
         const fs::Fd sourceDir = openDirectoryAt(source, parent, &error);
         if (!sourceDir.valid())
@@ -581,7 +634,7 @@ Outcome copyTree(int source, const QString &sourceShown, int target, const QStri
     Copier copier{source, sourceShown, target, targetShown, control};
     copier.report();
     for (Entry &entry : manifest.entries) {
-        if (entry.path == QLatin1String("."))
+        if (entry.path == ".")
             continue;
         if (const Outcome copied = copier.copyEntry(entry, manifest.entries); !copied.ok())
             return copied;
@@ -596,6 +649,17 @@ Outcome copyTree(int source, const QString &sourceShown, int target, const QStri
         if (const Outcome finished = copier.finishDirectory(*it); !finished.ok())
             return finished;
     }
+    // What the copy wrote, as it is now that nothing more is written in it.
+    for (Entry &entry : manifest.entries) {
+        struct stat status{};
+        const bool root = entry.path == ".";
+        int error = 0;
+        const fs::Fd dir = openDirectoryAt(target, root ? QByteArray() : parentOf(entry.path), &error);
+        if (!dir.valid() || !(root ? ::fstat(dir.get(), &status) == 0 : fs::statAt(dir.get(), nameOf(entry.path), status)))
+            return ioFailure(QStringLiteral("cannot inspect %1").arg(join(targetShown, entry.path)), dir.valid() ? errno : error);
+        entry.copyInode = quint64(status.st_ino);
+        entry.copyCtimeNs = nanoseconds(status.st_ctim);
+    }
     if (::syncfs(target) != 0)
         return ioFailure(QStringLiteral("cannot flush %1 to its disk").arg(targetShown), errno);
     return {};
@@ -606,19 +670,19 @@ Outcome copyTree(int source, const QString &sourceShown, int target, const QStri
 Outcome verifyCopy(int source, const QString &sourceShown, int target, const QString &targetShown, const Manifest &manifest, const Control &control)
 {
     qint64 bytesDone = 0, filesDone = 0;
-    std::map<QString, quint64> targetInodes;
+    std::map<QByteArray, quint64> targetInodes;
     QByteArray buffer(chunkBytes, Qt::Uninitialized);
-    const auto differs = [&targetShown, &sourceShown](const QString &path) {
+    const auto differs = [&targetShown, &sourceShown](const QByteArray &path) {
         return failure(QStringLiteral("io"), QStringLiteral("the copy %1 differs from %2").arg(join(targetShown, path), join(sourceShown, path)));
     };
     for (const Entry &entry : manifest.entries) {
         if (control.stopped())
             return failure(QStringLiteral("cancelled"), QStringLiteral("cancelled"));
-        const QString parent = parentOf(entry.path);
-        const bool root = entry.path == QLatin1String(".");
+        const QByteArray parent = parentOf(entry.path);
+        const bool root = entry.path == ".";
         int error = 0;
-        const fs::Fd sourceDir = openDirectoryAt(source, root ? QString() : parent, &error);
-        const fs::Fd targetDir = openDirectoryAt(target, root ? QString() : parent, &error);
+        const fs::Fd sourceDir = openDirectoryAt(source, root ? QByteArray() : parent, &error);
+        const fs::Fd targetDir = openDirectoryAt(target, root ? QByteArray() : parent, &error);
         if (!sourceDir.valid() || !targetDir.valid())
             return differs(entry.path);
         struct stat here{}, there{};
@@ -707,12 +771,12 @@ QString Removed::describe(const QString &where) const
 Removed removeVerified(int source, const QString &sourceShown, const Manifest &manifest, const Control &control)
 {
     Removed removed;
-    std::set<QString> listed;
+    std::set<QByteArray> listed;
     for (const Entry &entry : manifest.entries)
         listed.insert(entry.path);
     for (auto it = manifest.entries.rbegin(); it != manifest.entries.rend(); ++it) {
         const Entry &entry = *it;
-        if (entry.path == QLatin1String("."))
+        if (entry.path == ".")
             continue;
         if (control.checkpoint && !control.point.isEmpty())
             control.checkpoint(control.point);
@@ -720,7 +784,7 @@ Removed removeVerified(int source, const QString &sourceShown, const Manifest &m
         const fs::Fd dir = openDirectoryAt(source, parentOf(entry.path), &error);
         if (!dir.valid()) {
             if (error != ENOENT)
-                removed.changed << entry.path;
+                removed.changed << shownName(entry.path);
             continue;
         }
         const QByteArray name = nameOf(entry.path);
@@ -733,7 +797,7 @@ Removed removeVerified(int source, const QString &sourceShown, const Manifest &m
         const bool same = kindOf(now) == entry.kind && quint64(now.st_ino) == entry.inode;
         if (entry.kind == Kind::Directory) {
             if (!same) {
-                removed.changed << entry.path;
+                removed.changed << shownName(entry.path);
                 continue;
             }
             if (::unlinkat(dir.get(), name.constData(), AT_REMOVEDIR) == 0)
@@ -744,13 +808,13 @@ Removed removeVerified(int source, const QString &sourceShown, const Manifest &m
                 continue;
             }
             // Holds what came in later: named, and left.
-            const fs::Fd inner = openDirectoryAt(dir.get(), QFile::decodeName(name), &error);
+            const fs::Fd inner = openDirectoryAt(dir.get(), name, &error);
             const auto names = inner.valid() ? fs::namesIn(inner.get(), join(sourceShown, entry.path)) : Result<QList<QByteArray>>(QList<QByteArray>{});
             if (names)
                 for (const QByteArray &child : *names) {
-                    const QString path = entry.path + u'/' + QFile::decodeName(child);
+                    const QByteArray path = entry.path + '/' + child;
                     if (listed.find(path) == listed.end())
-                        removed.added << path;
+                        removed.added << shownName(path);
                 }
             continue;
         }
@@ -761,7 +825,7 @@ Removed removeVerified(int source, const QString &sourceShown, const Manifest &m
         else
             unchanged = unchanged && linkTextAt(dir.get(), name) == entry.digest;
         if (!unchanged) {
-            removed.changed << entry.path;
+            removed.changed << shownName(entry.path);
             continue;
         }
         if (::unlinkat(dir.get(), name.constData(), 0) != 0 && errno != ENOENT && removed.error.isEmpty())
@@ -770,8 +834,8 @@ Removed removeVerified(int source, const QString &sourceShown, const Manifest &m
     // What came in at the root.
     if (const auto names = fs::namesIn(source, sourceShown)) {
         for (const QByteArray &child : *names)
-            if (listed.find(QFile::decodeName(child)) == listed.end())
-                removed.added << QFile::decodeName(child);
+            if (listed.find(child) == listed.end())
+                removed.added << shownName(child);
         removed.empty = names->isEmpty();
     }
     std::sort(removed.changed.begin(), removed.changed.end());
@@ -791,39 +855,133 @@ Status removeOwnedDirectory(int parent, const QString &name, const Identity &exp
     return fs::removeAt(parent, native, shown);
 }
 
-bool removeCopy(int parent, const QString &name, const Identity &expected, const Manifest &manifest, const QStringList &extra,
-                const QString &shown, QString *error)
+QString CopyRemoval::describe(const QString &where) const
 {
+    QStringList parts;
+    if (notTheCopy)
+        parts << QStringLiteral("%1 is not the copy this move made; it is left as it is").arg(where);
+    if (!changed.isEmpty())
+        parts << QStringLiteral("kept in %1, as they changed after the copy wrote them: %2").arg(where, changed.join(QStringLiteral(", ")));
+    if (!added.isEmpty())
+        parts << QStringLiteral("kept in %1, as the copy did not make them: %2").arg(where, added.join(QStringLiteral(", ")));
+    if (!error.isEmpty())
+        parts << error;
+    return parts.join(QStringLiteral("; "));
+}
+
+CopyRemoval removeCopy(int parent, const QString &name, const Identity &expected, const Manifest &manifest, const QString &shown)
+{
+    CopyRemoval removal;
     int failed = 0;
     const fs::Fd root = openChild(parent, name, &failed);
-    if (!root.valid())
-        return failed == ENOENT;
-    if (identityOf(root.get()) != expected) {
-        *error = QStringLiteral("%1 is not the copy this move made; it is left as it is").arg(shown);
-        return false;
+    if (!root.valid()) {
+        if (failed == ENOENT)
+            removal.gone = true;
+        else
+            removal.error = fs::ioError(QStringLiteral("cannot open %1").arg(shown), failed).message;
+        return removal;
     }
-    for (const QString &path : extra)
-        static_cast<void>(::unlinkat(root.get(), QFile::encodeName(path).constData(), 0));
+    if (identityOf(root.get()) != expected) {
+        removal.notTheCopy = true;
+        return removal;
+    }
+    std::set<QByteArray> listed;
+    for (const Entry &entry : manifest.entries)
+        listed.insert(entry.path);
     for (auto it = manifest.entries.rbegin(); it != manifest.entries.rend(); ++it) {
         const Entry &entry = *it;
-        if (entry.path == QLatin1String(".") || entry.ownCopy)
+        if (entry.path == ".")
             continue;
         const fs::Fd dir = openDirectoryAt(root.get(), parentOf(entry.path), &failed);
-        if (!dir.valid())
+        if (!dir.valid()) {
+            if (failed != ENOENT && removal.error.isEmpty())
+                removal.error = fs::ioError(QStringLiteral("cannot open %1").arg(join(shown, parentOf(entry.path))), failed).message;
             continue;
+        }
         const QByteArray child = nameOf(entry.path);
         struct stat now{};
-        if (!fs::statAt(dir.get(), child, now) || kindOf(now) != entry.kind)
+        if (!fs::statAt(dir.get(), child, now)) {
+            if (errno != ENOENT && removal.error.isEmpty())
+                removal.error = fs::ioError(QStringLiteral("cannot inspect %1").arg(join(shown, entry.path)), errno).message;
             continue;
-        if (entry.kind == Kind::Directory)
-            static_cast<void>(::unlinkat(dir.get(), child.constData(), AT_REMOVEDIR));
-        else if (entry.kind == Kind::Link || quint64(now.st_size) == entry.size)
-            static_cast<void>(::unlinkat(dir.get(), child.constData(), 0));
+        }
+        if (kindOf(now) != entry.kind || entry.copyInode == 0 || quint64(now.st_ino) != entry.copyInode) {
+            removal.changed << shownName(entry.path);
+            continue;
+        }
+        if (entry.kind == Kind::Directory) {
+            if (::unlinkat(dir.get(), child.constData(), AT_REMOVEDIR) == 0)
+                continue;
+            if (errno != ENOTEMPTY && errno != EEXIST) {
+                if (removal.error.isEmpty())
+                    removal.error = fs::ioError(QStringLiteral("cannot remove %1").arg(join(shown, entry.path)), errno).message;
+                continue;
+            }
+            const fs::Fd inner = openDirectoryAt(dir.get(), child, &failed);
+            if (const auto names = inner.valid() ? fs::namesIn(inner.get(), join(shown, entry.path)) : Result<QList<QByteArray>>(QList<QByteArray>{}))
+                for (const QByteArray &name : *names)
+                    if (listed.find(entry.path + '/' + name) == listed.end())
+                        removal.added << shownName(entry.path + '/' + name);
+            continue;
+        }
+        // Exactly what the copy wrote: its size and times, and (for a file
+        // of one name, whose change time no other name moves) its change
+        // time; a link's text.
+        const qint64 mtime = entry.copyMtimeNs >= 0 ? entry.copyMtimeNs : entry.mtimeNs;
+        bool same = true;
+        if (entry.ownCopy)
+            same = nanoseconds(now.st_ctim) == entry.copyCtimeNs;
+        else if (entry.kind == Kind::File)
+            same = quint64(now.st_size) == entry.size && nanoseconds(now.st_mtim) == mtime
+                && (entry.links > 1 || now.st_nlink > 1 || nanoseconds(now.st_ctim) == entry.copyCtimeNs);
+        else
+            same = linkTextAt(dir.get(), child) == entry.digest && nanoseconds(now.st_ctim) == entry.copyCtimeNs;
+        if (!same) {
+            removal.changed << shownName(entry.path);
+            continue;
+        }
+        if (::unlinkat(dir.get(), child.constData(), 0) != 0 && errno != ENOENT && removal.error.isEmpty())
+            removal.error = fs::ioError(QStringLiteral("cannot remove %1").arg(join(shown, entry.path)), errno).message;
     }
-    if (::unlinkat(parent, QFile::encodeName(name).constData(), AT_REMOVEDIR) == 0)
-        return true;
-    *error = QStringLiteral("%1 holds files the move did not make; they are left there").arg(shown);
-    return false;
+    if (const auto names = fs::namesIn(root.get(), shown))
+        for (const QByteArray &child : *names)
+            if (listed.find(child) == listed.end())
+                removal.added << shownName(child);
+    std::sort(removal.changed.begin(), removal.changed.end());
+    std::sort(removal.added.begin(), removal.added.end());
+    removal.added.removeDuplicates();
+    if (::unlinkat(parent, QFile::encodeName(name).constData(), AT_REMOVEDIR) == 0) {
+        removal.gone = true;
+    } else if (errno != ENOTEMPTY && errno != EEXIST && removal.error.isEmpty()) {
+        removal.error = fs::ioError(QStringLiteral("cannot remove %1").arg(shown), errno).message;
+    }
+    return removal;
+}
+
+QStringList checkPlaced(int target, const Manifest &manifest)
+{
+    QStringList differences;
+    for (const Entry &entry : manifest.entries) {
+        if (entry.path == ".")
+            continue;
+        int error = 0;
+        const fs::Fd dir = openDirectoryAt(target, parentOf(entry.path), &error);
+        struct stat now{};
+        if (!dir.valid() || !fs::statAt(dir.get(), nameOf(entry.path), now)) {
+            differences << QStringLiteral("missing: %1").arg(shownName(entry.path));
+            continue;
+        }
+        bool same = kindOf(now) == entry.kind;
+        if (same && !entry.ownCopy) {
+            if (entry.kind == Kind::File)
+                same = quint64(now.st_size) == entry.size && nanoseconds(now.st_mtim) == (entry.copyMtimeNs >= 0 ? entry.copyMtimeNs : entry.mtimeNs);
+            else if (entry.kind == Kind::Link)
+                same = linkTextAt(dir.get(), nameOf(entry.path)) == entry.digest;
+        }
+        if (!same)
+            differences << QStringLiteral("changed: %1").arg(shownName(entry.path));
+    }
+    return differences;
 }
 
 } // namespace tavern::locations::tree

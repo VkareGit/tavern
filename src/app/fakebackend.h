@@ -37,12 +37,15 @@
 //              "foundVersion": "...", "foundLogin": true, "moving": true,
 //              "moveCopies": true, "moveStage": "Copying", "moveDone": n,
 //              "moveTotal": n, "failure": "io", "failureDetail": "...",
-//              "moved": false}
+//              "moved": false, "pendingMove": true, "pendingWaitingFor": "...",
+//              "pendingLeftBehind": "...", "pendingDetail": "...",
+//              "missing": true, "missingDetail": "..."}
 //            the Tavern folder's whole state (folderstate.h), every field not
 //            given at its default (a chosen folder, nothing looked at)
 //
 // The folder's requests run the handlers "checkFolder", "chooseFolder",
-// "keepFound", "moveFolder" and "cancelMove".
+// "keepFound", "moveFolder", "cancelMove", "forgetMove", "findMissing" and
+// "replaceMissing".
 //
 // Settings live in memory: a write succeeds unless failWrites is set, and
 // writtenSettings() lists every write, in order.
@@ -118,6 +121,9 @@ protected:
     void keepEarlierInstall() override;
     void moveFolder(const QString &path) override;
     void cancelFolderMove() override;
+    void forgetFolderMove() override;
+    void findMissingFolder(const QString &path) override;
+    void replaceMissingFolder(const QString &path) override;
 
 private:
     struct Track {

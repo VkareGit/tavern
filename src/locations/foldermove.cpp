@@ -233,6 +233,85 @@ quint64 mountOf(int fd)
     return ::fstat(fd, &status) == 0 ? quint64(status.st_dev) : 0;
 }
 
+// ---- reaching a place, and making a step last -----------------------------------
+
+// The parent of `path`, opened by its path, and whether it is the very
+// directory the journal recorded (fourth review F1, F2). With no recorded
+// identity (a journal of an earlier Tavern), a parent on `device` is taken.
+struct Parent {
+    fs::Fd fd;
+    bool reached = false;
+    QString why;
+};
+
+Parent reachParent(const QString &path, const Identity &recorded, quint64 device = 0)
+{
+    Parent parent;
+    const QString shown = parentPath(path);
+    parent.fd = fs::Fd(::open(native(shown).constData(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
+    if (!parent.fd.valid()) {
+        parent.why = QStringLiteral("%1 cannot be reached (%2)").arg(shown, systemText(errno));
+        return parent;
+    }
+    const Identity now = tree::identityOf(parent.fd.get());
+    if (recorded.valid() ? now == recorded : (device == 0 || now.device == device)) {
+        parent.reached = true;
+        return parent;
+    }
+    parent.why = QStringLiteral("%1 is not the folder it was when the move began (an empty mount point of a disk that is not connected?)").arg(shown);
+    return parent;
+}
+
+// Creates the missing directories of `path` (0777 less the umask, as
+// mkdir -p does), each flushed in its parent, so a rename into the last one
+// does not outlive the directory it went into (F3). Empty, or why not.
+QString makePathDurably(const QString &path)
+{
+    QStringList missing;
+    QString existing = QDir::cleanPath(path);
+    while (existing != QLatin1String("/") && !QFileInfo(existing).isDir()) {
+        missing.prepend(existing);
+        existing = parentPath(existing);
+    }
+    for (const QString &directory : missing) {
+        if (::mkdir(native(directory).constData(), 0777) != 0 && errno != EEXIST)
+            return QStringLiteral("cannot create %1: %2").arg(directory, systemText(errno));
+        const fs::Fd above = openParent(directory);
+        QString why;
+        if (!above.valid() || !syncDirectoryAt(above.get(), parentPath(directory), &why))
+            return above.valid() ? why : QStringLiteral("cannot open %1").arg(parentPath(directory));
+    }
+    return {};
+}
+
+// fsync(2) of the directories holding `a` and `b` (one rename's two
+// parents): the rename lasts once this returns empty.
+QString syncParents(const QString &a, const QString &b)
+{
+    for (const QString &path : {a, b}) {
+        const fs::Fd parent = openParent(path);
+        QString why;
+        if (!parent.valid())
+            return QStringLiteral("cannot open %1: %2").arg(parentPath(path), systemText(errno));
+        if (!syncDirectoryAt(parent.get(), parentPath(path), &why))
+            return why;
+        if (parentPath(a) == parentPath(b))
+            break;
+    }
+    return {};
+}
+
+// "; among them is a copy of the saved login" when a list of kept entries
+// holds the saved login (fourth review L4: a login that waited may have
+// been written there).
+QString loginNote(const QStringList &kept)
+{
+    for (const QString &entry : kept)
+        if (entry == QLatin1String(".hearthstone.tavern-token"))
+            return QStringLiteral("; among them is a copy of the saved login (.hearthstone.tavern-token)");
+    return {};
+}
+
 // ---- the manifest file -------------------------------------------------------------
 
 // Beside the settings file, which does not move with the folder (T14): the
@@ -365,9 +444,18 @@ Brought bringStore(const QString &settingsPath, const Saved &saved, const std::f
     }
     const fs::Fd oldFd = tree::openFolder(from, &error);
     if (!oldFd.valid()) {
-        // Gone already (a rename that a kill interrupted right after).
-        if (error != ENOENT)
+        // Gone already (a rename that a kill interrupted right after): made
+        // to last before the record goes.
+        if (error != ENOENT) {
             brought.problem = QStringLiteral("the earlier store %1 cannot be opened (%2); it stays where it is").arg(from, systemText(error));
+            return brought;
+        }
+        QString why;
+        if (const fs::Fd oldParent = openParent(from);
+            !syncDirectoryAt(folderFd.get(), folder, &why) || (oldParent.valid() && !syncDirectoryAt(oldParent.get(), parentPath(from), &why))) {
+            brought.problem = why;
+            brought.again = true;
+        }
         return brought;
     }
     if (!placed && storeId.valid()) {
@@ -410,6 +498,16 @@ Brought bringStore(const QString &settingsPath, const Saved &saved, const std::f
                 if (madeLock && moved.valid() && fs::statAt(moved.get(), lockFileName, now) && ::fstat(lock.get(), &held) == 0
                     && now.st_ino == held.st_ino)
                     ::unlinkat(moved.get(), lockFileName, 0);
+                hit(checkpoint, u"store-renamed");
+                // On the disk in both parents before the record of it goes
+                // (fourth review L6); else the record stays for the next
+                // start, which flushes again.
+                QString why;
+                if (!syncDirectoryAt(folderFd.get(), folder, &why) || !syncDirectoryAt(oldParent.get(), parentPath(from), &why)) {
+                    brought.problem = QStringLiteral("the store moved into %1, but %2; the next start of Tavern finishes it").arg(folder, why);
+                    brought.again = true;
+                    return brought;
+                }
                 hit(checkpoint, u"store-moved");
                 return brought;
             }
@@ -499,6 +597,110 @@ Brought bringStore(const QString &settingsPath, const Saved &saved, const std::f
 
 // ---- recovery ------------------------------------------------------------------------------
 
+// What stays where it is when the record of `record` is dropped without
+// finishing it (forgetMove, and every pending sentence).
+QString leftBehindOf(const MoveRecord &record, bool switched)
+{
+    if (record.method == MoveRecord::Method::Rename)
+        return QStringLiteral("nothing of the move's own; the folder itself was found neither in %1 nor in %2, and the settings keep naming %3")
+            .arg(record.from, record.to, switched ? record.to : record.from);
+    if (switched)
+        return QStringLiteral("the old folder %1, which may still hold the game, the game's home and a copy of the saved login").arg(record.from);
+    if (record.staging.isEmpty())
+        return QStringLiteral("nothing of the move's own");
+    return QStringLiteral("whatever the stopped copy left in %1: the hidden folder %1/%2, or a copy at %3, which may hold the game and a copy of "
+                          "the saved login")
+        .arg(parentPath(record.to), record.staging, record.to);
+}
+
+// The journal stays: what waits, and where, in the result (the rule in
+// foldermove.h). `why` says what is wrong; `waitingFor` is the place.
+Recovery pendingRecovery(const MoveRecord &record, bool switched, const QString &why, const QString &waitingFor,
+                         const QString &until = {})
+{
+    Recovery recovery;
+    recovery.acted = true;
+    PendingMove pending;
+    pending.from = record.from;
+    pending.to = record.to;
+    pending.switched = switched;
+    pending.waitingFor = waitingFor;
+    pending.leftBehind = leftBehindOf(record, switched);
+    recovery.pending = pending;
+    recovery.problem = QStringLiteral("the move of the Tavern folder from %1 to %2 is not finished: %3. Waiting there: %4. %5; until then the "
+                                      "Tavern folder in use, %6, works as usual. 'tavern folder --forget-move' stops waiting and leaves it "
+                                      "where it is")
+                           .arg(record.from, record.to, why, pending.leftBehind,
+                                until.isEmpty() ? QStringLiteral("Tavern finishes the move by itself at a start once %1 can be reached").arg(waitingFor)
+                                                : until,
+                                switched ? record.to : record.from);
+    recovery.message = recovery.problem;
+    return recovery;
+}
+
+// Undoes a copy that is not switched to, in the target's parent (a
+// directory proven to be the journal's): the copy placed under the new
+// name by its manifest (only what is still exactly what the copy wrote,
+// L2), the empty folder that was there put back as itself (L5), the staging
+// directory by its identity. `error` is what could not be reached or
+// removed (the record must stay); `notes` is what was left on purpose.
+struct Undone {
+    QString error;
+    QString notes;
+};
+
+Undone undoCopy(int parent, const MoveRecord &record, const tree::Manifest *manifest)
+{
+    Undone undone;
+    const Identity staging{record.stagingDevice, record.stagingInode};
+    const Identity target{record.targetDevice, record.targetInode};
+    const QString finalName = lastName(record.to);
+    const QString stagingShown = parentPath(record.to) + u'/' + record.staging;
+    QStringList notes;
+    if (staging.valid() && identityIn(parent, finalName) == staging) {
+        if (!manifest) {
+            notes << QStringLiteral("the copy %1 is left as it is: the list of what it holds is missing").arg(record.to);
+        } else {
+            const tree::CopyRemoval removal = tree::removeCopy(parent, finalName, staging, *manifest, record.to);
+            if (!removal.error.isEmpty())
+                undone.error = removal.error;
+            if (const QString said = removal.describe(record.to); !said.isEmpty())
+                notes << said + loginNote(removal.changed + removal.added);
+            const bool waiting = target.valid() && identityIn(parent, record.staging) == target;
+            if (removal.gone && waiting) {
+                // The empty folder that was there, back as itself.
+                if (::renameat2(parent, native(record.staging).constData(), parent, native(finalName).constData(), RENAME_NOREPLACE) != 0)
+                    undone.error = QStringLiteral("cannot put the folder %1 back from %2: %3").arg(record.to, stagingShown, systemText(errno));
+            } else if (removal.gone && !record.createdTarget && !target.valid()) {
+                // A journal of an earlier Tavern: a new empty folder.
+                ::mkdirat(parent, native(finalName).constData(), 0755);
+            } else if (!removal.gone && waiting) {
+                ::unlinkat(parent, native(record.staging).constData(), AT_REMOVEDIR);
+            }
+        }
+    }
+    struct stat status{};
+    if (!record.staging.isEmpty() && fs::statAt(parent, native(record.staging), status)) {
+        const Identity there{quint64(status.st_dev), quint64(status.st_ino)};
+        if (staging.valid() && there == staging) {
+            if (const Status removed = tree::removeOwnedDirectory(parent, record.staging, staging, stagingShown); !removed)
+                undone.error = removed.error().message;
+        } else if (!staging.valid()) {
+            // Made but not yet recorded: still empty.
+            ::unlinkat(parent, native(record.staging).constData(), AT_REMOVEDIR);
+        } else if (target.valid() && there == target && identityIn(parent, finalName) != staging) {
+            // The empty folder waits under the staging name, the copy is not
+            // in its place: it goes back.
+            if (::renameat2(parent, native(record.staging).constData(), parent, native(finalName).constData(), RENAME_NOREPLACE) != 0)
+                notes << QStringLiteral("the folder that was at %1 is kept as %2, as something else is at %1 now").arg(record.to, stagingShown);
+        }
+    } else if (!record.staging.isEmpty() && errno != ENOENT && undone.error.isEmpty()) {
+        undone.error = QStringLiteral("cannot inspect %1: %2").arg(stagingShown, systemText(errno));
+    }
+    undone.notes = notes.join(QStringLiteral("; "));
+    return undone;
+}
+
 Recovery recoverRename(const QString &settingsPath, const Saved &saved, const MoveRecord &record)
 {
     Recovery recovery;
@@ -523,18 +725,26 @@ Recovery recoverRename(const QString &settingsPath, const Saved &saved, const Mo
     recovery.acted = true;
     QString finalFolder;
     if (atTo) {
+        // The rename may still be only in memory: on the disk in both
+        // parents before the settings name the new place (F3).
+        if (const QString why = syncParents(record.from, record.to); !why.isEmpty())
+            return pendingRecovery(record, switched, QStringLiteral("the folder is at %1, but %2").arg(record.to, why), record.to,
+                                   QStringLiteral("Tavern finishes the move by itself at a start once the disk takes it"));
         finalFolder = record.to;
         recovery.message = switched ? QStringLiteral("the move to %1 had ended").arg(record.to)
                                     : QStringLiteral("the folder was moved to %1 before Tavern stopped; the settings now name it").arg(record.to);
-    } else if (atFrom && !switched) {
-        recovery.message = QStringLiteral("the move to %1 had not started; nothing changed").arg(record.to);
+    } else if (atFrom) {
+        // Not moved, or moved and taken back by a power cut: the settings
+        // name where it is.
+        finalFolder = record.from;
+        recovery.message = switched ? QStringLiteral("the folder is still at %1; the settings name it again").arg(record.from)
+                                    : QStringLiteral("the move to %1 had not started; nothing changed").arg(record.to);
     } else {
         // Neither place holds the folder (a disk that is not connected):
         // nothing is touched and the record stays for the next start.
-        recovery.problem = QStringLiteral("neither %1 nor %2 is the Tavern folder that was being moved (is its disk connected?); nothing was "
-                                          "changed, and the next start looks again")
-                               .arg(record.from, record.to);
-        return recovery;
+        return pendingRecovery(record, switched,
+                               QStringLiteral("neither %1 nor %2 is the Tavern folder that was being moved (is its disk connected?)").arg(record.from, record.to),
+                               parentPath(record.from));
     }
     held.lock.reset();
     if (atTo)
@@ -550,6 +760,7 @@ Recovery recoverCopy(const QString &settingsPath, const Saved &saved, const Move
     const bool switched = saved.folder == record.to;
     const Identity folder{record.fromDevice, record.fromInode};
     const Identity staging{record.stagingDevice, record.stagingInode};
+    const Identity target{record.targetDevice, record.targetInode};
     int error = 0;
     const fs::Fd fromFd = tree::openFolder(record.from, &error);
     const bool atFrom = fromFd.valid() && tree::identityOf(fromFd.get()) == folder;
@@ -566,42 +777,26 @@ Recovery recoverCopy(const QString &settingsPath, const Saved &saved, const Move
         }
     }
     recovery.acted = true;
-    const fs::Fd parent = openParent(record.to);
+    QStringList notes;
     if (!switched) {
         // The old folder is the one in use; it must be there before anything
         // of the copy goes (the copy may be the only one that can be reached).
-        if (!atFrom) {
-            recovery.problem = QStringLiteral("the Tavern folder %1 is not there (is its disk connected?); nothing was changed, and the next "
-                                              "start looks again")
-                                   .arg(record.from);
-            return recovery;
+        if (!atFrom)
+            return pendingRecovery(record, switched, QStringLiteral("the Tavern folder %1 is not there (is its disk connected?)").arg(record.from),
+                                   record.from);
+        if (!record.staging.isEmpty()) {
+            // The target's parent: the very directory the copy was made in,
+            // or the record waits (F1).
+            const Parent parent = reachParent(record.to, Identity{record.toParentDevice, record.toParentInode}, record.stagingDevice);
+            if (!parent.reached)
+                return pendingRecovery(record, switched, parent.why, parentPath(record.to));
+            const Undone undone = undoCopy(parent.fd.get(), record, manifest ? &*manifest : nullptr);
+            if (!undone.error.isEmpty())
+                return pendingRecovery(record, switched, undone.error, parentPath(record.to),
+                                       QStringLiteral("Tavern tries again at every start"));
+            if (!undone.notes.isEmpty())
+                notes << undone.notes;
         }
-        if (parent.valid() && !record.staging.isEmpty()) {
-            if (staging.valid()) {
-                if (const Status removed = tree::removeOwnedDirectory(parent.get(), record.staging, staging, parentPath(record.to) + u'/' + record.staging);
-                    !removed)
-                    recovery.problem = removed.error().message;
-            } else {
-                // Made but not yet recorded: still empty.
-                ::unlinkat(parent.get(), native(record.staging).constData(), AT_REMOVEDIR);
-            }
-            // Placed under the final name but not switched to: what the copy
-            // made there goes, by its manifest; an empty folder that was
-            // there before comes back.
-            if (staging.valid() && identityIn(parent.get(), lastName(record.to)) == staging) {
-                QString why;
-                if (!manifest)
-                    why = QStringLiteral("the copy %1 is left as it is: the list of what it holds is missing").arg(record.to);
-                else if (tree::removeCopy(parent.get(), lastName(record.to), staging, *manifest, {QLatin1String(markerName)}, record.to, &why)
-                         && !record.createdTarget)
-                    ::mkdirat(parent.get(), native(lastName(record.to)).constData(), 0755);
-                if (!why.isEmpty())
-                    recovery.problem = why;
-            }
-        }
-        if (!parent.valid() && !record.staging.isEmpty())
-            recovery.problem = QStringLiteral("the place of the copy, %1, cannot be reached; whatever the stopped copy left there (%2) stays")
-                                   .arg(parentPath(record.to), record.staging);
         recovery.message = QStringLiteral("the move to %1 was stopped; everything stays in %2").arg(record.to, record.from);
     } else {
         // The settings name the copy: it must be there and be the copy this
@@ -609,24 +804,32 @@ Recovery recoverCopy(const QString &settingsPath, const Saved &saved, const Move
         // folder goes (third review T1).
         const fs::Fd toFd = tree::openFolder(record.to, &error);
         const bool proven = toFd.valid() && staging.valid() && tree::identityOf(toFd.get()) == staging && markerOf(toFd.get()).move == record.id;
-        if (!proven) {
-            recovery.problem = QStringLiteral("the Tavern folder %1 cannot be opened or is not the copy that was made (is its disk connected?); "
-                                              "the old folder %2 and the record of the move are kept, and the next start looks again")
-                                   .arg(record.to, record.from);
-            return recovery;
-        }
+        if (!proven)
+            return pendingRecovery(record, switched,
+                                   QStringLiteral("the Tavern folder %1 cannot be opened or is not the copy that was made (is its disk connected?); "
+                                                  "the old folder %2 is kept")
+                                       .arg(record.to, record.from),
+                                   record.to);
         if (atFrom) {
             if (!manifest) {
-                recovery.problem = QStringLiteral("the old folder %1 is kept: the list of what was copied is missing; remove it by hand once you "
-                                                  "have checked %2")
-                                       .arg(record.from, record.to);
+                notes << QStringLiteral("the old folder %1 is kept: the list of what was copied is missing; remove it by hand once you have "
+                                        "checked %2 (it may hold a copy of the saved login)")
+                             .arg(record.from, record.to);
                 held.lock.reset();
+            } else if (const QStringList differences = tree::checkPlaced(toFd.get(), *manifest); !differences.isEmpty()) {
+                // The new folder lacks something the old one has: the old
+                // one stays whole (fourth review L1).
+                held.lock.reset();
+                return pendingRecovery(record, switched,
+                                       QStringLiteral("the new folder %1 is not what was copied (%2), so the old folder %3 is kept whole")
+                                           .arg(record.to, differences.join(QStringLiteral(", ")), record.from),
+                                       record.to,
+                                       QStringLiteral("Put back what is missing in %1 (it is still in %2), and the next start finishes the move")
+                                           .arg(record.to, record.from));
             } else {
                 LoginLock login;
-                if (const QString locked = login.take(fromFd.get()); !locked.isEmpty()) {
-                    recovery.problem = locked;
-                    return recovery;
-                }
+                if (const QString locked = login.take(fromFd.get()); !locked.isEmpty())
+                    return pendingRecovery(record, switched, locked, record.from, QStringLiteral("Tavern tries again at every start"));
                 tree::Control control;
                 control.checkpoint = checkpoint;
                 control.point = QStringLiteral("move-removing");
@@ -635,12 +838,45 @@ Recovery recoverCopy(const QString &settingsPath, const Saved &saved, const Move
                 removed.added.removeAll(sideName());
                 tidyOldFolder(fromFd.get(), record.from, folder, held);
                 login.release();
-                recovery.problem = removed.describe(record.from);
+                if (!removed.error.isEmpty())
+                    return pendingRecovery(record, switched, removed.error, record.from, QStringLiteral("Tavern tries again at every start"));
+                if (const QString said = removed.describe(record.from); !said.isEmpty())
+                    notes << said + loginNote(removed.changed + removed.added);
             }
+        } else {
+            // The old folder: proven gone inside its recorded parent, or
+            // the record waits for its disk (F2).
+            const Parent parent = reachParent(record.from, Identity{record.fromParentDevice, record.fromParentInode}, record.fromDevice);
+            if (!parent.reached)
+                return pendingRecovery(record, switched,
+                                       QStringLiteral("the old folder %1 is still to be removed, and %2").arg(record.from, parent.why),
+                                       parentPath(record.from));
+            struct stat status{};
+            if (!fs::statAt(parent.fd.get(), native(lastName(record.from)), status)) {
+                if (errno != ENOENT)
+                    return pendingRecovery(record, switched,
+                                           QStringLiteral("the old folder %1 cannot be inspected: %2").arg(record.from, systemText(errno)),
+                                           record.from);
+            } else if (Identity{quint64(status.st_dev), quint64(status.st_ino)} == folder) {
+                // There, but it could not be opened (no permission).
+                return pendingRecovery(record, switched,
+                                       QStringLiteral("the old folder %1 cannot be opened: %2").arg(record.from, systemText(error)), record.from,
+                                       QStringLiteral("Tavern tries again at every start"));
+            }
+        }
+        // The empty folder that was at the target before, kept under the
+        // staging name since the copy took its place: it goes (L5).
+        if (target.valid()) {
+            const fs::Fd parent = openParent(record.to);
+            if (parent.valid() && identityIn(parent.get(), record.staging) == target
+                && ::unlinkat(parent.get(), native(record.staging).constData(), AT_REMOVEDIR) != 0)
+                notes << QStringLiteral("the empty folder that was at %1 before is kept as %2/%3, as something came into it")
+                             .arg(record.to, parentPath(record.to), record.staging);
         }
         recovery.message = QStringLiteral("the move to %1 is finished").arg(record.to);
     }
     held.lock.reset();
+    recovery.problem = notes.join(QStringLiteral("; "));
     if (const QString written = finishJournal(settingsPath, record, true); !written.isEmpty() && recovery.problem.isEmpty())
         recovery.problem = written;
     return recovery;
@@ -719,8 +955,70 @@ Recovery recoverInterrupted(const QString &settingsPath, const std::function<voi
     return recoverLocked(settingsPath, saved, checkpoint);
 }
 
+ForgetOutcome forgetMove(const QString &settingsPath)
+{
+    ForgetOutcome outcome;
+    // One more try first: a disk that is back finishes the move instead.
+    const Recovery tried = recoverInterrupted(settingsPath);
+    if (tried.moving) {
+        outcome.kind = QStringLiteral("moving");
+        outcome.error = QStringLiteral("Tavern is moving its folder right now (%1); try again when it is done").arg(tried.message);
+        return outcome;
+    }
+    outcome.message = tried.pending ? QString() : tried.message;
+    QString error;
+    const auto lock = SettingsLock::take(settingsPath, &error);
+    if (!lock) {
+        outcome.kind = QStringLiteral("settings");
+        outcome.error = error;
+        return outcome;
+    }
+    const Saved saved = readSaved(settingsPath);
+    if (!saved.unreadable.isEmpty()) {
+        outcome.kind = QStringLiteral("settings");
+        outcome.error = saved.unreadable;
+        return outcome;
+    }
+    outcome.ok = true;
+    if (!saved.move)
+        return outcome;
+    const MoveRecord record = *saved.move;
+    outcome.leftBehind = leftBehindOf(record, saved.folder == record.to);
+    if (const QString written = finishJournal(settingsPath, record, true); !written.isEmpty()) {
+        outcome.ok = false;
+        outcome.kind = QStringLiteral("settings");
+        outcome.error = written;
+        return outcome;
+    }
+    outcome.forgotten = true;
+    return outcome;
+}
+
+FolderPresence presenceOf(const QString &folder, const QString &folderId)
+{
+    FolderPresence presence;
+    int error = 0;
+    const fs::Fd fd = tree::openFolder(folder, &error);
+    if (!fd.valid()) {
+        presence.reason = error == ENOENT ? QStringLiteral("%1 is not there").arg(folder)
+                        : error == ELOOP  ? QStringLiteral("%1 is a link now, not the Tavern folder").arg(folder)
+                                          : QStringLiteral("%1 cannot be opened (%2)").arg(folder, systemText(error));
+        return presence;
+    }
+    if (!folderId.isEmpty()) {
+        const MarkerFacts marker = markerOf(fd.get());
+        if (!marker.present || marker.id != folderId) {
+            presence.reason = marker.present ? QStringLiteral("%1 is another Tavern folder now, not the one chosen").arg(folder)
+                                             : QStringLiteral("%1 is not the Tavern folder that was chosen (it has no Tavern marker)").arg(folder);
+            return presence;
+        }
+    }
+    presence.present = true;
+    return presence;
+}
+
 ChoiceOutcome chooseFolder(const QString &settingsPath, const QString &folder, bool acceptWarning,
-                           const std::function<void(QStringView)> &checkpoint, const CheckContext &checkContext)
+                           const std::function<void(QStringView)> &checkpoint, const CheckContext &checkContext, bool replace)
 {
     ChoiceOutcome outcome;
     const Saved before = readSaved(settingsPath);
@@ -728,6 +1026,60 @@ ChoiceOutcome chooseFolder(const QString &settingsPath, const QString &folder, b
     if (layout.source == Source::Moving || layout.source == Source::Unreadable) {
         outcome.kind = layout.source == Source::Moving ? QStringLiteral("moving") : QStringLiteral("settings");
         outcome.error = layout.problem;
+        return outcome;
+    }
+    if (readSaved(settingsPath).move) {
+        outcome.kind = QStringLiteral("unfinished-move");
+        outcome.error = QStringLiteral("a move of the Tavern folder is not finished; %1").arg(layout.problem);
+        return outcome;
+    }
+    // The chosen folder is missing (F3): only the folder with its id comes
+    // back in its place, unless the person asked to start over.
+    const bool missing = layout.missing && layout.source == Source::Folder && !layout.derivedFromOldShape;
+    if (replace && !missing) {
+        outcome.kind = QStringLiteral("already-chosen");
+        outcome.folder = absolutePath(folder);
+        outcome.error = layout.chosen() ? QStringLiteral("the Tavern folder %1 is there; --replace is only for a Tavern folder that is missing. "
+                                                         "Move it with 'tavern folder --move %2' instead")
+                                              .arg(shownPath(layout.folder), absolutePath(folder))
+                                        : QStringLiteral("no Tavern folder is chosen yet; choose one without --replace");
+        return outcome;
+    }
+    if (missing && !replace) {
+        const QString asked = absolutePath(folder);
+        outcome.folder = asked;
+        const FolderPresence found = presenceOf(asked, before.folderId);
+        if (before.folderId.isEmpty() || !found.present) {
+            outcome.kind = QStringLiteral("not-the-missing-folder");
+            outcome.error = QStringLiteral("%1 is not the Tavern folder that is missing (%2): %3. If that folder is at another place now, give "
+                                           "that place; to start over with %1 instead, give --replace (a game that is not in it is downloaded "
+                                           "again, and you log in again; %2 stays as it is if it comes back)")
+                                .arg(asked, layout.folder,
+                                     before.folderId.isEmpty() ? QStringLiteral("the settings do not say which folder was chosen") : found.reason);
+            return outcome;
+        }
+        QString error;
+        const auto lock = SettingsLock::take(settingsPath, &error);
+        if (!lock) {
+            outcome.kind = QStringLiteral("settings");
+            outcome.error = error;
+            return outcome;
+        }
+        const Saved now = readSaved(settingsPath);
+        if (!now.unreadable.isEmpty() || now.move || now.folder != before.folder || now.folderId != before.folderId) {
+            outcome.kind = QStringLiteral("settings");
+            outcome.error = QStringLiteral("the settings changed meanwhile; try again");
+            return outcome;
+        }
+        if (const QString written = editSettingsFile(settingsPath, [&asked](QJsonObject &object) { object.insert(QStringLiteral("tavernFolder"), asked); });
+            !written.isEmpty()) {
+            outcome.kind = QStringLiteral("settings");
+            outcome.error = written;
+            return outcome;
+        }
+        hit(checkpoint, u"folder-chosen");
+        outcome.ok = true;
+        outcome.keptEarlier = true;
         return outcome;
     }
     CheckContext context = checkContext;
@@ -749,7 +1101,7 @@ ChoiceOutcome chooseFolder(const QString &settingsPath, const QString &folder, b
     // Old-shape settings whose places make a folder: that folder is the one
     // in use, and choosing another would leave the install behind (third
     // review T15).
-    if (layout.source == Source::Folder && layout.folder != check.asked)
+    if (layout.source == Source::Folder && layout.folder != check.asked && !replace)
         return alreadyChosen(layout.folder, layout.derivedFromOldShape);
     if (!check.ok() || (check.warning != Finding::None && !acceptWarning)) {
         outcome.kind = kindOfCheck(check);
@@ -794,7 +1146,7 @@ ChoiceOutcome chooseFolder(const QString &settingsPath, const QString &folder, b
             outcome.error = QStringLiteral("Tavern is moving its folder right now; try again when it is done");
             return outcome;
         }
-        if (!now.folder.isEmpty() && now.folder != check.asked)
+        if (!now.folder.isEmpty() && now.folder != check.asked && !(replace && now.folder == before.folder))
             return alreadyChosen(now.folder, false);
         if (now.folder.isEmpty() && (now.custom != before.custom || before.folder != now.folder)) {
             outcome.kind = QStringLiteral("already-chosen");
@@ -807,6 +1159,8 @@ ChoiceOutcome chooseFolder(const QString &settingsPath, const QString &folder, b
             return outcome;
         }
         const FolderContents contents = lookInto(check.asked);
+        // Starting over in the missing folder's own place gives the folder
+        // there an id of its own, if it is not that folder.
         QString folderId = contents.markerId;
         if (!contents.marker || folderId.isEmpty()) {
             folderId = newId();
@@ -897,9 +1251,9 @@ struct Mover {
 
     MoveOutcome rename(bool targetExists)
     {
-        if (!QDir().mkpath(parentPath(record.to))) {
+        if (const QString made = makePathDurably(parentPath(record.to)); !made.isEmpty()) {
             static_cast<void>(finishJournal(request.settingsPath, record, false));
-            return refuse(QStringLiteral("io"), QStringLiteral("cannot create %1").arg(parentPath(record.to)));
+            return refuse(QStringLiteral("io"), made);
         }
         // Over an empty folder rename(2) replaces it; else nothing may be
         // there.
@@ -921,16 +1275,37 @@ struct Mover {
             return refuse(QStringLiteral("io"), QStringLiteral("cannot move %1 to %2: %3").arg(record.from, record.to, systemText(why)));
         }
         hit(request.checkpoint, u"move-renamed");
-        // The settings name the new place; the journal stays until the lock
-        // that came along is tidied, so a kill in between is finished by the
-        // next start.
+        // On the disk in both parents before the settings name the new place
+        // (fourth review F3); else the journal stays and the next start,
+        // which finds the folder at its new place, flushes and switches.
+        const auto leave = [this](const QString &why) {
+            login.release();
+            held.lock.reset();
+            tidyMovedLock(record.to);
+            return refuse(QStringLiteral("io"), QStringLiteral("the folder is at %1 now, but %2; the next start of Tavern finishes the move")
+                                                    .arg(record.to, why));
+        };
+        if (const QString why = syncParents(record.from, record.to); !why.isEmpty())
+            return leave(why);
+        hit(request.checkpoint, u"move-rename-synced");
+        // The settings name the new place; the journal stays until the
+        // switch is on the disk and the lock that came along is tidied, so a
+        // kill in between is finished by the next start.
         const SettingsWrite switched = editSettingsChecked(request.settingsPath, [this](QJsonObject &object) {
             object.insert(QStringLiteral("tavernFolder"), record.to);
         });
         if (switched.state == SettingsWrite::State::Failed && readSaved(request.settingsPath).folder != record.to) {
             // The next start sees the journal and the folder at its new
             // place, and finishes this.
+            login.release();
+            held.lock.reset();
+            tidyMovedLock(record.to);
             return refuse(QStringLiteral("settings"), switched.error);
+        }
+        if (!switched.written()) {
+            QString again;
+            if (!syncSettingsDirectory(request.settingsPath, &again))
+                return leave(QStringLiteral("the settings saying so may not be on the disk yet (%1)").arg(switched.error));
         }
         hit(request.checkpoint, u"move-switched");
         // The saved login's lock goes with the switch: the folder at its new
@@ -944,29 +1319,26 @@ struct Mover {
 
     // ---- across file systems --------------------------------------------------------------
 
-    void dropStaging(int parent, const Identity &staging)
-    {
-        if (staging.valid())
-            static_cast<void>(tree::removeOwnedDirectory(parent, record.staging, staging, parentPath(record.to) + u'/' + record.staging));
-        else
-            ::unlinkat(parent, native(record.staging).constData(), AT_REMOVEDIR);
-    }
-
     MoveOutcome copy(bool targetExists)
     {
         record.staging = QStringLiteral(".") + lastName(record.to) + QStringLiteral(".tavern-move-") + record.id;
-        if (const QString written = writeRecord(request.settingsPath, record); !written.isEmpty()) {
+        if (const QString made = makePathDurably(parentPath(record.to)); !made.isEmpty()) {
             static_cast<void>(finishJournal(request.settingsPath, record, false));
-            return refuse(QStringLiteral("settings"), written);
-        }
-        if (!QDir().mkpath(parentPath(record.to))) {
-            static_cast<void>(finishJournal(request.settingsPath, record, false));
-            return refuse(QStringLiteral("io"), QStringLiteral("cannot create %1").arg(parentPath(record.to)));
+            return refuse(QStringLiteral("io"), made);
         }
         const fs::Fd parent = openParent(record.to);
         if (!parent.valid() || tree::isWithin(parent.get(), folder)) {
             static_cast<void>(finishJournal(request.settingsPath, record, false));
             return refuse(QStringLiteral("inside-current"), QStringLiteral("%1 lies inside the Tavern folder itself; choose a folder outside it").arg(record.to));
+        }
+        // The parent the staging directory is made in, by identity, with its
+        // name: a recovery acts below this very directory only (F1).
+        const Identity parentId = tree::identityOf(parent.get());
+        record.toParentDevice = parentId.device;
+        record.toParentInode = parentId.inode;
+        if (const QString written = writeRecord(request.settingsPath, record); !written.isEmpty()) {
+            static_cast<void>(finishJournal(request.settingsPath, record, false));
+            return refuse(QStringLiteral("settings"), written);
         }
         const QString stagingShown = parentPath(record.to) + u'/' + record.staging;
         // The staging directory: made here, exclusively, private from its
@@ -980,11 +1352,26 @@ struct Mover {
         const Identity stagingId = tree::identityOf(staging.get());
         record.stagingDevice = stagingId.device;
         record.stagingInode = stagingId.inode;
+        bool complete = false;
+        // Undoes what this move made in the target's parent (undoCopy); the
+        // journal goes only when that is proven clean, else it stays and the
+        // result says what waits (fourth review F1).
         const auto rollBack = [&](const QString &kind, const QString &error) {
-            dropStaging(parent.get(), stagingId);
-            static_cast<void>(finishJournal(request.settingsPath, record, false));
+            const Undone undone = undoCopy(parent.get(), record, complete ? &manifest : nullptr);
             outcome.cancelled = kind == QLatin1String("cancelled");
-            return refuse(kind, outcome.cancelled ? QStringLiteral("cancelled; everything stays in %1").arg(record.from) : error);
+            QString said = outcome.cancelled ? QStringLiteral("cancelled; everything stays in %1").arg(record.from) : error;
+            if (!undone.notes.isEmpty())
+                said += QStringLiteral("; ") + undone.notes;
+            if (!undone.error.isEmpty()) {
+                said += QStringLiteral("; what the copy made in %1 could not all be removed (%2): the record of the move is kept, and a start "
+                                       "of Tavern that can reach it removes it ('tavern folder --forget-move' leaves it there)")
+                            .arg(parentPath(record.to), undone.error);
+                login.release();
+                held.lock.reset();
+                return refuse(kind, said);
+            }
+            static_cast<void>(finishJournal(request.settingsPath, record, false));
+            return refuse(kind, said);
         };
         if (!staging.valid())
             return rollBack(QStringLiteral("io"), QStringLiteral("cannot open %1").arg(stagingShown));
@@ -1002,6 +1389,7 @@ struct Mover {
         tree::Outcome copied = tree::copyTree(fromFd.get(), record.from, staging.get(), stagingShown, manifest,
                                               control(QStringLiteral("move-copying"), MoveProgress::Stage::Copying));
         if (copied.ok()) {
+            complete = true;
             progress(MoveProgress::Stage::Comparing, 0, manifest.bytes, 0, manifest.files);
             copied = tree::verifyCopy(fromFd.get(), record.from, staging.get(), stagingShown, manifest,
                                       control({}, MoveProgress::Stage::Comparing));
@@ -1021,23 +1409,45 @@ struct Mover {
                 return rollBack(QStringLiteral("settings"), journal);
         }
         hit(request.checkpoint, u"move-marked");
-        // Placed under its final name: over an empty folder that was there
-        // (which fails if anything came into it), else where nothing is.
+        // Placed under its final name: where nothing is, or in the place of
+        // the empty folder that was there, which is exchanged with the copy
+        // and waits under the staging name, so an undo puts back that very
+        // folder (fourth review L5).
         const QByteArray finalName = native(lastName(record.to));
-        const int placed = targetExists ? ::renameat(parent.get(), native(record.staging).constData(), parent.get(), finalName.constData())
-                                        : ::renameat2(parent.get(), native(record.staging).constData(), parent.get(), finalName.constData(), RENAME_NOREPLACE);
-        if (placed != 0)
+        const Identity target{record.targetDevice, record.targetInode};
+        if (targetExists) {
+            if (!target.valid() || identityIn(parent.get(), lastName(record.to)) != target)
+                return rollBack(QStringLiteral("io"), QStringLiteral("%1 is not the empty folder that was checked; nothing was moved").arg(record.to));
+            if (::renameat2(parent.get(), native(record.staging).constData(), parent.get(), finalName.constData(), RENAME_EXCHANGE) != 0) {
+                const int why = errno;
+                if (why != EINVAL && why != ENOTSUP && why != ENOSYS)
+                    return rollBack(QStringLiteral("io"), QStringLiteral("cannot move %1 to %2: %3").arg(stagingShown, record.to, systemText(why)));
+                // A file system without the exchange: over the empty folder,
+                // which an undo can then only make again.
+                record.targetDevice = record.targetInode = 0;
+                if (const QString journal = writeRecord(request.settingsPath, record); !journal.isEmpty())
+                    return rollBack(QStringLiteral("settings"), journal);
+                if (::renameat(parent.get(), native(record.staging).constData(), parent.get(), finalName.constData()) != 0)
+                    return rollBack(QStringLiteral("io"), QStringLiteral("cannot move %1 to %2: %3").arg(stagingShown, record.to, systemText(errno)));
+            }
+            const fs::Fd waiting = record.targetInode != 0 ? tree::openChild(parent.get(), record.staging) : fs::Fd();
+            const auto names = waiting.valid() ? fs::namesIn(waiting.get(), stagingShown) : Result<QList<QByteArray>>(QList<QByteArray>{QByteArray("?")});
+            if (record.targetInode != 0 && (!names || !names->isEmpty())) {
+                // Something came into it meanwhile: exchanged back.
+                static_cast<void>(::renameat2(parent.get(), native(record.staging).constData(), parent.get(), finalName.constData(), RENAME_EXCHANGE));
+                return rollBack(QStringLiteral("io"), QStringLiteral("something came into %1 while the copy was made; nothing was moved").arg(record.to));
+            }
+        } else if (::renameat2(parent.get(), native(record.staging).constData(), parent.get(), finalName.constData(), RENAME_NOREPLACE) != 0) {
             return rollBack(QStringLiteral("io"), QStringLiteral("cannot move %1 to %2: %3").arg(stagingShown, record.to, systemText(errno)));
-        static_cast<void>(::fsync(parent.get()));
+        }
+        QString flushed;
+        if (!syncDirectoryAt(parent.get(), parentPath(record.to), &flushed))
+            return rollBack(QStringLiteral("io"), flushed);
         hit(request.checkpoint, u"move-placed");
-        const auto unplace = [&](const QString &kind, const QString &error) {
-            QString why;
-            if (tree::removeCopy(parent.get(), lastName(record.to), stagingId, manifest, {QLatin1String(markerName)}, record.to, &why) && targetExists)
-                ::mkdirat(parent.get(), finalName.constData(), 0755);
-            static_cast<void>(finishJournal(request.settingsPath, record, false));
-            return refuse(kind, why.isEmpty() ? error : error + QStringLiteral("; ") + why);
-        };
-        if (identityIn(parent.get(), lastName(record.to)) != stagingId)
+        const auto unplace = [&](const QString &kind, const QString &error) { return rollBack(kind, error); };
+        // By its handle and by its path: a parent that is no longer at its
+        // path (a disk taken away meanwhile) is not switched to.
+        if (identityIn(parent.get(), lastName(record.to)) != stagingId || identityAt(record.to) != stagingId)
             return unplace(QStringLiteral("io"), QStringLiteral("%1 is not the copy that was made").arg(record.to));
 
         // The switch. A write that did not happen leaves the old folder in
@@ -1066,6 +1476,11 @@ struct Mover {
             }
         }
         hit(request.checkpoint, u"move-switched");
+        // The empty folder that was there before goes now (L5).
+        QString notes;
+        if (record.targetInode != 0 && identityIn(parent.get(), record.staging) == target
+            && ::unlinkat(parent.get(), native(record.staging).constData(), AT_REMOVEDIR) != 0)
+            notes = QStringLiteral("the empty folder that was at %1 before is kept as %2, as something came into it").arg(record.to, stagingShown);
         progress(MoveProgress::Stage::Removing, 0, 0);
         // The old folder: only what was copied and checked, and only while
         // it is still what was checked; the locks held until it is gone.
@@ -1075,7 +1490,20 @@ struct Mover {
         removed.added.removeAll(sideName());
         tidyOldFolder(fromFd.get(), record.from, folder, held);
         login.release();
-        return done(removed.describe(record.from));
+        if (!removed.error.isEmpty()) {
+            // Not all of it could go: the record stays, so a later start
+            // finishes the removal (F2).
+            outcome.error = QStringLiteral("%1 is the Tavern folder now; removing the old folder %2 stopped (%3). The record of the move is "
+                                           "kept and the next start of Tavern goes on with it")
+                                .arg(record.to, record.from, removed.error);
+            return outcome;
+        }
+        QString said = removed.describe(record.from);
+        if (!said.isEmpty())
+            said += loginNote(removed.changed + removed.added);
+        if (!notes.isEmpty())
+            said = said.isEmpty() ? notes : said + QStringLiteral("; ") + notes;
+        return done(said);
     }
 
     MoveOutcome run()
@@ -1102,8 +1530,7 @@ struct Mover {
                           QStringLiteral("the Tavern folder is %1 now, not %2; nothing was moved").arg(from, absolutePath(request.expectedFrom)));
         if (readSaved(request.settingsPath).move)
             return refuse(QStringLiteral("unfinished-move"),
-                          QStringLiteral("an earlier move of the folder is not finished (%1); start Tavern again once its disks are connected")
-                              .arg(layout.problem));
+                          QStringLiteral("an earlier move of the folder is not finished, so no other move starts: %1").arg(layout.problem));
         int error = 0;
         fromFd = tree::openFolder(from, &error);
         if (!fromFd.valid())
@@ -1162,6 +1589,7 @@ struct Mover {
             return refuse(nameOf(Finding::InsideCurrent), sentenceOf(Finding::InsideCurrent, shownPath(check.asked), shownPath(check.real)));
         }
         bool sameMount = mountOf(nearestFd.get()) == mountOf(fromFd.get());
+        Identity targetId;
         if (check.exists) {
             const fs::Fd target = tree::openFolder(check.asked);
             const fs::Fd above = openParent(check.asked);
@@ -1172,7 +1600,14 @@ struct Mover {
                               QStringLiteral("%1 is a disk's own top folder (a mount point); choose a new folder inside it, such as %1/Tavern")
                                   .arg(check.asked));
             sameMount = mountOf(target.get()) == mountOf(fromFd.get());
+            targetId = tree::identityOf(target.get());
         }
+        // The old folder's parent, by identity, for a recovery that must
+        // tell "removed" from "on a disk that is not connected" (F2).
+        const fs::Fd fromParent = openParent(from);
+        if (!fromParent.valid())
+            return refuse(QStringLiteral("io"), QStringLiteral("cannot open %1: %2").arg(parentPath(from), systemText(errno)));
+        const Identity fromParentId = tree::identityOf(fromParent.get());
 
         held = lockFolder(from, request.command);
         if (!held.lock)
@@ -1215,6 +1650,10 @@ struct Mover {
         record.createdTarget = !check.exists;
         record.fromDevice = folder.device;
         record.fromInode = folder.inode;
+        record.fromParentDevice = fromParentId.device;
+        record.fromParentInode = fromParentId.inode;
+        record.targetDevice = targetId.device;
+        record.targetInode = targetId.inode;
         outcome.copied = record.method == MoveRecord::Method::Copy;
         {
             QString why;

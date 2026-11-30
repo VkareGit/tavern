@@ -212,6 +212,9 @@ protected:
     virtual void keepEarlierInstall();
     virtual void moveFolder(const QString &path);
     virtual void cancelFolderMove();
+    virtual void forgetFolderMove();
+    virtual void findMissingFolder(const QString &path);
+    virtual void replaceMissingFolder(const QString &path);
 
     // What the subclass reports. Each emits only on a real change.
     void setInstallState(InstallState state);

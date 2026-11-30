@@ -18,6 +18,8 @@ tavern                      # open the window (the first time it asks where the 
 tavern folder               # where everything is
 tavern folder --set DIR     # choose the Tavern folder without the window
 tavern folder --move DIR    # move it later, without downloading the game again
+tavern folder --forget-move # stop waiting for a move whose disk is not connected
+tavern folder --set DIR --replace  # start over with DIR while the chosen folder is missing
 tavern status               # what is installed, the newest version, login and game state
 tavern install
 tavern verify [--deep]
@@ -117,8 +119,25 @@ it, puts it under the new name, and only then switches over and removes from
 the old folder exactly what was copied, and only while it is unchanged: a file
 that changed or appeared after the check stays there and is named. The old
 folder stays complete until the copy is in use, and a Tavern stopped at any
-moment finishes or undoes the move the next time it starts; while the new
-place cannot be reached (a disk that is not connected) nothing is removed.
+moment finishes or undoes the move the next time it starts. Each rename is
+flushed to the disk before the settings name the new place. When one side of
+a stopped move cannot be reached (a disk that is not connected, an empty
+mount point in its place), Tavern changes nothing there and keeps the record
+of the move: every start says what waits and where (`tavern folder`, a note
+on every command, a notice in the window), the folder in use keeps working,
+and no other move starts. Once the disk is back, the next start finishes the
+job by itself; `tavern folder --forget-move` (or "Stop waiting" in the
+window) drops the record instead and says what stays where, which may
+include a copy of the saved login. Leaving an empty folder that was there
+before, an undone move puts back that very folder.
+
+When the folder the settings name is not there, or another folder has taken
+its place (a disk mounted under another name, a folder moved by hand),
+Tavern says so and installs nothing into the empty place. `tavern folder
+--set DIR` (the window's "Find it") takes the folder back from DIR only when
+DIR is the folder Tavern chose (its `.tavern-folder` carries the same id);
+`--set DIR --replace` (the window's "Start over") uses another folder
+instead, and a game that is not in it is downloaded again.
 A move refuses a folder that holds files that are not Tavern's, a link or a
 mounted disk inside it, and a settings file kept inside it. The game is never
 downloaded again for a move, and it cannot run during one. A window started

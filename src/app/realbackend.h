@@ -205,6 +205,9 @@ protected:
     void keepEarlierInstall() override;
     void moveFolder(const QString &path) override;
     void cancelFolderMove() override;
+    void forgetFolderMove() override;
+    void findMissingFolder(const QString &path) override;
+    void replaceMissingFolder(const QString &path) override;
 
 private:
     struct EngineSetup;
@@ -240,7 +243,7 @@ private:
     locations::Overrides overrides() const;
     void settingsRead(const SettingsFile &file, const Where &where);
     void applyWhere(const Where &where);
-    void runFolderJob(const QString &chosen, bool keepFound, const QString &moveTo);
+    void runFolderJob(const QString &chosen, bool keepFound, const QString &moveTo, bool replace = false);
     void startStatus(bool online, bool forPlay);
     void applyDisk(const install::GameStatusReport &report, quint64 seen, bool operationEnded = false);
     void applyServer(const VersionAnswer &answer, quint64 asked, const QString &region, const QString &locale);

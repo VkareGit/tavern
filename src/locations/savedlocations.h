@@ -64,6 +64,21 @@ struct MoveRecord {
     quint64 stagingDevice = 0;
     quint64 stagingInode = 0;
     QString manifest;
+    // The identities of the two parents the move writes in: the old
+    // folder's (recorded with the journal) and the target's (recorded with
+    // the staging directory's name, before it is made). A recovery counts a
+    // missing entry as gone only below a parent that is still this very
+    // directory, never merely one with the same path (an empty mount point
+    // of a disk that is not connected; fourth review F1, F2).
+    quint64 fromParentDevice = 0;
+    quint64 fromParentInode = 0;
+    quint64 toParentDevice = 0;
+    quint64 toParentInode = 0;
+    // An empty folder that was at the target before the move: its identity,
+    // so it is put back as the same directory when the move is undone
+    // (fourth review L5).
+    quint64 targetDevice = 0;
+    quint64 targetInode = 0;
 
     QJsonObject toJson() const;
     static std::optional<MoveRecord> fromJson(const QJsonObject &object);
@@ -135,6 +150,11 @@ SettingsWrite editSettingsChecked(const QString &settingsPath, const std::functi
 
 // fsync(2) of the settings file's directory, once more.
 bool syncSettingsDirectory(const QString &settingsPath, QString *error);
+
+// fsync(2) of an open directory (`shown` names it in the error), with the
+// same failure the tests can ask for: the step that makes a rename or a
+// removal in it last (fourth review F3, L6).
+bool syncDirectoryAt(int fd, const QString &shown, QString *error);
 
 // Writes `bytes` to `path` atomically (a part file, fsync, rename, fsync of
 // the directory), with the same three outcomes.

@@ -95,6 +95,7 @@ Layout resolve(const Overrides &overrides, quint8 needs)
         }
         if (!recovery.problem.isEmpty())
             layout.problem = recovery.problem;
+        layout.pendingMove = recovery.pending;
         saved = readSaved(layout.settingsPath);
     }
     if (layout.standIns.isEmpty())
@@ -106,6 +107,20 @@ Layout resolve(const Overrides &overrides, quint8 needs)
         layout.source = Source::Folder;
         layout.folder = saved.folder;
         layout.places = placesIn(saved.folder);
+        // Not there, or another folder in its place (fourth review F3):
+        // said, with the ways back.
+        const FolderPresence presence = presenceOf(saved.folder, saved.folderId);
+        if (!presence.present) {
+            layout.missing = true;
+            layout.missingReason = presence.reason;
+            const QString said =
+                QStringLiteral("the Tavern folder is missing: %1. If its disk is not connected, connect it. If the folder is at another place "
+                               "now, 'tavern folder --set DIR' takes it back from there (only the folder Tavern chose); 'tavern folder --set "
+                               "DIR --replace' starts over with another folder (a game that is not in it is downloaded again, and you log in "
+                               "again)")
+                    .arg(presence.reason);
+            layout.problem = layout.problem.isEmpty() ? said : layout.problem + QStringLiteral("; ") + said;
+        }
     } else if (saved.hasCustom()) {
         Places effective;
         const QString folder = folderOfOldShape(saved.custom, &effective);

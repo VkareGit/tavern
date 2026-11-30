@@ -18,17 +18,27 @@
 //       its download does not quite, the choice is refused unless
 //       --allow-little-room says to go ahead. DIR may be the folder of an
 //       earlier install, which is then kept where it is.
+//   tavern folder --set DIR --replace [...]
+//       While the chosen folder is missing (not there, or another folder in
+//       its place), --set takes back only the folder whose marker carries
+//       the settings' id ("not-the-missing-folder" otherwise); --replace
+//       starts over with DIR instead, as a first choice would.
 //   tavern folder --move DIR [--settings FILE] [--json]
 //       Moves the Tavern folder to DIR without downloading anything
 //       (foldermove.h), printing progress; Ctrl+C stops it before the switch
-//       and leaves everything where it was (status 130).
+//       and leaves everything where it was (status 130). Refused
+//       ("unfinished-move") while an earlier move waits for a disk.
+//   tavern folder --forget-move [--settings FILE] [--json]
+//       Drops the record of a move that waits for a disk (after one more
+//       try to finish it), and says what stays where ("leftBehind").
 //
 // And for every other command that needs a place: prepareArguments takes
 // --folder DIR and --settings FILE out of the arguments of install, verify,
 // status, launch, selftest, logout and store, and adds the --game-dir,
 // --home or --store the command needs and was not given, from the resolver
 // (resolver.h). When nothing is chosen, it refuses with a sentence that says
-// how to choose, instead of falling back to a default.
+// how to choose, instead of falling back to a default. What waits (a move,
+// a missing folder) is handed back as a notice the program prints.
 //
 // Testing aid: TAVERN_CRASH_AT=<point>[:<n>] kills the process with SIGKILL
 // at the n-th visit of a kill point of foldermove.h.
@@ -49,6 +59,9 @@ struct PreparedArguments {
     // --json ("no-folder", "settings", "moving").
     QString error;
     QString kind;
+    // What the person must know although the command runs: a move that
+    // waits for a disk, a missing folder (resolver.h "problem").
+    QString notice;
 };
 
 PreparedArguments prepareArguments(const QStringList &arguments);

@@ -43,6 +43,7 @@
 #include "weblogin.h"
 #include "window.h"
 
+#include <QJsonDocument>
 #include <QJsonObject>
 #include <QStandardPaths>
 
@@ -278,6 +279,15 @@ int main(int argc, char *argv[])
     if (!prepared.error.isEmpty()) {
         const tavern::CommandContext context{arguments, arguments.contains(QLatin1String("--json")), out, err};
         return tavern::commandFailed(context, prepared.error, QJsonObject{{QStringLiteral("kind"), prepared.kind}});
+    }
+    // A move that waits for a disk, or a missing folder: said on every run,
+    // on standard error, so the command's own output stays as it is.
+    if (!prepared.notice.isEmpty()) {
+        if (arguments.contains(QLatin1String("--json")))
+            err << QJsonDocument(QJsonObject{{QStringLiteral("notice"), prepared.notice}}).toJson(QJsonDocument::Compact) << '\n';
+        else
+            err << "tavern: note: " << prepared.notice << '\n';
+        err.flush();
     }
     std::vector<tavern::ExtraCommand> commands;
     for (const auto &list : {tavern::install::installCommands(), tavern::launch::launchCommands(),

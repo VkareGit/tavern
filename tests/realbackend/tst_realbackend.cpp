@@ -13,6 +13,7 @@
 // for the first journey, driven by its buttons.
 
 #include "backend.h"
+#include "canceltoken.h"
 #include "fakesite.h"
 #include "gameoptions.h"
 #include "installlock.h"
@@ -1547,6 +1548,146 @@ private slots:
 
     // Default places follow XDG (task 70: one Tavern folder, proposed in
     // $XDG_DATA_HOME/tavern), each overridable by an option.
+    // Fourth review F1: a move that waits for a disk is shown in the window
+    // with its place (not only logged); the game in use stays playable;
+    // the disk coming back finishes the move without a restart, and
+    // "Stop waiting" forgets it after the question.
+    void aMoveThatWaitsForADiskIsShown_data()
+    {
+        QTest::addColumn<bool>("forget");
+        QTest::newRow("the disk comes back") << false;
+        QTest::newRow("the move is forgotten") << true;
+    }
+
+    void aMoveThatWaitsForADiskIsShown()
+    {
+        QFETCH(bool, forget);
+        World world;
+        const FakeHome home(world.root.path());
+        QTemporaryDir shm(QStringLiteral("/dev/shm/tavern-window-wait-XXXXXX"));
+        QVERIFY(shm.isValid());
+        const QString first = shm.path() + "/Tavern";
+        const QString disk = world.root.filePath("disk");
+        QVERIFY(locations::chooseFolder(locations::defaultSettingsPath(), first, true).ok);
+        QVERIFY(writeFile(first + "/game-home/notes.txt", "kept"));
+        QVERIFY(QDir().mkpath(disk));
+        // A copy stopped where it cannot clean up after itself, and then
+        // its disk taken away (an empty mount point left).
+        {
+            CancelToken token;
+            locations::MoveRequest request;
+            request.settingsPath = locations::defaultSettingsPath();
+            request.to = disk + "/Tavern";
+            request.cancel = &token;
+            request.onProgress = [&](const locations::MoveProgress &progress) {
+                if (progress.stage == locations::MoveProgress::Stage::Copying && progress.filesDone >= 1) {
+                    QFile::setPermissions(disk, QFile::ReadOwner | QFile::ExeOwner);
+                    token.cancel();
+                }
+            };
+            QVERIFY(!locations::moveFolder(request).ok);
+            QVERIFY(QFile::setPermissions(disk, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        }
+        QVERIFY(QFile::rename(disk, disk + "-away"));
+        QVERIFY(QDir().mkdir(disk));
+        auto backend = std::make_unique<RealBackend>(folderOptions(world));
+        Window window;
+        QVERIFY(window.load(*backend));
+        backend->begin();
+        app::FolderState &state = *backend->folder();
+        QTRY_VERIFY_WITH_TIMEOUT(state.pendingMove(), 10000);
+        QCOMPARE(state.pendingWaitingFor(), disk);
+        QVERIFY2(state.pendingLeftBehind().contains("saved login"), qPrintable(state.pendingLeftBehind()));
+        QVERIFY(!state.moveAllowed());
+        QTRY_VERIFY(window.item("pendingMoveNotice") && window.item("pendingMoveNotice")->isVisible());
+        QVERIFY2(window.item("pendingMoveNotice")->property("body").toString().contains(disk),
+                 qPrintable(window.item("pendingMoveNotice")->property("body").toString()));
+        // The folder in use works.
+        QTRY_COMPARE_WITH_TIMEOUT(backend->installState(), Backend::InstallState::NotInstalled, 10000);
+        QVERIFY(backend->allowedActions().contains(int(Backend::Action::Install)));
+        if (forget) {
+            window.click("pendingMoveNoticeAction");
+            QTRY_VERIFY(window.object->findChild<QObject *>("forgetMoveDialog")->property("opened").toBool());
+            QVERIFY(window.object->findChild<QObject *>("forgetMoveDialog")->property("details").toString().contains(disk));
+            QMetaObject::invokeMethod(window.object->findChild<QObject *>("forgetMoveDialog"), "confirmed");
+            QTRY_VERIFY_WITH_TIMEOUT(!state.pendingMove(), 10000);
+            QVERIFY(!locations::readSaved(locations::defaultSettingsPath()).move);
+            // What it left stays where it was.
+            QVERIFY(!QDir(disk + "-away").entryList({".Tavern.tavern-move-*"}, QDir::Dirs | QDir::Hidden).isEmpty());
+        } else {
+            QVERIFY(QDir().rmdir(disk));
+            QVERIFY(QFile::rename(disk + "-away", disk));
+            QTRY_VERIFY_WITH_TIMEOUT(!state.pendingMove(), 10000);
+            QVERIFY(!locations::readSaved(locations::defaultSettingsPath()).move);
+            QCOMPARE(QDir(disk).entryList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot), QStringList());
+        }
+        QTRY_VERIFY(!window.item("pendingMoveNotice")->isVisible());
+        QCOMPARE(state.current(), first);
+        QCOMPARE(readFile(first + "/game-home/notes.txt"), QByteArray("kept"));
+    }
+
+    // Fourth review F3: the folder the settings name is missing: the window
+    // says so, offers nothing that would fill an empty place, takes back
+    // only the folder it chose, or starts over when asked.
+    void aMissingFolderIsFoundOrReplacedInTheWindow_data()
+    {
+        QTest::addColumn<bool>("replace");
+        QTest::newRow("found at another place") << false;
+        QTest::newRow("started over") << true;
+    }
+
+    void aMissingFolderIsFoundOrReplacedInTheWindow()
+    {
+        QFETCH(bool, replace);
+        World world;
+        const FakeHome home(world.root.path());
+        const QString first = world.root.filePath("games/Tavern");
+        const QString moved = world.root.filePath("games/Elsewhere");
+        const QString other = world.root.filePath("games/Other");
+        QVERIFY(locations::chooseFolder(locations::defaultSettingsPath(), first, true).ok);
+        QVERIFY(writeFile(first + "/game-home/notes.txt", "kept"));
+        QVERIFY(QFile::rename(first, moved));
+        QVERIFY(QDir().mkpath(other));
+        auto backend = std::make_unique<RealBackend>(folderOptions(world));
+        Window window;
+        QVERIFY(window.load(*backend));
+        backend->begin();
+        app::FolderState &state = *backend->folder();
+        QTRY_VERIFY_WITH_TIMEOUT(state.missing(), 10000);
+        QVERIFY(backend->allowedActions().isEmpty());
+        QCOMPARE(backend->primaryAction(), Backend::Action::None);
+        QTRY_VERIFY(window.item("findFolderButton") && window.item("findFolderButton")->isVisible());
+        QVERIFY(window.item("startOverButton")->isVisible());
+        QVERIFY(!window.item("actions")->isVisible());
+        QCOMPARE(window.text("headline"), QString("The Tavern folder is missing"));
+        QTest::qWait(300);
+        QVERIFY(!QFileInfo::exists(first));
+        if (!replace) {
+            // Another folder is not the one it chose.
+            state.findMissingUrl(QUrl::fromLocalFile(other));
+            QTRY_COMPARE_WITH_TIMEOUT(state.failure(), QString("not-the-missing-folder"), 10000);
+            QVERIFY(state.missing());
+            QTRY_VERIFY(window.item("missingError")->isVisible());
+            state.findMissingUrl(QUrl::fromLocalFile(moved));
+            QTRY_VERIFY_WITH_TIMEOUT(!state.missing(), 10000);
+            QCOMPARE(state.current(), moved);
+            QCOMPARE(readFile(moved + "/game-home/notes.txt"), QByteArray("kept"));
+        } else {
+            window.click("startOverButton");
+            QTRY_VERIFY(window.object->findChild<QObject *>("startOverDialog")->property("opened").toBool());
+            QVERIFY(window.object->findChild<QObject *>("startOverDialog")->property("body").toString().contains("downloaded again"));
+            window.object->findChild<QObject *>("startOverDialog")->setProperty("visible", false);
+            state.replaceMissingUrl(QUrl::fromLocalFile(other));
+            QTRY_VERIFY_WITH_TIMEOUT(!state.missing(), 10000);
+            QCOMPARE(state.current(), other);
+            QVERIFY(QFileInfo::exists(other + "/.tavern-folder"));
+            QCOMPARE(readFile(moved + "/game-home/notes.txt"), QByteArray("kept"));
+        }
+        QTRY_COMPARE_WITH_TIMEOUT(backend->installState(), Backend::InstallState::NotInstalled, 10000);
+        QVERIFY(backend->allowedActions().contains(int(Backend::Action::Install)));
+        QTRY_VERIFY(window.item("actions")->isVisible());
+    }
+
     void locationsFollowXdg()
     {
         const QByteArray config = qgetenv("XDG_CONFIG_HOME"), data = qgetenv("XDG_DATA_HOME"), cache = qgetenv("XDG_CACHE_HOME");

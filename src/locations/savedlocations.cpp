@@ -91,6 +91,15 @@ QJsonObject MoveRecord::toJson() const
     }
     if (!manifest.isEmpty())
         object.insert(QStringLiteral("manifest"), manifest);
+    const auto identity = [&object](const char *device, const char *inode, quint64 d, quint64 i) {
+        if (d != 0 || i != 0) {
+            object.insert(QLatin1String(device), QString::number(d));
+            object.insert(QLatin1String(inode), QString::number(i));
+        }
+    };
+    identity("fromParentDevice", "fromParentInode", fromParentDevice, fromParentInode);
+    identity("toParentDevice", "toParentInode", toParentDevice, toParentInode);
+    identity("targetDevice", "targetInode", targetDevice, targetInode);
     return object;
 }
 
@@ -152,6 +161,18 @@ std::optional<MoveRecord> MoveRecord::fromJson(const QJsonObject &object)
             return std::nullopt;
     }
     record.manifest = object.value(QStringLiteral("manifest")).toString();
+    const auto identity = [&object](const char *device, const char *inode, quint64 &d, quint64 &i) {
+        if (!object.contains(QLatin1String(device)))
+            return true;
+        bool deviceOk = false, inodeOk = false;
+        d = object.value(QLatin1String(device)).toString().toULongLong(&deviceOk);
+        i = object.value(QLatin1String(inode)).toString().toULongLong(&inodeOk);
+        return deviceOk && inodeOk;
+    };
+    if (!identity("fromParentDevice", "fromParentInode", record.fromParentDevice, record.fromParentInode)
+        || !identity("toParentDevice", "toParentInode", record.toParentDevice, record.toParentInode)
+        || !identity("targetDevice", "targetInode", record.targetDevice, record.targetInode))
+        return std::nullopt;
     return record;
 }
 
@@ -340,6 +361,15 @@ bool syncSettingsDirectory(const QString &settingsPath, QString *error)
     }
     ::close(dir);
     return true;
+}
+
+bool syncDirectoryAt(int fd, const QString &shown, QString *error)
+{
+    if (syncDirectoryFd(fd) == 0)
+        return true;
+    if (error)
+        *error = QStringLiteral("cannot flush %1 to its disk: %2").arg(shown, systemText(errno));
+    return false;
 }
 
 SettingsWrite editSettingsChecked(const QString &settingsPath, const std::function<void(QJsonObject &)> &edit)

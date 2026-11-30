@@ -71,19 +71,48 @@
 // folder as it was; the copy looks at a stop request between chunks of
 // every file (MoveRequest::stop, T26).
 //
+// Durability (fourth review F3, L6): every rename the move or the store
+// adoption makes is flushed in both parents (fsync(2) of each directory)
+// before the settings say anything about it, and a directory the move had
+// to create is flushed in its own parent; the switch is flushed (the
+// settings' directory) before the journal goes. A flush that fails keeps
+// the journal, and the next start finishes the step.
+//
+// Over an empty folder that was there before, the copy is placed with
+// renameat2(RENAME_EXCHANGE): the empty folder then waits under the staging
+// name, and is put back as the same directory (inode, permissions, ACL)
+// when the move is undone, or removed once the switch is made (L5).
+//
+// The one rule of recovery and of every roll-back (fourth review F1, F2):
+// the record of a move is dropped only when every place the move wrote to
+// has been reached and is proven clean (nothing of the move's own left, or
+// what is left is named as no longer the move's: changed or added by
+// someone) or proven complete. A side that cannot be reached (its parent
+// missing, an empty mount point in its place, any error but a proven
+// absence inside the very parent the journal recorded) keeps the journal
+// and the manifest, changes nothing there, and every start says what waits
+// and where (Recovery::pending; `tavern folder`, every command's note, the
+// window). When it comes back, the next start finishes by itself.
+// `tavern folder --forget-move` (forgetMove) drops such a record after
+// saying what stays where.
+//
 // Recovery, at the start of every Tavern (resolver.h), with the settings
 // lock and the game directory's lock, acts only on what the journal proves
 // is the move's own:
 //   - not switched: the old folder must be there (else nothing is touched
-//     and the journal stays); the staging directory goes only if its
-//     identity is the journal's; a copy already placed under the new name
-//     (its identity the staging directory's) goes by its manifest, and an
-//     empty folder that was there comes back; method rename: the folder
-//     found at the new place by its identity is switched to.
-//   - switched: the new folder must open and be the copy (identity and
-//     marker) before anything of the old one goes (T1); then step 8.
-//   - neither side reachable (a disk not connected): nothing is touched,
-//     the journal stays, and the result says so.
+//     and the journal stays); the target's parent must be the one the
+//     journal recorded; the staging directory goes only if its identity is
+//     the journal's; a copy already placed under the new name (its identity
+//     the staging directory's) goes by its manifest, each entry only while
+//     it is what the copy wrote (L2), and an empty folder that was there
+//     comes back as itself (L5); method rename: the folder found at the new
+//     place by its identity is switched to (its parents flushed first), and
+//     one found at the old place while the settings name the new is
+//     switched back (a rename a power cut took back).
+//   - switched: the new folder must open, be the copy (identity and
+//     marker) and hold every entry of the manifest by kind, size and time
+//     (T1, L1) before anything of the old one goes; the old folder must be
+//     there, or proven gone inside its recorded parent; then step 8.
 // When a running move holds the lock, nothing is touched and the caller is
 // told a move is running.
 //
@@ -96,11 +125,12 @@
 //
 // Kill points (TAVERN_CRASH_AT=<point>[:<n>], as the installer's;
 // tests/locations kills at each one): move-recorded, move-renamed,
-// move-staged, move-copying (once per entry), move-compared, move-marked,
-// move-placed, move-switched, move-removing (once per entry of the old
-// folder), move-done; store-staged, store-copying (once per entry),
-// store-moved and store-removing (once per entry) for an earlier store
-// being brought in; folder-checked and folder-chosen for a choice.
+// move-rename-synced, move-staged, move-copying (once per entry),
+// move-compared, move-marked, move-placed, move-switched, move-removing
+// (once per entry of the old folder), move-done; store-staged,
+// store-copying (once per entry), store-renamed, store-moved and
+// store-removing (once per entry) for an earlier store being brought in;
+// folder-checked and folder-chosen for a choice.
 
 #include "foldercheck.h"
 #include "resolver.h"
@@ -170,11 +200,11 @@ struct Recovery {
     bool acted = false;
     // A move runs in another Tavern now.
     bool moving = false;
-    // What could not be put right, or what was left in the old folder. The
-    // journal is kept while no complete folder named by the settings is
-    // established (a disk that is not connected), so the next start tries
-    // again; otherwise it is dropped.
+    // What could not be put right, or what was left in the old folder, in a
+    // sentence for the person.
     QString problem;
+    // The journal is kept: what waits, and where (the rule above).
+    std::optional<PendingMove> pending;
     // What was done, for the log.
     QString message;
 };
@@ -182,6 +212,29 @@ struct Recovery {
 // Finishes or undoes what the settings file's "folderMove" and "storeFrom"
 // record. Takes the settings lock.
 Recovery recoverInterrupted(const QString &settingsPath, const std::function<void(QStringView)> &checkpoint = {});
+
+// Drops the record of a move that waits (Recovery::pending) after one more
+// try to finish it, touching nothing on any disk: what it would have
+// cleaned up stays where it is, as `leftBehind` says.
+struct ForgetOutcome {
+    bool ok = false;
+    // A record was dropped (false: there was none, or it was finished now).
+    bool forgotten = false;
+    QString leftBehind;
+    QString kind;
+    QString error;
+    // What the try before it did.
+    QString message;
+};
+ForgetOutcome forgetMove(const QString &settingsPath);
+
+// Whether `folder` is there and is the folder with `folderId` (when
+// given), by its marker read without following a link; why not, in words.
+struct FolderPresence {
+    bool present = false;
+    QString reason;
+};
+FolderPresence presenceOf(const QString &folder, const QString &folderId);
 
 struct ChoiceOutcome {
     bool ok = false;
@@ -200,8 +253,18 @@ struct ChoiceOutcome {
 // "tavernFolder" (removing the old "locations" places, keeping "standIns").
 // When it is the folder of an earlier install (findEarlierInstall), that
 // install is kept: the old store is moved into it first.
+//
+// While a folder is chosen and there, choosing another is refused
+// ("already-chosen": move it instead). While the chosen one is missing
+// (resolver.h Layout::missing; fourth review F3), `folder` is taken back
+// only when its marker carries the settings' "tavernFolderId" (the folder
+// found at another place); anything else is refused
+// ("not-the-missing-folder") unless `replace` says to start over with it,
+// which then works as a first choice. `replace` while the chosen folder is
+// there is refused as "already-chosen".
 ChoiceOutcome chooseFolder(const QString &settingsPath, const QString &folder, bool acceptWarning,
-                           const std::function<void(QStringView)> &checkpoint = {}, const CheckContext &checkContext = {});
+                           const std::function<void(QStringView)> &checkpoint = {}, const CheckContext &checkContext = {},
+                           bool replace = false);
 
 // The places a check must keep the new folder out of: those in use (the
 // layout) and those of an earlier install.

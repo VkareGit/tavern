@@ -14,11 +14,14 @@ namespace {
 
 const QStringList handlerNames{"start", "install", "verify", "cancelInstall", "logIn",
                                "cancelLogIn", "logOut", "play", "stop", "checkFolder", "chooseFolder",
-                               "keepFound", "moveFolder", "cancelMove"};
+                               "keepFound", "moveFolder", "cancelMove",
+                               "forgetMove", "findMissing", "replaceMissing"};
 
 const QStringList folderTextKeys{"current", "proposed", "candidate", "candidatePath", "real", "foundFolder", "foundVersion",
-                                 "failure", "failureDetail", "movedNote"};
-const QStringList folderFlagKeys{"firstRun", "custom", "temporary", "holdsGame", "found", "foundLogin", "moving", "moveCopies", "moved"};
+                                 "failure", "failureDetail", "movedNote", "pendingWaitingFor", "pendingLeftBehind", "pendingDetail",
+                                 "missingDetail"};
+const QStringList folderFlagKeys{"firstRun", "custom", "temporary", "holdsGame", "found", "foundLogin", "moving", "moveCopies", "moved",
+                                 "pendingMove", "missing"};
 const QStringList folderCountKeys{"freeBytes", "neededBytes", "downloadBytes", "moveDone", "moveTotal"};
 
 template <typename Enum>
@@ -438,6 +441,8 @@ void FakeBackend::applyFolder(const QJsonObject &fields)
     state.setMoveProgress(stage, fields.value("moveDone").toDouble(), fields.value("moveTotal").toDouble());
     state.setFailure(text("failure"), text("failureDetail"));
     state.setMoved(flag("moved"), text("movedNote"));
+    state.setPending(FolderState::Pending{flag("pendingMove"), text("pendingWaitingFor"), text("pendingLeftBehind"), text("pendingDetail")});
+    state.setMissing(flag("missing"), text("missingDetail"));
 }
 
 void FakeBackend::checkFolder(const QString &, FolderState::Purpose) { call("checkFolder"); }
@@ -445,6 +450,9 @@ void FakeBackend::chooseFolder(const QString &) { call("chooseFolder"); }
 void FakeBackend::keepEarlierInstall() { call("keepFound"); }
 void FakeBackend::moveFolder(const QString &) { call("moveFolder"); }
 void FakeBackend::cancelFolderMove() { call("cancelMove"); }
+void FakeBackend::forgetFolderMove() { call("forgetMove"); }
+void FakeBackend::findMissingFolder(const QString &) { call("findMissing"); }
+void FakeBackend::replaceMissingFolder(const QString &) { call("replaceMissing"); }
 
 void FakeBackend::execute(const QJsonObject &step, Track *track)
 {

@@ -71,8 +71,24 @@ class FolderState : public QObject {
     // after the copy was checked), in the engine's words; empty when nothing.
     Q_PROPERTY(QString movedNote READ movedNote NOTIFY changed)
 
+    // A move whose record is kept because a place it wrote to cannot be
+    // reached (src/locations/foldermove.h, fourth review F1, F2): the place
+    // Tavern waits for, what stays there if the move is forgotten, and the
+    // engine's whole sentence for the details. The folder in use works.
+    Q_PROPERTY(bool pendingMove READ pendingMove NOTIFY changed)
+    Q_PROPERTY(QString pendingWaitingFor READ pendingWaitingFor NOTIFY changed)
+    Q_PROPERTY(QString pendingLeftBehind READ pendingLeftBehind NOTIFY changed)
+    Q_PROPERTY(QString pendingDetail READ pendingDetail NOTIFY changed)
+    // The folder the settings name is not there, or another folder is in
+    // its place (F3): nothing can be installed or played until it is found
+    // again (only the folder Tavern chose is taken back) or replaced.
+    Q_PROPERTY(bool missing READ missing NOTIFY changed)
+    Q_PROPERTY(QString missingDetail READ missingDetail NOTIFY changed)
+
 public:
-    enum class Purpose { Choose, Move };
+    // Find: the missing folder, at another place; Replace: start over with
+    // another folder while it is missing.
+    enum class Purpose { Choose, Move, Find, Replace };
     Q_ENUM(Purpose)
     enum class CheckState { Idle, Checking, Ready, Refused };
     Q_ENUM(CheckState)
@@ -108,6 +124,9 @@ public:
         std::function<void()> keepFound;
         std::function<void(const QString &path)> move;
         std::function<void()> cancelMove;
+        std::function<void()> forgetMove;
+        std::function<void(const QString &path)> findMissing;
+        std::function<void(const QString &path)> replaceMissing;
     };
 
     explicit FolderState(QObject *parent = nullptr);
@@ -138,11 +157,17 @@ public:
     double moveDone() const { return m_moveDone; }
     double moveTotal() const { return m_moveTotal; }
     bool moveCopies() const { return m_moveCopies; }
-    bool moveAllowed() const { return m_moveAllowed && !m_moving && !m_temporary; }
+    bool moveAllowed() const { return m_moveAllowed && !m_moving && !m_temporary && !m_pending.pending && !m_missing; }
     QString failure() const { return m_failure; }
     QString failureDetail() const { return m_failureDetail; }
     bool moved() const { return m_moved; }
     QString movedNote() const { return m_movedNote; }
+    bool pendingMove() const { return m_pending.pending; }
+    QString pendingWaitingFor() const { return m_pending.waitingFor; }
+    QString pendingLeftBehind() const { return m_pending.leftBehind; }
+    QString pendingDetail() const { return m_pending.detail; }
+    bool missing() const { return m_missing; }
+    QString missingDetail() const { return m_missingDetail; }
 
     // The window's requests.
     Q_INVOKABLE void consider(const QString &path, tavern::app::FolderState::Purpose purpose);
@@ -154,6 +179,12 @@ public:
     // Forgets the folder looked at for a move (the settings page's Cancel).
     Q_INVOKABLE void forget();
     Q_INVOKABLE void dismissFailure();
+    // Stops waiting for the pending move (after the window asked).
+    Q_INVOKABLE void forgetMove();
+    // The missing folder found at `url`, or another folder to start over
+    // with (the folder picker's answer).
+    Q_INVOKABLE void findMissingUrl(const QUrl &url);
+    Q_INVOKABLE void replaceMissingUrl(const QUrl &url);
 
     // The backend's reports.
     struct Where {
@@ -189,6 +220,14 @@ public:
     void setMoveAllowed(bool allowed);
     void setFailure(const QString &kind, const QString &detail);
     void setMoved(bool moved, const QString &note = {});
+    struct Pending {
+        bool pending = false;
+        QString waitingFor;
+        QString leftBehind;
+        QString detail;
+    };
+    void setPending(const Pending &pending);
+    void setMissing(bool missing, const QString &detail = {});
 
 signals:
     void changed();
@@ -225,6 +264,9 @@ private:
     QString m_failureDetail;
     bool m_moved = false;
     QString m_movedNote;
+    Pending m_pending;
+    bool m_missing = false;
+    QString m_missingDetail;
 };
 
 } // namespace tavern::app

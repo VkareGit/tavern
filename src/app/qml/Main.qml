@@ -38,7 +38,10 @@ ApplicationWindow {
     // login component, it takes the window, with the picture dimmed behind.
     readonly property bool loginOpen: backend.loginState === Backend.LoggingIn
                                       && backend.loginComponent.toString() !== ""
-    readonly property bool popupOpen: shortcutOverlay.opened || quitDialog.opened
+    // The Tavern folder the settings name is not there (fourth review F3):
+    // the main page offers to find it or to start over, and nothing else.
+    readonly property bool folderMissing: backend.folder.missing
+    readonly property bool popupOpen: shortcutOverlay.opened || quitDialog.opened || forgetMoveDialog.opened || startOverDialog.opened
     // The action keys work only where their buttons are, on the main page;
     // on the login page every key belongs to Blizzard's form.
     readonly property bool actionKeys: !popupOpen && !settingsOpen && !loginOpen && !firstRun
@@ -120,6 +123,8 @@ ApplicationWindow {
     readonly property bool gameUp: backend.gameState !== Backend.Stopped
 
     function headline() {
+        if (folderMissing)
+            return qsTr("The Tavern folder is missing")
         switch (backend.gameState) {
         case Backend.Starting: return qsTr("Starting Hearthstone…")
         case Backend.Running: return qsTr("Hearthstone is running")
@@ -141,6 +146,8 @@ ApplicationWindow {
     }
 
     function detail() {
+        if (folderMissing)
+            return qsTr("Tavern keeps the game in %1, but that folder is not there, or another folder has taken its place. If it is on a disk that is not connected, connect it. If the folder is somewhere else now, find it; or start over with a new folder.").arg(backend.folder.current)
         switch (backend.gameState) {
         case Backend.Starting: return qsTr("The game window opens in a moment.")
         case Backend.Running: return qsTr("Tavern stays out of the way while you play.")
@@ -369,6 +376,8 @@ ApplicationWindow {
             item.clicked()
         else if (win.firstRun && !quitDialog.opened)
             firstRunPage.goOn()
+        else if (win.folderMissing && !quitDialog.opened)
+            win.pickFolder(FolderState.Find)
         else if (!quitDialog.opened)
             backend.run(win.primary)
     }
@@ -385,6 +394,8 @@ ApplicationWindow {
     function focusPrimary() {
         if (firstRun && !settingsOpen)
             firstRunPage.focusPrimary()
+        else if (folderMissing && !settingsOpen && !loginOpen)
+            findFolderButton.forceActiveFocus(Qt.OtherFocusReason)
         else if (!settingsOpen && !loginOpen && primaryButton.visible && primaryButton.enabled)
             primaryButton.forceActiveFocus(Qt.OtherFocusReason)
     }
@@ -392,6 +403,7 @@ ApplicationWindow {
     // Keep the focus on a button that is still there: when the main action
     // changes (Install became Cancel), the focus moves to the new one.
     onPrimaryChanged: Qt.callLater(focusPrimary)
+    onFolderMissingChanged: Qt.callLater(focusPrimary)
     onLoginOpenChanged: Qt.callLater(focusPrimary)
     Component.onCompleted: Qt.callLater(focusPrimary)
 
@@ -563,6 +575,9 @@ ApplicationWindow {
                     Layout.fillWidth: true
                     Layout.topMargin: 18
                     spacing: 8
+                    // At the narrowest window the notice of a waiting move
+                    // takes the chips' place (its buttons wrap there).
+                    visible: !win.folderMissing && !(backend.folder.pendingMove && content.width < 420)
                     StatusChip {
                         objectName: "gameStatus"
                         text: win.gameChip()
@@ -607,6 +622,68 @@ ApplicationWindow {
                     onDismissed: backend.dismissError()
                 }
 
+                // A move of the folder that waits for a disk (fourth review
+                // F1, F2): said with its place on every start, the engine's
+                // whole sentence as the details, and the way out.
+                Notice {
+                    objectName: "pendingMoveNotice"
+                    Layout.fillWidth: true
+                    Layout.topMargin: 22
+                    visible: backend.folder.pendingMove
+                    title: qsTr("The folder move is not finished")
+                    body: qsTr("Tavern finishes it by itself once it can reach %1 again. Until then you can play as usual.").arg(backend.folder.pendingWaitingFor)
+                    details: backend.folder.pendingDetail
+                    actionText: qsTr("Stop waiting…")
+                    actionIcon: "cancel"
+                    onAction: forgetMoveDialog.open()
+                }
+
+                // The missing folder's two ways on, and why the last try
+                // did not work.
+                Label {
+                    objectName: "missingError"
+                    Layout.fillWidth: true
+                    Layout.topMargin: 18
+                    horizontalAlignment: Text.AlignLeft
+                    visible: win.folderMissing && backend.folder.failure !== ""
+                    text: backend.folder.failure === "not-the-missing-folder"
+                          ? qsTr("That is not the Tavern folder Tavern is missing. Choose the folder itself, or start over.")
+                          : qsTr("That did not work: %1").arg(backend.folder.failureDetail)
+                    color: Ink.dangerInk
+                    font.pixelSize: 13
+                    wrapMode: Text.Wrap
+                }
+                Flow {
+                    objectName: "missingActions"
+                    Layout.fillWidth: true
+                    Layout.topMargin: 26
+                    spacing: 10
+                    visible: win.folderMissing
+                    PrimaryButton {
+                        id: findFolderButton
+                        objectName: "findFolderButton"
+                        text: qsTr("Find it…")
+                        iconName: "folder"
+                        enabled: !backend.folder.moving
+                        onClicked: win.pickFolder(FolderState.Find)
+                    }
+                    Item {
+                        implicitWidth: startOverButton.implicitWidth
+                        implicitHeight: findFolderButton.implicitHeight
+                        width: implicitWidth
+                        height: implicitHeight
+                        ActionButton {
+                            id: startOverButton
+                            objectName: "startOverButton"
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: qsTr("Start over…")
+                            iconName: "update"
+                            enabled: !backend.folder.moving
+                            onClicked: startOverDialog.open()
+                        }
+                    }
+                }
+
                 // The main action and, beside it, the smaller ones; they wrap
                 // under it when a language makes the row too long.
                 Flow {
@@ -614,6 +691,7 @@ ApplicationWindow {
                     Layout.fillWidth: true
                     Layout.topMargin: 26
                     spacing: 10
+                    visible: !win.folderMissing
 
                     PrimaryButton {
                         id: primaryButton
@@ -732,6 +810,7 @@ ApplicationWindow {
             Behavior on opacity { NumberAnimation { duration: 180 } }
             onBack: win.closeSettings()
             onPickFolder: win.pickFolder(FolderState.Move)
+            onForgetMove: forgetMoveDialog.open()
             Connections {
                 target: win
                 function onActiveFocusItemChanged() { settingsPage.reveal(win.activeFocusItem) }
@@ -749,8 +828,43 @@ ApplicationWindow {
         id: folderDialog
         objectName: "folderDialog"
         property int purpose: FolderState.Choose
-        title: purpose === FolderState.Move ? qsTr("Move the Tavern folder to") : qsTr("Choose the Tavern folder")
-        onAccepted: backend.folder.considerUrl(selectedFolder, purpose)
+        title: purpose === FolderState.Move ? qsTr("Move the Tavern folder to")
+             : purpose === FolderState.Find ? qsTr("Find the Tavern folder")
+             : purpose === FolderState.Replace ? qsTr("Choose a new Tavern folder")
+             : qsTr("Choose the Tavern folder")
+        onAccepted: {
+            if (purpose === FolderState.Find)
+                backend.folder.findMissingUrl(selectedFolder)
+            else if (purpose === FolderState.Replace)
+                backend.folder.replaceMissingUrl(selectedFolder)
+            else
+                backend.folder.considerUrl(selectedFolder, purpose)
+        }
+    }
+
+    // Forgetting a move that waits for a disk: what stays where, first.
+    ConfirmDialog {
+        id: forgetMoveDialog
+        objectName: "forgetMoveDialog"
+        title: qsTr("Stop waiting for the move?")
+        body: qsTr("Tavern forgets the unfinished move and no longer looks after what it left behind. That may include a copy of your saved login: remove it yourself once you no longer need it. What stays where:")
+        details: backend.folder.pendingLeftBehind
+        confirmText: qsTr("Forget the move")
+        cancelText: qsTr("Keep waiting")
+        onConfirmed: backend.folder.forgetMove()
+        onClosed: Qt.callLater(win.focusPrimary)
+    }
+
+    // Starting over while the folder is missing: the cost, before the
+    // folder picker.
+    ConfirmDialog {
+        id: startOverDialog
+        objectName: "startOverDialog"
+        title: qsTr("Start over with a new folder?")
+        body: qsTr("Tavern stops looking for %1 and keeps everything in the folder you choose next. A game that is not in that folder is downloaded again, and you log in again. If the old folder comes back, Tavern leaves it as it is.").arg(backend.folder.current)
+        confirmText: qsTr("Choose a folder…")
+        onConfirmed: win.pickFolder(FolderState.Replace)
+        onClosed: Qt.callLater(win.focusPrimary)
     }
 
     QuitDialog {

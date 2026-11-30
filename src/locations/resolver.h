@@ -25,7 +25,10 @@
 //
 // Before answering, an interrupted move (foldermove.h) or store adoption
 // recorded in the settings file is finished or undone, so whatever a kill
-// left is put right by the next start of any Tavern.
+// left is put right by the next start of any Tavern; one that waits for a
+// disk is described in Layout::pendingMove and "problem". A folder named by
+// the settings that is not there (or not the chosen one) is told in
+// Layout::missing and "problem".
 
 #include "places.h"
 #include "savedlocations.h"
@@ -65,6 +68,20 @@ enum class Source : quint8 {
     Moving,
 };
 
+// A move of the folder whose record is kept because a place it wrote to
+// cannot be reached or put right now (foldermove.h). Every start says so.
+struct PendingMove {
+    QString from;
+    QString to;
+    // The settings name `to` already.
+    bool switched = false;
+    // The place Tavern waits for.
+    QString waitingFor;
+    // What stays where it is if the record is forgotten
+    // (tavern folder --forget-move), in a sentence.
+    QString leftBehind;
+};
+
 struct Layout {
     QString settingsPath;
     Source source = Source::NotChosen;
@@ -78,6 +95,14 @@ struct Layout {
     // Why the settings file cannot be used (Source::Unreadable), or what
     // the recovery of an interrupted move could not do.
     QString problem;
+    // A move that waits for a place (resolver step "before answering").
+    std::optional<PendingMove> pendingMove;
+    // The folder the settings name is not there, or is not the folder with
+    // the settings' "tavernFolderId" (another took its place): nothing is
+    // installed into it until it is found again or replaced
+    // (foldermove.h chooseFolder; fourth review F3).
+    bool missing = false;
+    QString missingReason;
     bool chosen() const { return source == Source::Explicit || source == Source::Folder || source == Source::Custom; }
 };
 

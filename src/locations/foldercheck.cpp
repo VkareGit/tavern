@@ -71,6 +71,10 @@ ProbeResult probeFileSystem(const QString &where)
     const QString name = QStringLiteral(".tavern-probe-%1").arg(QRandomGenerator::system()->generate64(), 16, 16, QLatin1Char('0'));
     const QString root = where + QLatin1Char('/') + name;
     const QByteArray rootPath = native(root);
+    // The folder's own times, put back afterwards: an empty folder that was
+    // there stays as it was (fourth review L5).
+    struct stat before{};
+    const bool timed = ::stat(native(where).constData(), &before) == 0;
     if (::mkdir(rootPath.constData(), 0700) != 0) {
         result.refusal = Finding::NotWritable;
         result.detail = QStringLiteral("mkdir %1: %2").arg(root, systemText(errno));
@@ -102,6 +106,9 @@ ProbeResult probeFileSystem(const QString &where)
     if (::rmdir(rootPath.constData()) != 0 && result.refusal == Finding::None) {
         result.refusal = Finding::NotWritable;
         result.detail = QStringLiteral("rmdir %1: %2").arg(root, systemText(errno));
+    } else if (timed) {
+        const struct timespec times[2] = {before.st_atim, before.st_mtim};
+        static_cast<void>(::utimensat(AT_FDCWD, native(where).constData(), times, 0));
     }
     return result;
 }
