@@ -78,6 +78,22 @@ QString processStartTime(qint64 pid)
     return fields.size() > 19 ? QString::fromLatin1(fields.at(19)) : QString();
 }
 
+bool processIsZombie(qint64 pid)
+{
+    if (pid <= 0)
+        return false;
+    QFile stat(QStringLiteral("/proc/%1/stat").arg(pid));
+    if (!stat.open(QIODevice::ReadOnly))
+        return false;
+    const QByteArray line = stat.read(4096);
+    // Field 3 (state) follows the last ')' and a space.
+    const qsizetype close = line.lastIndexOf(')');
+    if (close < 0 || close + 2 >= line.size())
+        return false;
+    const char state = line.at(close + 2);
+    return state == 'Z' || state == 'X';
+}
+
 std::optional<ProcessRef> ProcessRef::open(qint64 pid, const QString &startTime)
 {
     if (pid <= 0)

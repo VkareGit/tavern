@@ -186,9 +186,18 @@ QString cLibraryPath()
     return QFileInfo(QFile::decodeName(info.dli_fname)).canonicalFilePath();
 }
 
+// Running or stopped: a zombie (state Z in /proc/<pid>/stat, read here
+// independently of src/launch) has ended. An orphan's zombie stays where
+// process 1 does not collect it, as in a container whose first program is
+// not an init (the check workflow's).
 bool processExists(qint64 pid)
 {
-    return ::kill(static_cast<pid_t>(pid), 0) == 0;
+    if (::kill(static_cast<pid_t>(pid), 0) != 0)
+        return false;
+    QFile stat(QStringLiteral("/proc/%1/stat").arg(pid));
+    const QByteArray line = stat.open(QIODevice::ReadOnly) ? stat.readAll() : QByteArray();
+    const qsizetype close = line.lastIndexOf(')');
+    return close < 0 || close + 2 >= line.size() || line.at(close + 2) != 'Z';
 }
 
 } // namespace
@@ -1181,6 +1190,50 @@ private slots:
         auto taken = InstallLock::acquire(game, LockPurpose::Install, QStringLiteral("tavern install"));
         QVERIFY(taken.ok());
         QCOMPARE(taken->tookOver()->gamePid, gamePid);
+    }
+
+    // The game a killed Tavern left running ends, and nothing collects it:
+    // its Tavern is gone, and the process that took it over may never call
+    // wait(2) (process 1 of a container that is not an init). The zombie
+    // still answers kill(2) and keeps its start time, but the game has
+    // ended: the lock is free. Here the test is the parent and does not
+    // collect it until the end.
+    void aGameLeftAsAZombieDoesNotKeepTheLock()
+    {
+        QTemporaryDir root;
+        const QString game = root.filePath(QStringLiteral("hs"));
+        const pid_t fakeGame = ::fork();
+        QVERIFY(fakeGame >= 0);
+        if (fakeGame == 0) {
+            for (;;)
+                ::pause();
+        }
+        auto collect = qScopeGuard([fakeGame] {
+            ::kill(fakeGame, SIGKILL);
+            ::waitpid(fakeGame, nullptr, 0);
+        });
+        {
+            auto playing = InstallLock::acquire(game, LockPurpose::Play, QStringLiteral("tavern launch"));
+            QVERIFY(playing.ok());
+            QVERIFY(playing->setGameProcess(fakeGame).ok());
+            playing->leaveForGame();
+        }
+        QVERIFY(currentLockHolder(game).has_value());
+        QCOMPARE(InstallLock::acquire(game, LockPurpose::Install, QStringLiteral("tavern install")).failure().kind, LaunchError::GameRunning);
+        QVERIFY(::kill(fakeGame, SIGKILL) == 0);
+        // Ended and left uncollected: WNOWAIT waits without collecting.
+        siginfo_t info{};
+        QVERIFY(::waitid(P_PID, id_t(fakeGame), &info, WEXITED | WNOWAIT) == 0);
+        QVERIFY(::kill(fakeGame, 0) == 0);
+        QVERIFY(processIsZombie(fakeGame));
+        QVERIFY(!processExists(fakeGame));
+        QVERIFY(!currentLockHolder(game));
+        auto taken = InstallLock::acquire(game, LockPurpose::Install, QStringLiteral("tavern install"));
+        QVERIFY2(taken.ok(), taken.ok() ? "" : qPrintable(taken.failure().message));
+        QVERIFY(taken->tookOver());
+        QCOMPARE(taken->tookOver()->gamePid, qint64(fakeGame));
+        // Still uncollected: the verdict did not depend on its parent.
+        QVERIFY(processIsZombie(fakeGame));
     }
 
     void aForeignLockFileIsLeftAlone()

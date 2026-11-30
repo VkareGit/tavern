@@ -102,6 +102,10 @@ bool gameStillRunning(const LockHolder &holder)
         return false;
     if (::kill(pid_t(holder.gamePid), 0) != 0 && errno != EPERM)
         return false;
+    // Ended, though nobody collected it (its Tavern is gone, and what took
+    // the orphan over does not collect): the game no longer runs.
+    if (processIsZombie(holder.gamePid))
+        return false;
     const QString start = processStartTime(holder.gamePid);
     return holder.gameStart.isEmpty() || start.isEmpty() || start == holder.gameStart;
 }
@@ -211,6 +215,23 @@ bool sameEntry(const struct stat &a, const struct stat &b)
     return a.st_dev == b.st_dev && a.st_ino == b.st_ino;
 }
 
+// Whether the side directory held through `side` was removed, or replaced
+// at its name, since it was opened: a releasing holder does that at any
+// moment. A file cannot be made in a removed directory, and file systems
+// say so differently: btrfs, tmpfs and overlayfs on them hand out the
+// unnamed file and refuse the link (ENOENT); ext4 refuses the unnamed file
+// itself with EPERM ("Cannot create files in a deleted directory",
+// __ext4_new_inode in fs/ext4/ialloc.c; measured on Linux 7.2 with ext4
+// and in the archlinux container of the check workflow). Either way the
+// acquire starts again with a fresh side directory.
+bool sideDirectoryGone(int parent, int side, const QByteArray &sideName)
+{
+    struct stat held{}, named{};
+    if (::fstat(side, &held) != 0 || held.st_nlink == 0)
+        return true;
+    return ::fstatat(parent, sideName.constData(), &named, AT_SYMLINK_NOFOLLOW) != 0 || !sameEntry(held, named);
+}
+
 // A new lock file born with its record and already locked (an existing file
 // without a record is never Tavern's): written as an
 // unnamed file (O_TMPFILE) and given the name "lock" only if the name is
@@ -293,8 +314,10 @@ LaunchResult<InstallLock> InstallLock::acquire(const QString &gameDir, LockPurpo
                 }
             }
             if (fd < 0) {
-                if (exists || errno == ENOENT)
+                const int error = errno;
+                if (exists || error == ENOENT || sideDirectoryGone(handles.value().parent.get(), sideFd, sideName))
                     continue; // made by another meanwhile, or the directory went
+                errno = error;
                 return makeLaunchFailure(LaunchError::FileError, QStringLiteral("cannot create %1: %2").arg(path, errnoText()));
             }
             fresh = true;

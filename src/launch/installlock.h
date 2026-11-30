@@ -35,7 +35,8 @@
 // game runs. The game runs in a session of its own and outlives a Tavern
 // that is killed, so a lock file whose Tavern is gone but whose game still
 // runs keeps the directory locked: the next acquire is refused with
-// GameRunning (or SelfTestRunning) until that game ends.
+// GameRunning (or SelfTestRunning) until that game ends. A game that ended
+// but was never collected by its parent (a zombie, processref.h) has ended.
 //
 // The descriptor is close-on-exec: the game never inherits it.
 //

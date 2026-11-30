@@ -44,6 +44,15 @@ namespace tavern::launch {
 // empty when the process is gone or /proc cannot be read.
 QString processStartTime(qint64 pid);
 
+// Whether the process `pid` has ended but its parent has not collected it
+// (state Z or X in field 3 of /proc/<pid>/stat): a zombie runs nothing and
+// holds nothing but its number. A parent that never collects (process 1 of
+// a container whose first program is not an init, such as the check
+// workflow's `tail -f /dev/null`) leaves it so for good, and kill(2) with
+// signal 0 still succeeds on it. False when the process is gone or /proc
+// cannot be read.
+bool processIsZombie(qint64 pid);
+
 class ProcessRef {
 public:
     // The process `pid`, if it runs now (a zombie counts) and started at
