@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Tavern
 
 Tavern is a small desktop program for playing Hearthstone on a Linux machine.
@@ -422,12 +423,23 @@ What Tavern is built on, all compatible with GPL-3.0:
 | Illustrations and icon in `design/` | made for Tavern, same licence as the program | the window, the launcher entry |
 
 None of these is copied into this repository; the package depends on the
-system's libraries. The game itself is downloaded from Blizzard's servers to
-your computer, and the program ships none of it, nor does the repository:
-the offline tests run on synthetic builds of a made-up game
-(`tests/synthetic`), and recordings of Blizzard's servers stay on the
-machine that made them (`build/recordings`). The repository does hold data
-for the offline tests that is not Tavern's: `tests/unity/data/` keeps an
-answer of Unity's release API and the first bytes and the table of contents
-of Unity's Linux player package.
+system's libraries. The game comes straight from Blizzard's servers; neither
+the program nor the repository ships any of it. The repository holds no
+file of the game and no bytes recorded from Blizzard's servers, in its
+current tree or in its history. The offline tests run on synthetic
+builds of a made-up game (`tests/synthetic`), and recordings of Blizzard's
+servers stay on the machine that made them (`build/recordings`).
+
+The repository does hold facts about the game, read from it or measured,
+which Tavern needs to work with it: `tools/referee/recorded.json` (for 13
+parts of one recorded build, the row counts, sizes and digests cascette-py
+produced, so the referee can check that recording where it exists; numbers
+and hashes, not the data), `stubs/imports/current.json` (the names and
+signatures of the native functions the game's managed code calls, from
+which the stand-ins are generated), `tools/game_options_keys.json` (names,
+defaults and ranges of the options Tavern writes to the game's
+`options.txt`) and constants in the code (the login file's cipher,
+measured sizes). It also holds data for the offline tests that is not
+Tavern's: `tests/unity/data/` keeps an answer of Unity's release API and the
+first bytes and the table of contents of Unity's Linux player package.
 

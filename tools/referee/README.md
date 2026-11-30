@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # TACT fixture comparison
 
 Tavern and [cascette-py](https://github.com/wowemulation-dev/cascette-py/tree/dc0dfb89b146d80b363741de25c2be340c2da8fd)

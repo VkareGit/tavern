@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Packaging Tavern for other distributions
 
 Tavern's own package is the Arch one (`pkgbuild/`, `bin/install`). For other
@@ -16,9 +17,7 @@ packaging/test-build ubuntu-26.04    # the same inside Ubuntu 26.04 (its compile
 ```
 
 No root is needed and nothing is installed on the machine that builds. Why
-an AppImage and not a Flatpak is written down in the project's Backlog
-documents (the packaging decision); the short form is in "Why not Flatpak"
-below.
+an AppImage and not a Flatpak is in "Why not Flatpak" below.
 
 ## Files
 

@@ -1,4 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 256 256">
+  <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
   <title>Tavern — The Potter's Ace</title>
   <defs>
     <linearGradient id="glaze" x1="0" y1=".1" x2=".95" y2=".88" gradientUnits="objectBoundingBox">

@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Stand-ins for the game's macOS-only native libraries
 
 The game's managed code is the macOS build. Through P/Invoke it names native
