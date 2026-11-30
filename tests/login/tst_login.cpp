@@ -533,9 +533,9 @@ private slots:
         row("identity", "https://identity.battle.net/login/en-us", true, V::Allow);
         row("eu resume", "https://eu.battle.net/login/resume?x=1", true, V::Allow);
         row("blizzard.com", "https://www.blizzard.com/legal/privacy", true, V::Allow);
-        row("http battle.net", "http://battle.net/login/", true, V::Blocked);
+        row("http battle.net", "http://eu.battle.net/login/en/", true, V::Blocked);
         row("look-alike", "https://evilbattle.net/login", true, V::Blocked);
-        row("suffix trick", "https://battle.net.evil.example/", true, V::Blocked);
+        row("suffix trick", "https://eu.battle.net.example.org/login", true, V::Blocked);
         row("google", "https://accounts.google.com/o/oauth2/auth", true, V::Allow);
         row("apple", "https://appleid.apple.com/auth/authorize", true, V::Allow);
         row("steam", "https://steamcommunity.com/openid/login", true, V::Allow);
