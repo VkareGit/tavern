@@ -6,7 +6,9 @@
 // encoding key to the size of that object. Written from the public sources
 // https://wowdev.wiki/TACT#Encoding_table and
 // https://cascette-rs.readthedocs.io/en/latest/formats/encoding.html, checked
-// against the decoded fixtures/ngdp/37.0.2.256589.255790-eu/*.encoding.
+// against the synthetic builds of tests/synthetic and the decoded *.encoding
+// of a recording of build 37.0.2.256589.255790-eu ($TAVERN_RECORDINGS,
+// build/recordings by default; not in the repository).
 //
 // parseEncodingTable takes the table after BLTE decoding and checks all of
 // it before returning: the header (version 1, 16-byte keys, no flags,

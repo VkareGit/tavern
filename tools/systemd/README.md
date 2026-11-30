@@ -1,9 +1,10 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Daily check for a new game version
 
 `tavern-watch-game-version.service` runs `bin/watch-game-version` once; the
 timer runs it once a day (a missed day runs at the next start of the user
-session). When the patch service serves a build that is not under
-`fixtures/ngdp`, the command records it into its own directory, writes the
+session). When the patch service serves a build that is not among the
+recordings (`$TAVERN_RECORDINGS`, `build/recordings` by default), the command records it into its own directory, writes the
 numbers the parser tests are held to (`expected.json`, by
 `tools/verify_fixture_formats.py`), and runs the format checker and every
 parser on every recorded build. The verdict is written to

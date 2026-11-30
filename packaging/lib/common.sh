@@ -177,7 +177,7 @@ build_system_prepare() {
 # DIR (a work directory, emptied first): the working tree as it is now (or
 # SOURCE_TREE, another checkout's), or the commit REVISION (git archive).
 # Never build/, reference/, userdata/ or .git.
-COPY_ENTRIES=".qmake.conf common.pri tavern.pro LICENSE mkspecs src stubs tests design pkgbuild tools bin fixtures packaging README.md"
+COPY_ENTRIES=".qmake.conf common.pri tavern.pro LICENSE mkspecs src stubs tests design pkgbuild tools bin packaging README.md"
 source_copy() {
     dir="$1" revision="${2:-}"
     workdir_claim --by "$PKG_BY" --within "$PKG_DIR" "$dir"

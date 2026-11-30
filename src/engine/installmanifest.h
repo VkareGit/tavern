@@ -5,7 +5,9 @@
 // language, with tags that say which of them a given install needs. Written
 // from the public sources https://wowdev.wiki/TACT#Install_manifest and
 // https://cascette-rs.readthedocs.io/en/latest/formats/install.html, checked
-// against the decoded fixtures/ngdp/37.0.2.256589.255790-eu/*.install.
+// against the synthetic builds of tests/synthetic and the decoded *.install
+// of a recording of build 37.0.2.256589.255790-eu ($TAVERN_RECORDINGS,
+// build/recordings by default; not in the repository).
 //
 // Layout after BLTE decoding: "IN", version 1, key length 16, the tag count
 // and the entry count (big-endian), then the tags (a zero-terminated name, a

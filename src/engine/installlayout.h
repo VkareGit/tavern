@@ -4,8 +4,9 @@
 // Where each file of the install manifest goes in the game directory, and
 // which manifest entries a Linux install leaves out. Written from our own
 // comparison of the install manifest with a working Linux install of the
-// game, checked against fixtures/reference-manifest.tsv (that reference
-// install) and tools/compare_install.py, an independent
+// game, checked against reference-manifest.tsv (that reference install's
+// file list, written by bin/reference-manifest beside the recordings, not
+// part of the repository) and tools/compare_install.py, an independent
 // implementation of the same rules. This is the one place the rules live:
 // `tavern plan` and the installer both call installTarget.
 //

@@ -36,7 +36,8 @@ ROOT = Path(__file__).resolve().parents[2]
 MANAGED = Path("Bin/Hearthstone_Data/Managed")
 ORIGINAL = b"/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"
 PATCHED = b"CoreFoundation.so".ljust(len(ORIGINAL), b"\0")
-# Blizzard's content keys (fixtures/reference-manifest.tsv).
+# Blizzard's content keys (reference-manifest.tsv, written by
+# bin/reference-manifest beside the recordings; not part of the repository).
 BLIZZARD_MD5 = {
     "System.dll": "8fc0eaf3f2f8b9bdfffe555543b3ceb7",
     "mscorlib.dll": "a7fe39b6d297dbd7ba8bcb39a33929e7",

@@ -26,9 +26,9 @@
 //
 // Written from https://wowdev.wiki/TACT and https://wowdev.wiki/BLTE (BLTE,
 // the archive index and its footer, a config named by its MD5); checked
-// against the recorded
-// objects under fixtures/ngdp/37.0.2.256589.255790-eu/ (*.range, *.loose,
-// *.index) by tests/fetch.
+// against the synthetic builds of tests/synthetic and the objects of a
+// recording of build 37.0.2.256589.255790-eu (*.range, *.loose, *.index;
+// build/recordings by default, not in the repository) by tests/fetch.
 
 #include <QByteArray>
 #include <QList>

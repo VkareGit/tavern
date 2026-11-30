@@ -9,7 +9,7 @@
 // Written from no outside source: this is the project's own design, so that
 // every parser of the TACT formats (https://wowdev.wiki/TACT) reads through
 // one bounds-checked reader. Its byte orders and integer widths are the ones
-// those formats (and the recorded files under fixtures/ngdp/) need; tests/bytereader and the
+// those formats (and recordings of Blizzard's servers) need; tests/bytereader and the
 // fuzz harness tests/fuzz/bytereader check the rules below.
 //
 // The rules a caller can rely on:

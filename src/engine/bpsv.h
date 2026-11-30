@@ -4,7 +4,9 @@
 // BPSV, the pipe-separated tables the patch service answers with
 // (`versions`, `cdns`). Written from the public source
 // https://cascette-rs.readthedocs.io/en/latest/formats/bpsv.html, checked
-// against the recorded responses in fixtures/ngdp/37.0.2.256589.255790-eu/.
+// against the synthetic builds of tests/synthetic and the responses in a
+// recording of build 37.0.2.256589.255790-eu ($TAVERN_RECORDINGS,
+// build/recordings by default; not in the repository).
 //
 // The parser checks the whole table's syntax: the header, the cell count of
 // every row and every cell against its column's type. It does not decide

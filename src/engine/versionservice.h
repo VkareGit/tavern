@@ -6,7 +6,9 @@
 // region's files are). Written from the public sources
 // https://wowdev.wiki/TACT#HTTP_URLs, https://wowdev.wiki/TACT#File_types and
 // https://cascette-rs.readthedocs.io/en/latest/formats/bpsv.html, checked
-// against fixtures/ngdp/37.0.2.256589.255790-eu/{versions,cdns}.
+// against the synthetic builds of tests/synthetic and the versions and cdns
+// of a recording of build 37.0.2.256589.255790-eu (build/recordings by
+// default; not in the repository).
 //
 // Only the row for the asked region is turned into a record, so a broken
 // row of another region (an empty key for a mobile build, say) does not stop

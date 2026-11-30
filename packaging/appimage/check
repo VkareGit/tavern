@@ -32,11 +32,11 @@ GLIBC_NEEDED="$(cat "$APPIMAGE.glibc-needed")"
 SYSTEM_NAMES="${*:-debian-13 ubuntu-24.04 ubuntu-26.04 fedora-45}"
 # The build `tavern plan` reads: the synthetic one bin/package-appimage
 # wrote next to the image (tests/synthetictool, in every checkout), else a
-# recording of Blizzard's servers (build/recordings, bin/record-fixtures;
-# fixtures/ngdp in older checkouts). Without either, the plan is not
+# recording of Blizzard's servers (build/recordings, bin/record-fixtures).
+# Without either, the plan is not
 # checked; status and install --dry-run still ask Blizzard's servers.
 FIXTURES=""
-for place in "$APPIMAGE.synthetic" "$ROOT/build/recordings" "$ROOT/fixtures/ngdp"; do
+for place in "$APPIMAGE.synthetic" "$ROOT/build/recordings"; do
     [ -d "$place" ] || continue
     FIXTURES="$(find "$place" -mindepth 1 -maxdepth 1 -type d | sort | head -n 1)"
     [ -z "$FIXTURES" ] || break

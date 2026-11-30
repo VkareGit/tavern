@@ -27,7 +27,7 @@
 // Coalescing: members of the same archive that lie at most `coalesceGap`
 // bytes apart are fetched as one range (SpanSink) of at most `maxSpanBytes`,
 // the bytes between them thrown away. Measured on the one recorded archive
-// index that holds files of this install (76ac32f6..., fixtures): its objects
+// index that holds files of this install (76ac32f6..., recorded): its objects
 // lie back to back with no gap, 947 of its 1 712 objects are needed, and
 // they form 267 runs of neighbours within 4 MB. So the default, gap 0, joins
 // only true neighbours: 947 requests become 267 and not one extra byte is

@@ -6,16 +6,16 @@
 // the index's name. Two kinds use it here: an archive's index
 // (archiveindex.h, entries of key, size and offset) and the index of loose
 // objects the CDN config names as `file-index` (fileindex.h, entries of key
-// and size, the offset field zero bytes wide). Written from behaviour card
-// doc-3 ("Karta: BLTE, tabela kodowania, manifest instalacji, indeks
-// archiwum"), section "Zwykły indeks archiwum CDN — plik .index"; public
-// sources: https://wowdev.wiki/TACT#Archive_Indexes_(.index) (the footer's
+// and size, the offset field zero bytes wide). Written from the public
+// sources https://wowdev.wiki/TACT#Archive_Indexes_(.index) (the footer's
 // offsetBytes field: "Normally 4 for archive indices, ... and 0 for loose
 // file indices"), https://wowdev.wiki/TACT#CDN_Config (file-index: "These
 // files have 0-byte archive offset fields") and
 // https://cascette-rs.readthedocs.io/en/latest/formats/archives.html;
-// checked against the recorded archive indexes in fixtures/ and the loose
-// index of build 37.0.2.256589.255790 (own measurement, card doc-3).
+// checked against the synthetic builds of tests/synthetic and against the
+// archive indexes and the loose index of a recording of build
+// 37.0.2.256589.255790 (own measurement; recordings live in
+// $TAVERN_RECORDINGS, build/recordings by default, outside the repository).
 //
 // Before an entry is kept the reader checks, in this order:
 //

@@ -6,8 +6,9 @@
 // so one object can be fetched with an HTTP range request. Written from the
 // public sources https://wowdev.wiki/TACT#Archive_Indexes_(.index) and
 // https://cascette-rs.readthedocs.io/en/latest/formats/archives.html, checked
-// against the three recorded indexes in
-// fixtures/ngdp/37.0.2.256589.255790-eu/*.index.
+// against the synthetic builds of tests/synthetic and the three indexes of
+// a recording of build 37.0.2.256589.255790-eu (*.index; recordings live in
+// $TAVERN_RECORDINGS, build/recordings by default, outside the repository).
 //
 // The layout, the checks made before an entry is kept and their order are
 // those of every block index (blockindex.h). The size field is the size of

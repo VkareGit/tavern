@@ -4,7 +4,9 @@
 // The BLTE container every object on a TACT CDN arrives in. Written from the
 // public sources https://wowdev.wiki/BLTE and
 // https://cascette-rs.readthedocs.io/en/latest/compression/blte.html, checked
-// against fixtures/ngdp/37.0.2.256589.255790-eu/*.encoding and *.install.
+// against the synthetic builds of tests/synthetic and the *.encoding and
+// *.install objects of a recording of build 37.0.2.256589.255790-eu
+// ($TAVERN_RECORDINGS, build/recordings by default; not in the repository).
 //
 // The profile this decoder implements is the one Hearthstone's data uses:
 //

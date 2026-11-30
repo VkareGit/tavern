@@ -48,7 +48,8 @@ import workdir  # noqa: E402  the one check before anything is removed
 MANAGED = Path("Bin/Hearthstone_Data/Managed")
 ORIGINAL = b"/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"
 PATCHED = b"CoreFoundation.so".ljust(len(ORIGINAL), b"\0")
-# content_key of each file in the reference manifest (fixtures/reference-manifest.tsv).
+# content_key of each file in the reference manifest (bin/reference-manifest
+# writes it beside the recordings; not part of the repository).
 BLIZZARD_MD5 = {
     "System.dll": "8fc0eaf3f2f8b9bdfffe555543b3ceb7",
     "mscorlib.dll": "a7fe39b6d297dbd7ba8bcb39a33929e7",

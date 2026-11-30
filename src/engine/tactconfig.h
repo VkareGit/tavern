@@ -5,8 +5,10 @@
 // names. Written from the public sources https://wowdev.wiki/TACT#Build_Config,
 // https://wowdev.wiki/TACT#CDN_Config and
 // https://cascette-rs.readthedocs.io/en/latest/formats/config-formats.html,
-// checked against fixtures/ngdp/37.0.2.256589.255790-eu/*.buildconfig and
-// *.cdnconfig.
+// checked against the synthetic builds of tests/synthetic and the
+// *.buildconfig and *.cdnconfig of a recording of build
+// 37.0.2.256589.255790-eu (build/recordings by default; not in the
+// repository).
 //
 // The order that keeps unproven bytes out of the parser: check the MD5 of the whole downloaded body
 // against the key it was asked for first, and only then read it as text.

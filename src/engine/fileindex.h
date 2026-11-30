@@ -8,10 +8,9 @@
 // https://wowdev.wiki/TACT#CDN_Config ("file-index: CDN key of .index file
 // for unarchived files. These files have 0-byte archive offset fields"),
 // https://wowdev.wiki/TACT#Archive_Indexes_(.index) (offsetBytes "0 for
-// loose file indices") and behaviour cards doc-2 (fact 7, the CDN config's
-// fields) and doc-3 (the index layout); checked against the loose index of
-// build 37.0.2.256589.255790 (9530fc99df2d8ee12b032562f62a9098, own
-// measurement 2026-11-30, card doc-3): version 1, 4 KiB blocks, a zero-byte
+// loose file indices") and our own measurement; checked against the loose
+// index of build 37.0.2.256589.255790 (9530fc99df2d8ee12b032562f62a9098, own
+// measurement 2026-11-30, in a recording outside the repository): version 1, 4 KiB blocks, a zero-byte
 // offset field, 4-byte sizes, 16-byte keys and 8-byte hashes, so 20-byte
 // entries, 204 to a block with 16 bytes of zero padding; 376 blocks, 76 543
 // entries, 1 549 148 bytes, every checksum as in an archive index.

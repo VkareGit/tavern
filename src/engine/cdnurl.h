@@ -4,8 +4,9 @@
 // The URLs of objects on a TACT CDN. Written from the public sources
 // https://wowdev.wiki/TACT#Data_Files and
 // https://cascette-rs.readthedocs.io/en/latest/protocols/cdn.html, checked
-// against all five CDN URLs recorded in
-// fixtures/ngdp/37.0.2.256589.255790-eu/index.json.
+// against all five CDN URLs in the index.json of a recording of build
+// 37.0.2.256589.255790-eu (build/recordings by default; not in the
+// repository).
 //
 //   http://{host}/{path}/{area}/{k[0:2]}/{k[2:4]}/{k}{suffix}
 //

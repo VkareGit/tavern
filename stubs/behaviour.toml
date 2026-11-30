@@ -55,7 +55,7 @@
 [library.CoreFoundation]
 modules = [
     "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation",  # Blizzard's DLLs as shipped
-    "CoreFoundation.so",  # the same DLLs after the earlier launcher's string patch (fixtures/reference-manifest.tsv)
+    "CoreFoundation.so",  # the same DLLs after the earlier launcher's string patch (its reference-manifest.tsv)
 ]
 target = "CoreFoundation"
 source = "called before the login in trials; the IL of blizzard.bgsclient.dll (where the token is read and how it is encrypted)"
