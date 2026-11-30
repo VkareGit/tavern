@@ -95,6 +95,7 @@
 #include "launchspec.h"
 #include "loginprovider.h"
 #include "releasewatch.h"
+#include "selfinstall.h"
 #include "request.h"
 #include "resolver.h"
 #include "settingsfile.h"
@@ -166,6 +167,12 @@ public:
         // tavernReleaseNotice is on.
         bool releaseChecks = false;
         releasecheck::ReleaseWatch::Options releaseWatch;
+        // Whether the window offers to install this Tavern on the computer
+        // from its AppImage, or to remove it (src/selfinstall): the program
+        // turns it on; the tests leave it off or set the places.
+        bool selfInstall = false;
+        std::optional<selfinstall::Places> selfInstallPlaces;
+        std::optional<selfinstall::Running> selfInstallRunning;
 
         static net::Settings quickCheck();
     };
@@ -224,6 +231,7 @@ protected:
 
 private:
     void startReleaseWatch();
+    void startSelfInstall();
 
     struct EngineSetup;
     struct Prepared;

@@ -43,10 +43,24 @@
 //              "missing": true, "missingDetail": "..."}
 //            the Tavern folder's whole state (folderstate.h), every field not
 //            given at its default (a chosen folder, nothing looked at)
+//   "thisTavern": {"kind": "File", "version": "0.2.0", "runningPath": "~/...",
+//                  "installedPath": "~/...", "installedVersion": "0.1.0",
+//                  "offer": "Update", "commandAvailable": true,
+//                  "packageToo": false, "canRemove": true, "stage": "Done",
+//                  "work": "Install", "failureDetail": "...",
+//                  "leftAlone": ["~/..."], "answered": false}
+//            how this Tavern is installed (thistavern.h), every field not
+//            given at its default (a package, nothing offered or running);
+//            with "finish": true or false instead, the running install or
+//            removal ends that way, with the facts given
 //   "tavernRelease": {"checks": true, "newer": "0.2.0"}
 //            what the window knows of a newer Tavern: whether this one looks
 //            (false: an installed package) and the version to offer ("" or
 //            missing: none); each field not given at its default
+//
+// Installing or updating Tavern runs the handler "selfInstall", removing it
+// "selfRemove" (calls() then also lists "selfRemoveWithGame" when the game
+// goes too).
 //
 // The folder's requests run the handlers "checkFolder", "chooseFolder",
 // "keepFound", "moveFolder", "cancelMove", "forgetMove", "findMissing" and
@@ -65,6 +79,7 @@
 
 #include "backend.h"
 #include "loginprovider.h"
+#include "version.h"
 
 #include <QJsonArray>
 #include <QJsonObject>
@@ -99,7 +114,7 @@ public:
     // was pressed for, in order.
     QList<QUrl> openedAddresses() const { return m_opened; }
     QStringList dismissedReleases() const { return m_dismissedReleases; }
-    QString tavernVersion() const override { return "0.1.0"; }
+    QString tavernVersion() const override { return QString::fromLatin1(tavern::version); }
     void setLoginProvider(std::unique_ptr<LoginProvider> provider);
     LoginProvider *loginProvider() const { return m_login.get(); }
     bool loginAvailable() const override { return !m_login || m_login->available(); }
@@ -148,6 +163,8 @@ private:
     static QString checkSettings(const QJsonObject &settings);
     void applySettings(const QJsonObject &settings);
     void applyFolder(const QJsonObject &fields);
+    static QString checkThisTavern(const QJsonValue &field);
+    void applyThisTavern(const QJsonObject &fields);
     void call(const QString &handler);
     void startTrack(const QString &name);
     void stopTrack(const QString &name);

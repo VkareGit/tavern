@@ -26,6 +26,8 @@ Item {
 
     // What the main button does; Enter presses it too.
     function goOn() {
+        if (installStep.visible)
+            return installStep.goOn()
         if (folder.moving)
             return
         if (keeping)
@@ -34,7 +36,9 @@ Item {
             folder.choose()
     }
     function focusPrimary() {
-        if (primaryButton.visible && primaryButton.enabled)
+        if (installStep.visible)
+            installStep.focusPrimary()
+        else if (primaryButton.visible && primaryButton.enabled)
             primaryButton.forceActiveFocus(Qt.OtherFocusReason)
         else if (chooseButton.visible)
             chooseButton.forceActiveFocus(Qt.OtherFocusReason)
@@ -106,8 +110,20 @@ Item {
         Item { Layout.fillWidth: true; implicitHeight: 40 }
     }
 
+    // A downloaded Tavern file offers to install itself first.
+    InstallStep {
+        id: installStep
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: header.bottom
+        anchors.bottom: parent.bottom
+        visible: backend.thisTavern.stepVisible
+        onVisibleChanged: if (!visible) Qt.callLater(page.focusPrimary)
+    }
+
     Flickable {
         id: flick
+        visible: !installStep.visible
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: header.bottom

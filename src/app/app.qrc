@@ -35,6 +35,10 @@
         <file>qml/FolderCard.qml</file>
         <file>qml/FolderCheckPanel.qml</file>
         <file>qml/MoveProgressBlock.qml</file>
+        <file>qml/InstallStep.qml</file>
+        <file>qml/UpdateNotice.qml</file>
+        <file>qml/ThisTavernRow.qml</file>
+        <file>qml/RemoveTavernDialog.qml</file>
         <file>i18n/en.json</file>
         <file>i18n/pl.json</file>
         <!-- The drawn icon set (design/icon), the same files the package

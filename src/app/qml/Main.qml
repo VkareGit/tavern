@@ -42,6 +42,7 @@ ApplicationWindow {
     // the main page offers to find it or to start over, and nothing else.
     readonly property bool folderMissing: backend.folder.missing
     readonly property bool popupOpen: shortcutOverlay.opened || quitDialog.opened || forgetMoveDialog.opened || startOverDialog.opened
+                                      || settingsPage.dialogOpen
     // The action keys work only where their buttons are, on the main page;
     // on the login page every key belongs to Blizzard's form.
     readonly property bool actionKeys: !popupOpen && !settingsOpen && !loginOpen && !firstRun
@@ -537,6 +538,18 @@ ApplicationWindow {
                     font.letterSpacing: 0.4
                 }
                 Item { Layout.fillWidth: true }
+                // Battle.net's shop, as the in-game one is closed under
+                // Tavern: a quiet way there, never in the main action's row.
+                // Its sentence shows on hover and on keyboard focus alike.
+                ActionButton {
+                    objectName: "shopButton"
+                    text: qsTr("Shop")
+                    iconName: "external"
+                    toolTipText: qsTr("Opens the Battle.net shop in your browser. The in-game shop is closed in Tavern.")
+                    ToolTip.visible: (hovered || visualFocus) && toolTipText !== ""
+                    Accessible.description: toolTipText
+                    onClicked: backend.openShop()
+                }
                 ActionButton {
                     objectName: "settingsButton"
                     text: qsTr("Settings")
@@ -799,7 +812,7 @@ ApplicationWindow {
                 anchors.bottom: footer.top
                 anchors.leftMargin: 48
                 anchors.bottomMargin: 12
-                visible: backend.newerTavernVersion !== "" && !win.folderMissing
+                visible: backend.newerTavernVersion !== "" && !win.folderMissing && !updateNotice.visible
                 version: backend.newerTavernVersion
                 onOpenRelease: backend.openTavernRelease()
                 // The notice goes, and with it the button that had the
@@ -808,6 +821,18 @@ ApplicationWindow {
                     backend.dismissTavernRelease()
                     Qt.callLater(win.focusPrimary)
                 }
+            }
+            // The downloaded newer Tavern offers to update the installed
+            // one, in the same place.
+            UpdateNotice {
+                id: updateNotice
+                objectName: "updateNotice"
+                anchors.left: parent.left
+                anchors.bottom: footer.top
+                anchors.leftMargin: 48
+                anchors.bottomMargin: 12
+                visible: backend.thisTavern.updateNoticeVisible && !win.firstRun && !win.folderMissing
+                onFinished: Qt.callLater(win.focusPrimary)
             }
         }
 

@@ -49,6 +49,7 @@
 
 #include "folderstate.h"
 #include "settings.h"
+#include "thistavern.h"
 
 #include <QList>
 #include <QObject>
@@ -115,6 +116,9 @@ class Backend : public QObject {
     // setting is off, or "Not now" was pressed for it.
     Q_PROPERTY(bool tavernReleaseChecks READ tavernReleaseChecks NOTIFY tavernReleaseChanged)
     Q_PROPERTY(QString newerTavernVersion READ newerTavernVersion NOTIFY tavernReleaseChanged)
+    // How this Tavern is installed, and installing it from its AppImage or
+    // removing it again (thistavern.h).
+    Q_PROPERTY(tavern::app::ThisTavern *thisTavern READ thisTavern CONSTANT)
 
 public:
     enum class InstallState { Unknown, NotInstalled, Installing, Installed, UpdateAvailable, Verifying };
@@ -178,6 +182,7 @@ public:
     QString errorMessage() const { return m_errorMessage; }
     Settings *settings() const { return m_settings; }
     FolderState *folder() const { return m_folder; }
+    ThisTavern *thisTavern() const { return m_thisTavern; }
     virtual QString tavernVersion() const = 0;
     virtual bool loginAvailable() const { return true; }
     virtual QUrl loginComponent() const { return {}; }
@@ -274,6 +279,7 @@ private:
     QString m_errorMessage;
     Settings *m_settings = nullptr;
     FolderState *m_folder = nullptr;
+    ThisTavern *m_thisTavern = nullptr;
     bool m_folderBlocked = false;
     bool m_releaseChecks = false;
     QString m_newerVersion;

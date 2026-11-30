@@ -17,7 +17,7 @@ namespace {
 const QStringList handlerNames{"start", "install", "verify", "cancelInstall", "logIn",
                                "cancelLogIn", "logOut", "play", "stop", "checkFolder", "chooseFolder",
                                "keepFound", "moveFolder", "cancelMove",
-                               "forgetMove", "findMissing", "replaceMissing"};
+                               "forgetMove", "findMissing", "replaceMissing", "selfInstall", "selfRemove"};
 
 const QStringList folderTextKeys{"current", "proposed", "candidate", "candidatePath", "real", "foundFolder", "foundVersion",
                                  "failure", "failureDetail", "movedNote", "pendingWaitingFor", "pendingLeftBehind", "pendingDetail",
@@ -55,6 +55,14 @@ FakeBackend::FakeBackend(QObject *parent) : Backend(parent)
 {
     settings()->load({}, gameLocales());
     applyFolder({});
+    applyThisTavern({});
+    // Installing and removing Tavern run the scripts' "selfInstall" and
+    // "selfRemove" handlers; the calls say which removal was asked for.
+    thisTavern()->setWorker([this](ThisTavern::Work work) {
+        if (work == ThisTavern::Work::RemovingWithGame)
+            m_calls.append("selfRemoveWithGame");
+        call(work == ThisTavern::Work::Installing || work == ThisTavern::Work::Updating ? "selfInstall" : "selfRemove");
+    });
 }
 
 QStringList FakeBackend::gameLocales()
@@ -268,6 +276,9 @@ QString FakeBackend::checkStep(const QJsonValue &value)
                     return QString("unknown field \"%1\" in tavernRelease").arg(r.key());
                 }
             }
+        } else if (key == "thisTavern") {
+            if (const QString wrong = checkThisTavern(field); !wrong.isEmpty())
+                return wrong;
         } else if (key == "stop") {
             if (!field.isArray())
                 return "\"stop\" is not a list";
@@ -441,8 +452,8 @@ void FakeBackend::applyFolder(const QJsonObject &fields)
             names << value.toString();
         return names;
     };
-    state.setWhere(FolderState::Where{flag("firstRun"), flag("custom"), text("current", "~/.local/share/tavern"),
-                                      text("proposed", "~/.local/share/tavern"), flag("temporary")});
+    state.setWhere(FolderState::Where{flag("firstRun"), flag("custom"), text("current", "~/Games/Tavern"),
+                                      text("proposed", "~/Games/Tavern"), flag("temporary")});
     state.setFound(FolderState::Found{flag("found"), text("foundFolder"), text("foundVersion"), flag("foundLogin")});
     FolderState::Purpose purpose = FolderState::Purpose::Choose;
     parseEnum<FolderState::Purpose>(fields.value("purpose"), &purpose);
@@ -512,6 +523,8 @@ void FakeBackend::execute(const QJsonObject &step, Track *track)
         setTavernRelease(release.value("checks").toBool(true), version ? version->text() : QString(),
                          version ? releasecheck::releasePage(releasecheck::builtInProject(), *version) : QUrl());
     }
+    if (step.contains("thisTavern"))
+        applyThisTavern(step.value("thisTavern").toObject());
     if (step.contains("set"))
         applySet(step.value("set").toObject());
     if (step.contains("error")) {
@@ -574,6 +587,79 @@ void FakeBackend::applySet(const QJsonObject &set)
     setInstallState(install);
     setLoginState(login);
     setGameState(game);
+}
+
+QString FakeBackend::checkThisTavern(const QJsonValue &field)
+{
+    if (!field.isObject())
+        return "\"thisTavern\" is not an object";
+    static const QStringList texts{"version", "runningPath", "installedPath", "installedVersion", "failureDetail"};
+    static const QStringList flags{"commandAvailable", "packageToo", "canRemove", "answered", "finish"};
+    const QJsonObject fields = field.toObject();
+    for (auto it = fields.begin(); it != fields.end(); ++it) {
+        const QString &name = it.key();
+        bool ok = true;
+        if (texts.contains(name))
+            ok = it.value().isString();
+        else if (flags.contains(name))
+            ok = it.value().isBool();
+        else if (name == "leftAlone")
+            ok = it.value().isArray();
+        else if (name == "kind")
+            ok = parseEnum<ThisTavern::Kind>(it.value(), nullptr);
+        else if (name == "offer")
+            ok = parseEnum<ThisTavern::Offer>(it.value(), nullptr);
+        else if (name == "stage")
+            ok = parseEnum<ThisTavern::Stage>(it.value(), nullptr);
+        else if (name == "work")
+            ok = parseEnum<ThisTavern::Work>(it.value(), nullptr);
+        else
+            return QString("unknown field \"%1\" in thisTavern").arg(name);
+        if (!ok)
+            return QString("bad value for thisTavern field \"%1\"").arg(name);
+    }
+    return {};
+}
+
+void FakeBackend::applyThisTavern(const QJsonObject &fields)
+{
+    ThisTavern *self = thisTavern();
+    QStringList leftAlone;
+    for (const QJsonValue path : fields.value("leftAlone").toArray())
+        leftAlone.append(path.toString());
+    // "finish": the running work ends (true: it worked), as the engine's
+    // answer would end it; the facts given change with it.
+    if (fields.contains("finish")) {
+        ThisTavern::Facts facts{self->kind(), self->version(), self->runningPath(), self->installedPath(), self->installedVersion(),
+                                self->offer(), self->commandAvailable(), self->packageToo()};
+        parseEnum<ThisTavern::Kind>(fields.value("kind"), &facts.kind);
+        parseEnum<ThisTavern::Offer>(fields.value("offer"), &facts.offer);
+        facts.installedPath = fields.value("installedPath").toString(facts.installedPath);
+        facts.installedVersion = fields.value("installedVersion").toString(facts.installedVersion);
+        facts.commandAvailable = fields.value("commandAvailable").toBool(facts.commandAvailable);
+        self->setFacts(facts);
+        self->finished(self->work(), {fields.value("finish").toBool(), fields.value("failureDetail").toString(), leftAlone});
+        return;
+    }
+    // Otherwise the whole state, every field not given at its default: a
+    // package, nothing offered, nothing running.
+    ThisTavern::Facts facts;
+    parseEnum<ThisTavern::Kind>(fields.value("kind"), &facts.kind);
+    parseEnum<ThisTavern::Offer>(fields.value("offer"), &facts.offer);
+    facts.version = fields.value("version").toString(QString::fromLatin1(tavern::version));
+    facts.runningPath = fields.value("runningPath").toString();
+    facts.installedPath = fields.value("installedPath").toString();
+    facts.installedVersion = fields.value("installedVersion").toString();
+    facts.commandAvailable = fields.value("commandAvailable").toBool();
+    facts.packageToo = fields.value("packageToo").toBool();
+    self->setFacts(facts);
+    ThisTavern::Stage stage = ThisTavern::Stage::Idle;
+    ThisTavern::Work work = ThisTavern::Work::Installing;
+    parseEnum<ThisTavern::Stage>(fields.value("stage"), &stage);
+    parseEnum<ThisTavern::Work>(fields.value("work"), &work);
+    self->setState(stage, work, fields.value("failureDetail").toString(), leftAlone, fields.value("answered").toBool());
+    if (fields.contains("canRemove"))
+        self->setCanRemove(fields.value("canRemove").toBool());
 }
 
 } // namespace tavern::app

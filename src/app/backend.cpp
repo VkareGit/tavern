@@ -11,7 +11,7 @@ Backend::Backend(QObject *parent)
       // The writer is only called after construction, when a change comes in,
       // so the virtual call reaches the subclass.
       m_settings(new Settings([this](const SettingsValues &values) { writeSettings(values); }, this)),
-      m_folder(new FolderState(this))
+      m_folder(new FolderState(this)), m_thisTavern(new ThisTavern(this))
 {
     // Virtual calls, made only after construction.
     m_folder->setActions(FolderState::Actions{
@@ -107,6 +107,8 @@ void Backend::updateMoveAllowed()
 {
     m_folder->setMoveAllowed(!installBusy() && m_game == GameState::Stopped && m_login != LoginState::LoggingIn
                              && m_install != InstallState::Unknown);
+    // Removing Tavern (and perhaps the game) waits for the same quiet.
+    m_thisTavern->setCanRemove(!installBusy() && m_game == GameState::Stopped && !m_folder->moving());
 }
 
 Backend::~Backend() = default;

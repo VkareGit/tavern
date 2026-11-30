@@ -11,6 +11,7 @@ HEADERS += \
     $$PWD/settings.h \
     $$PWD/settingsfile.h \
     $$PWD/theme.h \
+    $$PWD/thistavern.h \
     $$PWD/translator.h \
     $$PWD/weblogin.h \
     $$PWD/window.h
@@ -25,6 +26,7 @@ SOURCES += \
     $$PWD/settings.cpp \
     $$PWD/settingsfile.cpp \
     $$PWD/theme.cpp \
+    $$PWD/thistavern.cpp \
     $$PWD/translator.cpp \
     $$PWD/weblogin.cpp \
     $$PWD/window.cpp

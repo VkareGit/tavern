@@ -14,5 +14,8 @@ QT += gui qml quick quickcontrols2
 # The window's notice of a newer Tavern.
 include($$TAVERN_ROOT/src/releasecheck/releasecheck.pri)
 
+# How this Tavern is installed, and installing it from its AppImage.
+include($$TAVERN_ROOT/src/selfinstall/selfinstall.pri)
+
 # The real backend asks the Tavern folder area where everything is; it, the installer and everything below follow on the link line.
 include($$TAVERN_ROOT/src/locations/locations.pri)

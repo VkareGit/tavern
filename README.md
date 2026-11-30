@@ -221,6 +221,9 @@ tavern login --status       # whether a login is saved and can be read for you (
 tavern logout               # remove the saved Battle.net login
 tavern store status         # what the download store holds (also prune, verify)
 tavern version --check      # whether a newer Tavern is out (exit 0 this is the newest, 3 newer, 1 could not check)
+tavern self-status          # how this Tavern is installed (package, installed from the AppImage, or a file)
+tavern self-install         # from an AppImage: install it on this computer, or update the installed copy
+tavern self-uninstall [--remove-game]  # remove the Tavern installed from an AppImage (keeps the game by default)
 tavern help                 # every command with its options
 ```
 
@@ -250,8 +253,8 @@ same in its progress card.
 
 Everything Tavern downloads or writes for the game lives in one folder, the
 Tavern folder, chosen in the window the first time Tavern opens (proposed:
-`$XDG_DATA_HOME/tavern`, usually `~/.local/share/tavern`) or with
-`tavern folder --set DIR`:
+`~/Games/Tavern`, or `~/Games/Tavern-2` and so on when that name already
+holds something else) or with `tavern folder --set DIR`:
 
 | In the Tavern folder | What |
 | --- | --- |
@@ -339,6 +342,7 @@ Outside the Tavern folder there are only:
 | Settings, and which folder is the Tavern folder | `$XDG_CONFIG_HOME/tavern/settings.json` | `--settings` |
 | The login's field names, written once after the first login in the window (never the token) | `$XDG_STATE_HOME/tavern/login-callback-shape.json` | |
 | When an AppImage last looked for a newer Tavern, what it found, and the version "Not now" was pressed for | `$XDG_STATE_HOME/tavern/release-check.json` | |
+| A Tavern installed from its AppImage (`tavern self-install`): the copy, and the record of every file it wrote | `~/.local/lib/tavern/Tavern.AppImage`, `$XDG_STATE_HOME/tavern/self-install.json` | |
 | Stand-in libraries | `stubs/` next to the program: `build/stubs` in the checkout, `/usr/lib/tavern/stubs` when installed | `--stand-ins` |
 
 Each place in the folder can still be named on its own (`--game-dir`,
@@ -418,7 +422,7 @@ The package installs:
 `sudo pacman -R tavern tavern-debug` removes only those files and the debug
 symbols. It leaves everything that is yours, listed in
 [Where Tavern keeps things](#where-tavern-keeps-things): the
-Tavern folder you chose on the first run (`~/.local/share/tavern` unless you
+Tavern folder you chose on the first run (`~/Games/Tavern` unless you
 chose another; `tavern folder` prints it), which holds the game, its own
 home, the saved login and the download store; the small settings file in
 `~/.config/tavern`; and, if you logged in through the window, the record of
@@ -443,20 +447,49 @@ It needs no root: the build runs inside a Debian 13 base image unpacked
 under `build/packaging` (`--base ubuntu-26.04` for a newer Qt WebEngine on
 glibc 2.43 or newer) and every tool is a pinned, checksummed download.
 Run the file itself (`./Tavern-0.1.0-x86_64.AppImage`, or with a command:
-`./Tavern-0.1.0-x86_64.AppImage status`). It installs no launcher entry by
-itself. For logging in through the system browser, the login view's "Send
-browser logins to Tavern" button writes the login's entry and D-Bus service
-file with the image's path into your data folder, and offers to again when
-the image has moved; `tavern login --remove-appimage-entry` removes them.
-Logging in inside the window needs none of it. `packaging/README.md` has
-how it is built, which systems it runs on and what the check cannot show.
+`./Tavern-0.1.0-x86_64.AppImage status`). On its first run the window offers
+**Install Tavern on this computer** before the folder choice, or **Just run
+it this time** to use the file as it is. Installing (`tavern self-install`
+does the same from a terminal) needs no root and writes only into your home:
+
+| What | Where |
+| --- | --- |
+| A copy of the image (the downloaded file can be deleted afterwards) | `~/.local/lib/tavern/Tavern.AppImage` |
+| The applications menu entry and its icons, taken from the image | `$XDG_DATA_HOME/applications/tavern.desktop`, `$XDG_DATA_HOME/icons/hicolor/*/apps/tavern.*` |
+| The browser login's entry and D-Bus service file, naming the copy | `$XDG_DATA_HOME/applications/local.tavern.Login.desktop`, `$XDG_DATA_HOME/dbus-1/services/local.tavern.Login.service` |
+| A `tavern` command, only when `~/.local/bin` exists and holds no `tavern` | `~/.local/bin/tavern` (a link to the copy) |
+| The record of all of the above | `$XDG_STATE_HOME/tavern/self-install.json` |
+
+A file of someone else's at any of those names is never replaced; the
+result names it. Running a newer downloaded file later offers **Update the
+installed Tavern to X.Y.Z** (at the first run in the same step, otherwise as a
+line at the foot of the main page); an older file never replaces a newer
+copy unless `tavern self-install --force` asks it to. Settings, About, This
+Tavern says how this Tavern is installed and has **Remove Tavern from this
+computer…**, which asks whether to keep the game: `tavern self-uninstall`
+removes exactly the files the record lists and only while each is still as
+written (anything changed by hand stays and is named);
+`--remove-game` also removes the Tavern folder's own entries (your other
+files in it stay) and Tavern's settings, state and cache. With Tavern from
+your system's packages installed too, the installed copy's entries hide the
+package's (same names, your data folder comes first), so the menu starts the
+copy until it is removed; the package itself is never touched.
+
+Without the self-install, logging in through the system browser still
+works: the login view's "Send browser logins to Tavern" button writes the
+login's entry and D-Bus service file with the image's path into your data
+folder, and offers to again when the image has moved; `tavern login
+--remove-appimage-entry` removes them. Logging in inside the window needs
+none of it. `packaging/README.md` has how it is built, which systems it runs
+on and what the check cannot show.
 
 An AppImage does not update itself, so a Tavern started from one asks the
 project's page on GitHub once a day, never in its first seconds and never
 while it downloads or checks the game, whether a newer version is out. The
 request names neither you nor your install. When there is one, the
 main window shows a quiet line with "Get Tavern X.Y.Z", which opens the
-release page in your browser, and "Not now", which hides it until the next
+release page in your browser (download the new file and run it: it offers
+to update the installed copy), and "Not now", which hides it until the next
 version. A failed check says nothing and is tried again a day later (then
 less often). Settings, About: "Tell me when a new version of Tavern is out"
 turns it off. A Tavern installed as a package never asks: the system's
@@ -591,22 +624,34 @@ release is in `CHANGELOG.md`.
 ```sh
 bin/release 0.1.0 --dry-run   # try it: build every release file from HEAD into build/release/0.1.0
 bin/release 0.1.0             # on a clean tree: check, build, and print the git commands that publish it
+packaging/aur/archive-sum 0.1.0  # after the tag is published: the SHA-256 of GitHub's source archive for the AUR recipe
 packaging/aur/generate        # write the AUR recipes from pkgbuild/PKGBUILD's shared part (bin/check checks them)
 packaging/aur/clean-build     # build both AUR recipes in a clean Arch system and run namcap, no root needed
 packaging/ci/try-gate         # run the check workflow's gate here, in a fresh Arch system
 ```
 
 `bin/release` checks that the version, the changelog's section for it and
-the tag agree, then builds into `build/release/<version>/` the source
-archive exactly as `git archive` makes it from the tag, the AppImage
-(`bin/package-appimage --commit`), `SHA256SUMS` and the release notes cut
-from the changelog. It creates no tag and pushes nothing; it prints the
+the tag agree, then builds into `build/release/<version>/` what a person
+downloads, installers and no archive to unpack:
+
+| File | What |
+| --- | --- |
+| `Tavern-<version>-x86_64.AppImage` | `bin/package-appimage --commit`; run, it offers to install itself |
+| `tavern-<version>-1-x86_64.pkg.tar.zst` | the Arch package (`sudo pacman -U` it), the AUR recipe built from the commit in a clean Arch system without root (`packaging/aur/clean-build --commit`) |
+| `SHA256SUMS` | the two files' SHA-256 |
+| `release-notes.md` | a "How to install" block, then the version's section of the changelog |
+
+There is no source archive among them: GitHub adds its own "Source code"
+links to every release. It creates no tag and pushes nothing; it prints the
 commands. Pushing the tag starts `.github/workflows/release.yml`, which
 runs the same script on the tag and publishes the files; every push and
-pull request runs the gate in `.github/workflows/check.yml`. Because the
-source archive carries the tag's commit, the AUR recipe can name its
-checksum only after the release exists: `packaging/aur/generate --release
-VERSION --sha256 SUM` records it in a commit after the release.
+pull request runs the gate in `.github/workflows/check.yml`. The AUR recipe
+builds from GitHub's "Source code (tar.gz)" of the tag; because it carries
+the tag's commit, its checksum exists only after the release:
+`packaging/aur/archive-sum VERSION` downloads it, checks that it holds
+exactly what `git archive` gives for the tag here and prints the SHA-256,
+and `packaging/aur/generate --release VERSION --sha256 SUM` records it in a
+commit after the release.
 
 ## Scripts
 

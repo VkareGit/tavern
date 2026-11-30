@@ -14,6 +14,8 @@ import Tavern
 Item {
     id: page
     objectName: "settingsPage"
+    // The question before removing Tavern is open.
+    readonly property bool dialogOpen: removeTavernDialog.opened
     signal back()
     // The system's folder picker, for a move of the Tavern folder.
     signal pickFolder()
@@ -1058,7 +1060,16 @@ Item {
                     label: qsTr("New versions of Tavern")
                     description: qsTr("Your system's package manager keeps this Tavern up to date.")
                 }
+                // How this Tavern is installed; installing or removing it.
+                ThisTavernRow {
+                    onRemoveAsked: removeTavernDialog.open()
+                }
             }
         }
+    }
+
+    RemoveTavernDialog {
+        id: removeTavernDialog
+        objectName: "removeTavernDialog"
     }
 }

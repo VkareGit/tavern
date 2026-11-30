@@ -1749,7 +1749,7 @@ private slots:
     void theFirstRunAsksForTheFolderFirst()
     {
         Fixture fixture;
-        const QJsonObject ready{{"firstRun", true}, {"candidate", "~/.local/share/tavern"}, {"neededBytes", 13244402431.0},
+        const QJsonObject ready{{"firstRun", true}, {"candidate", "~/Games/Tavern"}, {"neededBytes", 13244402431.0},
                                 {"downloadBytes", 802629559.0}, {"freeBytes", 312400000000.0}};
         QCOMPARE(fixture.backend.apply({{"set", QJsonObject{{"install", "NotInstalled"}}}, {"folder", ready}}), QString());
         QVERIFY(fixture.load());
@@ -1765,7 +1765,7 @@ private slots:
         QVERIFY(!fixture.shown("settingsPage"));
         QVERIFY(fixture.backend.calls().isEmpty());
         // What it says: the folder, the room it needs and the room there is.
-        QCOMPARE(fixture.text("folderCardPath"), QString("~/.local/share/tavern"));
+        QCOMPARE(fixture.text("folderCardPath"), QString("~/Games/Tavern"));
         QVERIFY2(fixture.text("folderCardSpace").contains("14"), qPrintable(fixture.text("folderCardSpace")));
         QVERIFY2(fixture.text("folderCardSpace").contains("312"), qPrintable(fixture.text("folderCardSpace")));
         QVERIFY(fixture.focused("firstRunButton"));
@@ -1810,9 +1810,11 @@ private slots:
     void anEarlierInstallIsOfferedToKeep()
     {
         Fixture fixture;
-        const QJsonObject found{{"firstRun", true}, {"candidate", "~/.local/share/tavern"}, {"holdsGame", true}, {"found", true},
+        // Found in the place earlier versions used; the proposal is the
+        // visible folder, looked at but not shown while the offer stands.
+        const QJsonObject found{{"firstRun", true}, {"candidate", "~/Games/Tavern"}, {"found", true},
                                 {"foundFolder", "~/.local/share/tavern"}, {"foundVersion", "37.0.2.256589"}, {"foundLogin", true},
-                                {"freeBytes", 312400000000.0}};
+                                {"neededBytes", 13244402431.0}, {"downloadBytes", 802629559.0}, {"freeBytes", 312400000000.0}};
         QCOMPARE(fixture.backend.apply({{"folder", found}}), QString());
         QVERIFY(fixture.load());
         fixture.settle();
@@ -1848,7 +1850,7 @@ private slots:
         fixture.key(Qt::Key_Comma, Qt::ControlModifier);
         QTRY_VERIFY(fixture.shown("settingsPage"));
         reveal(fixture, "folderSection");
-        QCOMPARE(fixture.text("currentFolder"), QString("~/.local/share/tavern"));
+        QCOMPARE(fixture.text("currentFolder"), QString("~/Games/Tavern"));
         QVERIFY(fixture.item("moveFolderButton")->isEnabled());
         QVERIFY(!fixture.shown("moveNotNow"));
         // A target looked at: "Move here" starts the move.
@@ -2137,8 +2139,10 @@ private slots:
         QCOMPARE(fixture.backend.apply({{"set", QJsonObject{{"install", "Installed"}, {"login", "LoggedIn"}}}}), QString());
         QVERIFY(fixture.load());
         fixture.settle();
-        // Not on the main page: it does not stand between the person and Play.
+        // The settings row's button is not on the main page; the main page
+        // has its own quiet one in the header.
         QVERIFY(!fixture.shown("openShopButton"));
+        QVERIFY(fixture.shown("shopButton"));
         fixture.click("settingsButton");
         QTRY_VERIFY(fixture.shown("settingsPage"));
         reveal(fixture, "openShopButton");
@@ -2160,6 +2164,69 @@ private slots:
         // Nothing else was asked of the backend, and nothing was written.
         QCOMPARE(fixture.backend.calls(), QStringList());
         QVERIFY(fixture.backend.writtenSettings().isEmpty());
+    }
+
+    // The shop one click from the main page, in every state that has the
+    // settings button too, beside it in the header and not in the row of
+    // the main action; by pointer and by keyboard alike.
+    void theShopIsOneClickFromTheMainPage()
+    {
+        Fixture fixture;
+        QVERIFY(fixture.load());
+        fixture.settle();
+        const QList<QJsonObject> states{
+            {{"set", QJsonObject{{"install", "Unknown"}, {"login", "LoggedOut"}, {"game", "Stopped"}}}},
+            {{"set", QJsonObject{{"install", "NotInstalled"}}}},
+            {{"set", QJsonObject{{"install", "Installing"}, {"bytesDone", 1000}, {"bytesTotal", 9000}}}},
+            {{"set", QJsonObject{{"install", "Verifying"}}}},
+            {{"set", QJsonObject{{"install", "UpdateAvailable"}, {"login", "LoggedIn"}}}},
+            {{"set", QJsonObject{{"install", "Installed"}, {"login", "LoggedIn"}, {"game", "Running"}}}},
+            {{"set", QJsonObject{{"install", "Installed"}, {"game", "Stopped"}}}, {"error", QJsonObject{{"kind", "Network"}, {"message", "offline"}}}},
+            {{"folder", QJsonObject{{"current", "/run/media/user/Games/Tavern"}, {"missing", true}, {"missingDetail", "not there"}}}},
+        };
+        QQuickItem *shop = fixture.item("shopButton");
+        QVERIFY(shop);
+        for (const QJsonObject &state : states) {
+            const QString name = QString::fromUtf8(QJsonDocument(state).toJson(QJsonDocument::Compact));
+            QCOMPARE(fixture.backend.apply(state), QString());
+            fixture.settle();
+            QVERIFY2(fixture.shown("settingsButton"), qPrintable(name));
+            QVERIFY2(fixture.shown("shopButton"), qPrintable(name));
+            QVERIFY2(shop->isEnabled(), qPrintable(name));
+            // Beside the settings, above the main action's row.
+            QCOMPARE(shop->parentItem(), fixture.item("settingsButton")->parentItem());
+            QVERIFY2(!fixture.item("actions")->isAncestorOf(shop), qPrintable(name));
+        }
+        QCOMPARE(fixture.text("shopButton"), QString("Shop"));
+        QCOMPARE(shop->property("iconName").toString(), QString("external"));
+        QCOMPARE(shop->property("toolTipText").toString(),
+                 QString("Opens the Battle.net shop in your browser. The in-game shop is closed in Tavern."));
+        QVERIFY(fixture.backend.openedAddresses().isEmpty());
+        fixture.click("shopButton");
+        QCOMPARE(fixture.backend.openedAddresses(), QList<QUrl>{Backend::shopPage()});
+        QCOMPARE(Backend::shopPage(), QUrl("https://shop.battle.net/family/hearthstone"));
+        // Reached with Tab, pressed with Space; its sentence shows on focus.
+        QVERIFY(shop->activeFocusOnTab());
+        shop->forceActiveFocus(Qt::TabFocusReason);
+        QTRY_VERIFY(shop->hasActiveFocus());
+        fixture.key(Qt::Key_Space);
+        QTRY_COMPARE(fixture.backend.openedAddresses().size(), 2);
+        QCOMPARE(fixture.backend.openedAddresses().last(), Backend::shopPage());
+        // It asks nothing else of the backend.
+        QVERIFY(fixture.backend.writtenSettings().isEmpty());
+    }
+
+    void theShopButtonSpeaksPolish()
+    {
+        Fixture fixture("pl");
+        QVERIFY(fixture.load());
+        fixture.settle();
+        // Translated, both the word and the sentence.
+        QCOMPARE(fixture.text("shopButton"), fixture.tr("Shop"));
+        QVERIFY(fixture.tr("Shop") != QString("Shop"));
+        const char *sentence = "Opens the Battle.net shop in your browser. The in-game shop is closed in Tavern.";
+        QCOMPARE(fixture.item("shopButton")->property("toolTipText").toString(), fixture.tr(sentence));
+        QVERIFY(fixture.tr(sentence) != QString(sentence));
     }
 
     void theSettingSaysWhatIsAsked()
@@ -2335,7 +2402,7 @@ private slots:
         QFETCH(bool, smallest);
         QFETCH(bool, save);
         const QJsonArray states = readJson(sourceRoot + "/tests/app/states.json").value("states").toArray();
-        QCOMPARE(states.size(), 71);
+        QCOMPARE(states.size(), 87);
 
         Fixture fixture(language, accent);
         QVERIFY(fixture.load());
@@ -2367,7 +2434,8 @@ private slots:
             // And no newer Tavern, in a Tavern that looks for one, unless
             // the state says otherwise.
             QJsonObject step{{"set", set}, {"folder", state.value("folder").toObject()},
-                             {"tavernRelease", state.value("tavernRelease").toObject()}};
+                             {"tavernRelease", state.value("tavernRelease").toObject()},
+                             {"thisTavern", state.value("thisTavern").toObject()}};
             if (state.contains("error"))
                 step.insert("error", state.value("error"));
             if (state.contains("settings"))
@@ -2419,6 +2487,14 @@ private slots:
             }
             if (state.contains("click"))
                 fixture.click(qPrintable(state.value("click").toString()));
+            if (state.contains("focus")) {
+                QQuickItem *focused = fixture.item(qPrintable(state.value("focus").toString()));
+                QVERIFY2(focused, qPrintable(where));
+                focused->forceActiveFocus(Qt::TabFocusReason);
+                QTRY_VERIFY2(focused->hasActiveFocus(), qPrintable(where));
+                // The tooltip's delay.
+                QTest::qWait(700);
+            }
             if (state.contains("reveal"))
                 reveal(fixture, qPrintable(state.value("reveal").toString()));
 
@@ -2509,8 +2585,19 @@ private slots:
                                  qPrintable(where + ": no button for " + buttonOf(Backend::Action(action))));
                 }
                 QQuickItem *button = fixture.item("primaryButton");
-                if (button->isEnabled() && popup.isEmpty() && !state.contains("click"))
+                if (button->isEnabled() && popup.isEmpty() && !state.contains("click") && !state.contains("focus"))
                     QVERIFY2(button->hasActiveFocus(), qPrintable(where + ": the main action has no focus"));
+                // The header's buttons stand apart and inside the window,
+                // in either font and at the narrowest size.
+                const QList<const char *> header{"shopButton", "settingsButton", "shortcutsButton"};
+                for (qsizetype i = 0; i < header.size(); ++i) {
+                    QVERIFY2(fixture.shown(header[i]), qPrintable(where + ": no " + header[i]));
+                    const QRectF box = sceneBox(fixture.item(header[i]));
+                    QVERIFY2(box.left() >= 0 && box.right() <= fixture.window->width(), qPrintable(where + ": " + header[i] + " leaves the window"));
+                    for (qsizetype j = i + 1; j < header.size(); ++j)
+                        QVERIFY2(!box.intersects(sceneBox(fixture.item(header[j]))),
+                                 qPrintable(where + ": " + header[i] + " runs into " + header[j]));
+                }
                 // The content stays clear of the version line at the foot,
                 // and of the notice of a newer Tavern above it.
                 QRectF footer = sceneBox(fixture.item("versionLine"));
@@ -2518,6 +2605,13 @@ private slots:
                     const QRectF notice = sceneBox(fixture.item("tavernReleaseNotice"));
                     QVERIFY2(notice.bottom() <= footer.top() && notice.right() <= fixture.window->width() - 16,
                              qPrintable(where + ": the notice of a newer Tavern does not fit at the foot"));
+                    footer = notice;
+                }
+                // The offer to update the installed Tavern stands there too.
+                if (fixture.shown("updateNotice")) {
+                    const QRectF notice = sceneBox(fixture.item("updateNotice"));
+                    QVERIFY2(notice.bottom() <= footer.top() && notice.right() <= fixture.window->width() - 16,
+                             qPrintable(where + ": the offer to update Tavern does not fit at the foot"));
                     footer = notice;
                 }
                 for (const char *part : {"actions", "errorPanel", "progress"})
@@ -2534,8 +2628,104 @@ private slots:
                 QTRY_VERIFY(fixture.shown("mainPage"));
                 fixture.settle();
             }
+            // The focus back on the main action, and the tooltip gone with it.
+            if (state.contains("focus")) {
+                QVERIFY(QMetaObject::invokeMethod(fixture.window, "focusPrimary"));
+                fixture.settle();
+            }
         }
         QVERIFY(fixture.backend.calls().isEmpty() || fixture.backend.calls() == QStringList(6, "logIn"));
+    }
+
+    // A downloaded Tavern on its first run: the step before the folder
+    // choice offers to install it, the button asks the backend, the
+    // finished install says where Tavern is and Enter goes on to the folder
+    // choice; "Just run it this time" skips it. In Settings, removal asks
+    // one question with two answers and Cancel, and when Tavern is gone the
+    // window says so and quits.
+    void thisTavernInstallAndRemove()
+    {
+        Fixture fixture;
+        const QJsonObject downloaded{{"kind", "File"}, {"version", "0.2.0"},
+                                     {"runningPath", "~/Downloads/Tavern-0.2.0-x86_64.AppImage"}, {"offer", "Install"}};
+        const QJsonObject firstRun{{"firstRun", true}, {"candidate", "~/Games/Tavern"}, {"freeBytes", 312400000000.0}};
+        QCOMPARE(fixture.backend.apply({{"folder", firstRun}, {"thisTavern", downloaded}}), QString());
+        QCOMPARE(fixture.backend.load(QJsonObject{
+                     {"selfInstall", QJsonArray{QJsonObject{{"after", 60},
+                                                            {"thisTavern", QJsonObject{{"finish", true}, {"offer", "None"},
+                                                                                       {"installedPath", "~/.local/lib/tavern/Tavern.AppImage"},
+                                                                                       {"installedVersion", "0.2.0"}, {"commandAvailable", true}}}}}},
+                     {"selfRemove", QJsonArray{QJsonObject{{"after", 60}, {"thisTavern", QJsonObject{{"finish", true}, {"installedPath", ""}}}}}}}),
+                 QString());
+        QVERIFY(fixture.load());
+        fixture.settle();
+        QVERIFY(fixture.shown("installStep"));
+        QVERIFY(!fixture.shown("folderCard"));
+        QTRY_VERIFY(fixture.focused("installStepInstall"));
+        QCOMPARE(fixture.text("installStepInstall"), QString("Install Tavern on this computer"));
+        QVERIFY(fixture.shown("installStepJustRun"));
+        fixture.click("installStepInstall");
+        QCOMPARE(fixture.backend.calls(), QStringList{"selfInstall"});
+        QVERIFY(fixture.shown("installStepBusy"));
+        QTRY_VERIFY(fixture.shown("installStepContinue"));
+        QVERIFY(fixture.text("installStepDetail").contains("~/.local/lib/tavern/Tavern.AppImage"));
+        QVERIFY(fixture.shown("installStepCommand"));
+        fixture.settle();
+        saveShot(fixture, "en-default-this-tavern-installed-now");
+        // Enter goes on, to the folder choice, in the same window.
+        QTRY_VERIFY(fixture.focused("installStepContinue"));
+        fixture.key(Qt::Key_Return);
+        QTRY_VERIFY(!fixture.shown("installStep"));
+        QVERIFY(fixture.shown("folderCard"));
+
+        // Declined: the step goes, nothing is asked of the backend.
+        QCOMPARE(fixture.backend.apply({{"thisTavern", downloaded}}), QString());
+        QTRY_VERIFY(fixture.shown("installStep"));
+        fixture.click("installStepJustRun");
+        QTRY_VERIFY(!fixture.shown("installStep"));
+        QVERIFY(fixture.shown("folderCard"));
+        QCOMPARE(fixture.backend.calls(), QStringList{"selfInstall"});
+
+        // Removal from Settings.
+        QCOMPARE(fixture.backend.apply({{"folder", QJsonObject{}},
+                                        {"set", QJsonObject{{"install", "Installed"}, {"login", "LoggedIn"},
+                                                            {"installedVersion", "37.0.2.256589"}, {"availableVersion", "37.0.2.256589"}}},
+                                        {"thisTavern", QJsonObject{{"kind", "InstalledCopy"}, {"version", "0.2.0"},
+                                                                   {"runningPath", "~/.local/lib/tavern/Tavern.AppImage"},
+                                                                   {"installedPath", "~/.local/lib/tavern/Tavern.AppImage"},
+                                                                   {"installedVersion", "0.2.0"}}}}),
+                 QString());
+        fixture.settle();
+        fixture.key(Qt::Key_Comma, Qt::ControlModifier);
+        QTRY_VERIFY(fixture.shown("settingsPage"));
+        reveal(fixture, "thisTavernRemove");
+        fixture.click("thisTavernRemove");
+        QTRY_VERIFY(fixture.popupOpen("removeTavernDialog"));
+        fixture.settle();
+        QVERIFY(fixture.shown("removeTavernKeepGame"));
+        QVERIFY(fixture.shown("removeTavernWithGame"));
+        QVERIFY(fixture.shown("removeTavernCancel"));
+        QVERIFY(fixture.focused("removeTavernCancel"));
+        checkTextFits(fixture.window, "this-tavern-remove-question");
+        saveShot(fixture, "en-default-this-tavern-remove-question");
+        fixture.key(Qt::Key_Escape);
+        QTRY_VERIFY(fixture.popupGone("removeTavernDialog"));
+        QCOMPARE(fixture.backend.calls(), QStringList{"selfInstall"});
+
+        QSignalSpy quit(fixture.engine.get(), &QQmlEngine::quit);
+        fixture.click("thisTavernRemove");
+        QTRY_VERIFY(fixture.popupOpen("removeTavernDialog"));
+        fixture.settle();
+        fixture.click("removeTavernWithGame");
+        QCOMPARE(fixture.backend.calls(), QStringList({"selfInstall", "selfRemoveWithGame", "selfRemove"}));
+        QTRY_COMPARE(fixture.text("removeTavernTitle"), QString("Tavern is removed from this computer"));
+        QVERIFY(fixture.text("removeTavernBody").contains("closes now"));
+        QCOMPARE(fixture.text("removeTavernCancel"), QString("Close Tavern"));
+        fixture.settle();
+        checkTextFits(fixture.window, "this-tavern-removed");
+        saveShot(fixture, "en-default-this-tavern-removed");
+        QCOMPARE(quit.count(), 0);
+        QTRY_COMPARE_WITH_TIMEOUT(quit.count(), 1, 8000);
     }
 
     void sharpAtScaleTwo()

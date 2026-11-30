@@ -572,6 +572,8 @@ struct RealBackend::Where {
     locations::FoundInstall found;
     // The older shape could not be written as a folder.
     QString problem;
+    // The folder the first run proposes (foldercheck.h proposedFolder).
+    QString proposed;
 };
 
 namespace {
@@ -587,8 +589,10 @@ RealBackend::Where locate(const locations::Overrides &overrides)
         else
             where.problem = kept.error;
     }
-    if (!where.layout.chosen())
+    if (!where.layout.chosen()) {
         where.found = locations::findEarlierInstall();
+        where.proposed = locations::proposedFolder();
+    }
     return where;
 }
 
@@ -717,6 +721,56 @@ void RealBackend::settingsRead(const SettingsFile &file, const Where &where)
     });
     applyWhere(where);
     startReleaseWatch();
+    startSelfInstall();
+}
+
+// How this Tavern is installed (src/selfinstall), looked at on the file
+// thread; installing and removing run there too, and the window hears
+// the result.
+void RealBackend::startSelfInstall()
+{
+    if (!m_options.selfInstall)
+        return;
+    const selfinstall::Places places = m_options.selfInstallPlaces.value_or(selfinstall::Places::fromEnvironment());
+    const selfinstall::Running running = m_options.selfInstallRunning.value_or(selfinstall::Running::fromProcess());
+    const auto facts = [](const selfinstall::Status &status) {
+        ThisTavern::Facts facts;
+        facts.kind = status.kind == selfinstall::Status::Kind::NotAppImage    ? ThisTavern::Kind::Package
+                   : status.kind == selfinstall::Status::Kind::InstalledCopy ? ThisTavern::Kind::InstalledCopy
+                                                                              : ThisTavern::Kind::File;
+        facts.version = status.runningVersion;
+        facts.runningPath = locations::shownPath(status.runningImage);
+        if (status.copy == selfinstall::Status::Copy::Installed) {
+            facts.installedPath = locations::shownPath(status.copyPath);
+            facts.installedVersion = status.copyVersion;
+        }
+        facts.offer = status.offer == selfinstall::Status::Offer::Install  ? ThisTavern::Offer::Install
+                    : status.offer == selfinstall::Status::Offer::Update ? ThisTavern::Offer::Update
+                                                                          : ThisTavern::Offer::None;
+        facts.commandAvailable = status.command && status.commandOnPath;
+        facts.packageToo = !status.packageEntry.isEmpty();
+        return facts;
+    };
+    postFile([this, places, running, facts] {
+        const selfinstall::Status status = selfinstall::inspect(places, running);
+        toWindow([this, status, facts] { thisTavern()->setFacts(facts(status)); });
+    });
+    thisTavern()->setWorker([this, places, running, facts](ThisTavern::Work work) {
+        postFile([this, places, running, facts, work] {
+            selfinstall::Options options;
+            options.removeGame = work == ThisTavern::Work::RemovingWithGame;
+            const selfinstall::Outcome outcome = work == ThisTavern::Work::Installing || work == ThisTavern::Work::Updating
+                                                   ? selfinstall::install(places, running, options)
+                                                   : selfinstall::uninstall(places, running, options);
+            ThisTavern::Result result{outcome.ok, outcome.error, {}};
+            for (const QString &path : outcome.leftAlone)
+                result.leftAlone << locations::shownPath(path);
+            toWindow([this, outcome, result, facts, work] {
+                thisTavern()->setFacts(facts(outcome.status));
+                thisTavern()->finished(work, result);
+            });
+        });
+    });
 }
 
 void RealBackend::startReleaseWatch()
@@ -767,7 +821,7 @@ void RealBackend::applyWhere(const Where &where)
     shown.current = m_layout.source == Source::Folder ? locations::shownPath(m_layout.folder)
                     : m_located                      ? locations::shownPath(m_layout.places.gameDirectory)
                                                      : QString();
-    shown.proposed = locations::shownPath(locations::defaultFolder());
+    shown.proposed = where.proposed.isEmpty() ? QString() : locations::shownPath(where.proposed);
     // --folder: shown for this run only, and not moved from here.
     shown.temporary = !m_options.folder.isEmpty() && m_layout.source == Source::Folder;
     folder()->setWhere(shown);
@@ -791,10 +845,10 @@ void RealBackend::applyWhere(const Where &where)
     if (!m_located) {
         if (m_layout.source == Source::Unreadable || m_layout.source == Source::Moving)
             folder()->setFailure(m_layout.source == Source::Moving ? QStringLiteral("moving") : QStringLiteral("settings"), m_layout.problem);
-        // The first run proposes the default folder (which is also where an
-        // earlier install would be), checked at once.
-        if (folder()->candidatePath().isEmpty())
-            checkFolder(locations::defaultFolder(), FolderState::Purpose::Choose);
+        // The first run proposes a visible folder (an earlier install is
+        // offered to keep where it is besides), checked at once.
+        if (folder()->candidatePath().isEmpty() && !where.proposed.isEmpty())
+            checkFolder(where.proposed, FolderState::Purpose::Choose);
         return;
     }
     startStatus(true, false);
