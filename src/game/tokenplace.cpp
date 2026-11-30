@@ -452,6 +452,73 @@ GameResult<TokenReach> reachOf(const QString &gameDirectory, bool repair)
 
 } // namespace
 
+namespace {
+
+// Why an entry that classify() calls Other is not a login of this user,
+// from its lstat or fstat (the names of SavedLogin::reason).
+QString whyNotALogin(const struct stat &info)
+{
+    if (!S_ISREG(info.st_mode) || info.st_size > off_t(maxSavedTokenFileBytes))
+        return QStringLiteral("not-a-file");
+    if (info.st_uid != ::geteuid())
+        return QStringLiteral("other-owner");
+    if (info.st_size <= 0 || info.st_size % 16 != 0)
+        return QStringLiteral("cut-short");
+    return QStringLiteral("unreadable");
+}
+
+SavedLogin answer(SavedLoginState state, const QString &path, QString reason = {})
+{
+    return SavedLogin{state, std::move(reason), path};
+}
+
+} // namespace
+
+SavedLogin savedLogin(const QString &gameDirectory)
+{
+    const auto user = currentUserName();
+    if (!user)
+        return answer(SavedLoginState::Damaged, tokenplace_detail::cleanAbsolute(gameDirectory), QStringLiteral("cannot-inspect"));
+    return savedLogin(gameDirectory, user.value());
+}
+
+SavedLogin savedLogin(const QString &gameDirectory, QStringView userName)
+{
+    const QString game = tokenplace_detail::cleanAbsolute(gameDirectory);
+    // The file beside the game directory first: a login before the first
+    // install lives there with no game directory yet.
+    const QString store = tokenStorePath(game);
+    const auto beside = classify(store, userName);
+    if (!beside)
+        return answer(SavedLoginState::Damaged, store, QStringLiteral("cannot-inspect"));
+    if (beside->entry == Entry::OtherLink)
+        return answer(SavedLoginState::Damaged, store, QStringLiteral("not-a-file"));
+    if (beside->entry == Entry::Other)
+        return answer(SavedLoginState::Damaged, store, whyNotALogin(beside->info));
+    const bool saved = beside->entry == Entry::Token;
+    struct stat status{};
+    if (::stat(native(game).constData(), &status) != 0 || !S_ISDIR(status.st_mode))
+        return saved ? answer(SavedLoginState::Saved, store) : answer(SavedLoginState::None, store);
+    // Then what the game opens: <game>/token.
+    const QString legacy = legacyPath(game);
+    const auto inGame = classify(legacy, userName, game);
+    if (!inGame)
+        return answer(SavedLoginState::Damaged, legacy, QStringLiteral("cannot-inspect"));
+    switch (inGame->entry) {
+    case Entry::Absent:
+        return saved ? answer(SavedLoginState::Saved, store, QStringLiteral("link-missing")) : answer(SavedLoginState::None, store);
+    case Entry::TavernLink:
+        return saved ? answer(SavedLoginState::Saved, store) : answer(SavedLoginState::None, store);
+    case Entry::Token:
+        return answer(SavedLoginState::Saved, legacy);
+    case Entry::OtherLink:
+        return answer(SavedLoginState::Damaged, legacy, QStringLiteral("foreign-link"));
+    case Entry::Other:
+        break;
+    }
+    return answer(SavedLoginState::Damaged, legacy, whyNotALogin(inGame->info));
+}
+
 GameResult<TokenReach> ensureTokenReachable(const QString &gameDirectory)
 {
     return reachOf(gameDirectory, true);

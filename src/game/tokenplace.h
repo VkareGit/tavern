@@ -56,7 +56,7 @@
 //
 // The seam with the login code (src/login, src/game/tokenfile.h, the
 // window): it writes with storeToken(), removes with forgetToken() or
-// removeTokenFile() and asks tokenStored(); none of them creates the game
+// removeTokenFile() and asks savedLogin(); none of them creates the game
 // directory, so a login during a first install leaves the directory to the
 // installer (draft 43). The launch check asks ensureTokenReachable(), which
 // puts back a missing link (second review R13).
@@ -181,7 +181,9 @@ GameStatus forgetToken(const QString &gameDirectory);
 
 // Whether a token is stored for the game directory: the token file, or a
 // legacy regular <game>/token, is a regular file of a non-zero multiple of
-// 16 bytes. From lstat alone; nothing is opened or read.
+// 16 bytes. From lstat alone; nothing is opened or read. A cheap hint for
+// the installer and the tests, not what to show a person: savedLogin()
+// below decrypts.
 inline bool tokenStored(const QString &gameDirectory)
 {
     const QString game = tokenplace_detail::cleanAbsolute(gameDirectory);
@@ -191,6 +193,49 @@ inline bool tokenStored(const QString &gameDirectory)
     return ::lstat(QFile::encodeName(game + u'/' + QLatin1String(tokenLinkName)).constData(), &status) == 0
            && tokenplace_detail::looksLikeToken(status);
 }
+
+// What a person is told about their saved login (task 57, draft DRAFT-80):
+// one answer for `tavern login --status`, the window's "logged in" and the
+// login view, so none of them calls a file of a token's size a login.
+// Unlike tokenStored(), each file is read and decrypted with the key of the
+// user (in memory; the plain text is wiped by isTokenFileFor and never
+// returned), with the recognition every writer above uses. Takes no lock
+// and changes nothing.
+enum class SavedLoginState : quint8 {
+    // No login is saved for this game directory.
+    None,
+    // A login Tavern saved for this user: the file beside the game
+    // directory, or a regular <game>/token of the earlier rule.
+    Saved,
+    // Something is there, but it is not a login the game would read for
+    // this user; `reason` says what.
+    Damaged,
+};
+
+struct SavedLogin {
+    SavedLoginState state = SavedLoginState::None;
+    // A fixed name, never anything read from a file:
+    //  Saved:   "" or "link-missing" (the link <game>/token is gone; the
+    //           launch check puts it back, ensureTokenReachable)
+    //  Damaged: "unreadable"   (a file of a token's size that does not
+    //                           decrypt for this user: saved for another
+    //                           user name, or damaged)
+    //           "cut-short"    (empty, or not a whole number of AES blocks)
+    //           "other-owner"  (a file of another system user)
+    //           "not-a-file"   (a directory, a link or another entry where
+    //                           the token's file should be, or a file far
+    //                           too large to be a login)
+    //           "foreign-link" (<game>/token is a link Tavern did not make)
+    //           "cannot-inspect" (the place cannot be looked at: permissions)
+    QString reason;
+    // The file the answer is about (a path; never its contents).
+    QString path;
+};
+
+// The form without a user name takes this process's user (currentGameUser);
+// when that cannot be found, the answer is Damaged, "cannot-inspect".
+SavedLogin savedLogin(const QString &gameDirectory);
+SavedLogin savedLogin(const QString &gameDirectory, QStringView userName);
 
 // Whether the game, started in `gameDirectory`, reads the saved login
 // (second review R13: saved and readable are two facts).

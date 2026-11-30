@@ -1,0 +1,20 @@
+[Desktop Entry]
+# Receives the Battle.net login's callback when the login was finished in the
+# system browser (tasks 35 and 65, src/login/callbackchannel.h and
+# dbusactivation.h). Installed next to tavern.desktop. The file's name is the
+# D-Bus name local.tavern.Login plus ".desktop", as DBusActivatable needs
+# (Desktop Entry Specification, "D-Bus Activation"): a launcher that honours
+# it sends the address in org.freedesktop.Application.Open to that name, and
+# the bus starts local.tavern.Login.service; any other launcher runs Exec,
+# which carries the address as an argument. Made the handler with
+#   xdg-mime default local.tavern.Login.desktop x-scheme-handler/blizzard-hearthstone x-scheme-handler/wtcg
+# (or the "Send browser logins to Tavern" button of the login view).
+Type=Application
+Name=Tavern login
+Comment=Finishes a Battle.net login started in Tavern
+Exec=tavern login --callback %u
+DBusActivatable=true
+Icon=tavern
+Terminal=false
+NoDisplay=true
+MimeType=x-scheme-handler/blizzard-hearthstone;x-scheme-handler/wtcg;

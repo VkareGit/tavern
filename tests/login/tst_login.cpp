@@ -15,18 +15,26 @@
 //
 // The binary is also its own `tavern login --callback URI` stand-in: with
 // TAVERN_LOGIN_HELPER=1 it runs the command's code (callbackchannel.h)
-// instead of the tests.
+// instead of the tests; and its own `tavern login --dbus-activated`: run
+// with those two arguments (by a private D-Bus daemon the tests start, from
+// a service file of their own) it serves the login's D-Bus name
+// (dbusactivation.h). The session bus of whoever runs the tests is never
+// used: main() removes its address before anything starts.
 
 #include "callbackchannel.h"
 #include "callbackshape.h"
+#include "dbusactivation.h"
 #include "fakesite.h"
 #include "gameprofile.h"
+#include "logincallback.h"
 #include "logincontroller.h"
 #include "loginmodule.h"
 #include "loginpolicy.h"
+#include "loginstatus.h"
 #include "pagestyle.h"
 #include "tokencipher.h"
 #include "tokenfile.h"
+#include "tokenplace.h"
 
 #include <QDesktopServices>
 #include <QDirIterator>
@@ -43,10 +51,15 @@
 #include <QQuickView>
 #include <QRegularExpression>
 #include <QSignalSpy>
+#include <QStandardPaths>
 #include <QTcpServer>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QTranslator>
+#include <QtDBus/QDBusConnection>
+#include <QtDBus/QDBusConnectionInterface>
+#include <QtDBus/QDBusMessage>
+#include <QtDBus/QDBusPendingCall>
 
 #include <openssl/evp.h>
 
@@ -56,6 +69,7 @@
 #include <memory>
 #include <span>
 #include <string>
+#include <string_view>
 #include <thread>
 
 #include <sys/socket.h>
@@ -134,6 +148,103 @@ public:
 
 private:
     QHash<QString, QString> m_strings;
+};
+
+// A D-Bus daemon of the tests' own (task 65): its configuration and
+// service directory under `directory`, nothing of the system's session
+// configuration, and a service file that starts `exec` for the login's
+// name. Whatever the daemon and the services it starts print is passed on
+// to this test's output, so tests/login/run searches it for tokens too.
+class PrivateBus {
+public:
+    ~PrivateBus()
+    {
+        if (!m_connection.isEmpty())
+            QDBusConnection::disconnectFromBus(m_connection);
+        if (m_daemon.state() != QProcess::NotRunning) {
+            m_daemon.terminate();
+            m_daemon.waitForFinished(5000);
+        }
+        const QByteArray rest = m_daemon.readAllStandardOutput() + m_daemon.readAllStandardError();
+        if (!rest.isEmpty())
+            std::cerr << "[private bus] " << rest.toStdString() << std::endl;
+    }
+
+    bool start(const QString &directory, const QString &exec, QString *error)
+    {
+        const QString services = directory + QStringLiteral("/services");
+        QDir().mkpath(services);
+        const QString socket = directory + QStringLiteral("/bus");
+        QFile::remove(socket);
+        if (QFile::encodeName(socket).size() >= 100) {
+            *error = QStringLiteral("the bus socket's path is too long: ") + socket;
+            return false;
+        }
+        const auto write = [](const QString &path, const QByteArray &bytes) {
+            QFile file(path);
+            return file.open(QIODevice::WriteOnly | QIODevice::Truncate) && file.write(bytes) == bytes.size();
+        };
+        const QString config = directory + QStringLiteral("/bus.conf");
+        if (!write(services + QStringLiteral("/") + QLatin1String(login::loginServiceName) + QStringLiteral(".service"),
+                   "[D-BUS Service]\nName=" + QByteArray(login::loginServiceName) + "\nExec=" + exec.toUtf8() + "\n")
+            || !write(config, "<!DOCTYPE busconfig PUBLIC \"-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN\"\n"
+                              " \"http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd\">\n"
+                              "<busconfig>\n  <type>session</type>\n  <listen>unix:path=" + QFile::encodeName(socket) + "</listen>\n"
+                              "  <servicedir>" + QFile::encodeName(services) + "</servicedir>\n  <auth>EXTERNAL</auth>\n"
+                              "  <policy context=\"default\">\n    <allow send_destination=\"*\" eavesdrop=\"true\"/>\n"
+                              "    <allow eavesdrop=\"true\"/>\n    <allow own=\"*\"/>\n  </policy>\n</busconfig>\n")) {
+            *error = QStringLiteral("cannot write the bus configuration in ") + directory;
+            return false;
+        }
+        QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
+        for (const char *name : {"DBUS_SESSION_BUS_ADDRESS", "DBUS_STARTER_ADDRESS", "DBUS_STARTER_BUS_TYPE"})
+            environment.remove(QString::fromLatin1(name));
+        m_daemon.setProcessEnvironment(environment);
+        m_daemon.start(QStringLiteral("dbus-daemon"),
+                       {QStringLiteral("--config-file=") + config, QStringLiteral("--nofork"), QStringLiteral("--print-address=1")});
+        if (!m_daemon.waitForStarted(5000)) {
+            *error = QStringLiteral("dbus-daemon did not start: ") + m_daemon.errorString();
+            return false;
+        }
+        QByteArray line;
+        for (int waited = 0; !line.contains('\n') && waited < 10000; waited += 20) {
+            m_daemon.waitForReadyRead(20);
+            line += m_daemon.readAllStandardOutput();
+        }
+        address = QString::fromUtf8(line.trimmed());
+        if (address.isEmpty()) {
+            *error = QStringLiteral("dbus-daemon printed no address: ") + QString::fromUtf8(m_daemon.readAllStandardError());
+            return false;
+        }
+        m_connection = QStringLiteral("tavern-test-bus");
+        connection = QDBusConnection::connectToBus(address, m_connection);
+        if (!connection.isConnected()) {
+            *error = QStringLiteral("cannot connect to the private bus: ") + connection.lastError().message();
+            return false;
+        }
+        return true;
+    }
+
+    // Sends Open(uris, {}) to the login's name and turns the event loop
+    // until the answer comes (the window in this process answers the
+    // activated service over the callback socket meanwhile).
+    QDBusPendingCall open(const QStringList &uris)
+    {
+        QDBusMessage call = QDBusMessage::createMethodCall(QString::fromLatin1(login::loginServiceName), QString::fromLatin1(login::loginObjectPath),
+                                                           QString::fromLatin1(login::applicationInterface), QStringLiteral("Open"));
+        call << uris << QVariantMap();
+        QDBusPendingCall pending = connection.asyncCall(call, 30000);
+        for (int waited = 0; !pending.isFinished() && waited < 35000; waited += 20)
+            QTest::qWait(20);
+        return pending;
+    }
+
+    QString address;
+    QDBusConnection connection{QString()};
+
+private:
+    QProcess m_daemon;
+    QString m_connection;
 };
 
 } // namespace
@@ -1057,9 +1168,254 @@ private slots:
         QTRY_COMPARE(harness->controller->systemHandlerStatus(), LC::HandlerStatus::Tavern);
         QFile arguments(m_mimeFile + QStringLiteral(".args"));
         QVERIFY(arguments.open(QIODevice::ReadOnly));
-        QCOMPARE(arguments.readAll(), QByteArray("default\ntavern-login.desktop\nx-scheme-handler/blizzard-hearthstone\n"
+        QCOMPARE(arguments.readAll(), QByteArray("default\nlocal.tavern.Login.desktop\nx-scheme-handler/blizzard-hearthstone\n"
                                                  "x-scheme-handler/wtcg\n"));
         harness->controller->cancel();
+    }
+
+    // Task 65: the entry's name before D-Bus activation, still in a
+    // person's settings after an upgrade, is told apart from a stranger's
+    // and offered the same button.
+    void anEarlierEntryIsOutdated()
+    {
+        auto harness = makeHarness(QStringLiteral("form"));
+        {
+            QFile file(m_mimeFile);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            file.write("tavern-login.desktop\n");
+        }
+        harness->controller->openInSystemBrowser();
+        m_browser.urls.clear();
+        QTRY_COMPARE(harness->controller->systemHandlerStatus(), LC::HandlerStatus::Outdated);
+        QTRY_VERIFY(item(*harness, "handlerWarning")->isVisible());
+        QVERIFY(item(*harness, "makeHandlerButton")->isVisible());
+        shot(*harness, QStringLiteral("waiting-outdated-handler"));
+        harness->controller->makeTavernSystemHandler();
+        QTRY_COMPARE(harness->controller->systemHandlerStatus(), LC::HandlerStatus::Tavern);
+        harness->controller->cancel();
+    }
+
+    // --- the saved login's status (task 57) ---------------------------------
+
+    void loginStatusNeverShowsTheToken()
+    {
+        auto harness = makeHarness(QStringLiteral("form"), false);
+        const QString game = harness->gameDirectory;
+        const QString store = game::tokenStorePath(game);
+        const auto status = [&](QStringView user = u"fixture-11") { return login::loginStatus(game, user); };
+        login::LoginStatusResult result = status();
+        QCOMPARE(result.exitCode, login::loginNoneExit);
+        QCOMPARE(result.json.value("state").toString(), QStringLiteral("none"));
+        QVERIFY(!harness->controller->loggedIn());
+
+        // A login saved as the window saves one.
+        auto token = game::tokenFromCallback(m_site.callbackFor("accountb"));
+        QVERIFY(token.ok());
+        QVERIFY(game::writeTokenFile(profileFor(game), token.value()).ok());
+        result = status();
+        QCOMPARE(result.exitCode, login::loginSavedExit);
+        QCOMPARE(result.json.value("state").toString(), QStringLiteral("saved"));
+        QCOMPARE(result.json.value("path").toString(), store);
+        QVERIFY(harness->controller->loggedIn());
+        QCOMPARE(harness->controller->message(), QStringLiteral("You are logged in to Battle.net."));
+        const QByteArray saved = [&] {
+            QFile file(store);
+            return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+        }();
+        // Another user name: the same file does not decrypt.
+        result = status(u"someone-else");
+        QCOMPARE(result.exitCode, login::loginDamagedExit);
+        QCOMPARE(result.json.value("reason").toString(), QStringLiteral("unreadable"));
+
+        // DRAFT-80: a file of a token's size that does not decrypt is no
+        // login, for the command and the window alike.
+        const auto overwrite = [&](const QByteArray &bytes) {
+            QFile file(store);
+            return file.open(QIODevice::WriteOnly | QIODevice::Truncate) && file.write(bytes) == bytes.size();
+        };
+        QVERIFY(overwrite(QByteArray(48, 'x')));
+        QVERIFY(game::tokenFilePresent(game));
+        result = status();
+        QCOMPARE(result.exitCode, login::loginDamagedExit);
+        QCOMPARE(result.json.value("state").toString(), QStringLiteral("damaged"));
+        QVERIFY(!harness->controller->loggedIn());
+        QCOMPARE(harness->controller->message(), QStringLiteral("Log in with your Battle.net account to play."));
+        // Truncated.
+        QVERIFY(overwrite(saved.first(saved.size() - 5)));
+        result = status();
+        QCOMPARE(result.exitCode, login::loginDamagedExit);
+        QCOMPARE(result.json.value("reason").toString(), QStringLiteral("cut-short"));
+        QVERIFY(!harness->controller->loggedIn());
+        // A foreign link at <game>/token, with Tavern's own file good again.
+        QVERIFY(overwrite(saved));
+        QVERIFY(QFile::remove(game::tokenFilePath(game)));
+        QVERIFY(QFile::link(store, game::tokenFilePath(game)));
+        result = status();
+        QCOMPARE(result.exitCode, login::loginDamagedExit);
+        QCOMPARE(result.json.value("reason").toString(), QStringLiteral("foreign-link"));
+        QCOMPARE(result.json.value("path").toString(), game::tokenFilePath(game));
+        QVERIFY(!harness->controller->loggedIn());
+        QVERIFY(QFile::remove(game::tokenFilePath(game)));
+        QVERIFY(game::placeTokenLink(game, game).ok());
+        QCOMPARE(status().exitCode, login::loginSavedExit);
+
+        // Never any part of the token, in the sentence or the JSON.
+        for (const QStringView user : {u"fixture-11", u"someone-else"}) {
+            const login::LoginStatusResult any = status(user);
+            const QByteArray text = any.sentence.toUtf8() + QJsonDocument(any.json).toJson();
+            for (const QByteArray &spelling : m_site.allTokenSpellings())
+                QVERIFY2(!text.contains(spelling), text.constData());
+            QVERIFY(!text.contains(saved.toHex()));
+        }
+        QVERIFY(game::removeTokenFile(game, u"fixture-11").ok());
+    }
+
+    // --- the browser's way back over D-Bus (task 65) ----------------------
+
+    void dbusActivationCarriesTheLogin()
+    {
+        if (QStandardPaths::findExecutable(QStringLiteral("dbus-daemon")).isEmpty())
+            QSKIP("dbus-daemon is not installed");
+        PrivateBus bus;
+        QString error;
+        const QString program = QCoreApplication::applicationFilePath();
+        QVERIFY2(bus.start(m_root + QStringLiteral("/testtools/dbus"), program + QStringLiteral(" login --dbus-activated"), &error),
+                 qPrintable(error));
+        const QString name = QString::fromLatin1(login::loginServiceName);
+        QVERIFY(!bus.connection.interface()->isServiceRegistered(name).value());
+        QVERIFY(bus.connection.interface()->activatableServiceNames().value().contains(name));
+
+        auto harness = makeHarness(QStringLiteral("form"), false);
+        harness->controller->openInSystemBrowser();
+        QCOMPARE(harness->controller->state(), LC::State::WaitingForBrowser);
+        m_browser.urls.clear();
+
+        // Open activates the service by its name; the address travels in the
+        // call and reaches the waiting window.
+        const QDBusPendingCall first = bus.open({QString::fromLatin1(m_site.callbackFor("dbus"))});
+        QVERIFY(first.isFinished());
+        QVERIFY2(!first.isError(), qPrintable(first.error().name() + QStringLiteral(": ") + first.error().message()));
+        QCOMPARE(harness->controller->state(), LC::State::LoggedIn);
+        QCOMPARE(decryptTokenFile(harness->gameDirectory), m_site.tokenFor("dbus"));
+        QFile record(harness->shapeRecord);
+        QVERIFY(record.open(QIODevice::ReadOnly));
+        QCOMPARE(QJsonDocument::fromJson(record.readAll()).object().value("source").toString(), QStringLiteral("system-browser"));
+
+        // The bus started the service: its arguments are the service file's,
+        // without the address.
+        QVERIFY(bus.connection.interface()->isServiceRegistered(name).value());
+        const uint pid = bus.connection.interface()->servicePid(name).value();
+        QVERIFY(pid != 0 && pid != uint(::getpid()));
+        QFile cmdline(QStringLiteral("/proc/%1/cmdline").arg(pid));
+        QVERIFY(cmdline.open(QIODevice::ReadOnly));
+        QCOMPARE(cmdline.readAll(), QFile::encodeName(program) + QByteArray("\0login\0--dbus-activated\0", 24));
+
+        // No login in progress: a second address is dropped and the saved
+        // login stays.
+        const QDBusPendingCall late = bus.open({QString::fromLatin1(m_site.callbackFor("accountb"))});
+        QVERIFY(late.isError());
+        QCOMPARE(late.error().name(), QString::fromLatin1(login::errorNotWaiting));
+        QCOMPARE(decryptTokenFile(harness->gameDirectory), m_site.tokenFor("dbus"));
+
+        // While a login waits: anything but one login address is dropped
+        // before it reaches the window, which goes on waiting.
+        harness->controller->acknowledge();
+        harness->controller->openInSystemBrowser();
+        QCOMPARE(harness->controller->state(), LC::State::WaitingForBrowser);
+        m_browser.urls.clear();
+        for (const QStringList &uris : {QStringList{QString::fromLatin1(m_site.callbackFor("https"))},
+                                        QStringList{QString::fromLatin1(m_site.callbackFor("accountb")), QString::fromLatin1(m_site.callbackFor("browser"))},
+                                        QStringList{}}) {
+            const QDBusPendingCall refused = bus.open(uris);
+            QVERIFY(refused.isError());
+            QCOMPARE(refused.error().name(), QString::fromLatin1(login::errorNotALogin));
+            QCOMPARE(harness->controller->state(), LC::State::WaitingForBrowser);
+        }
+        // The game's alias scheme reaches the window, whose own check refuses
+        // its token, as for `tavern login --callback`.
+        const QDBusPendingCall alias = bus.open({QString::fromLatin1(m_site.callbackFor("wtcg"))});
+        QVERIFY(alias.isError());
+        QCOMPARE(alias.error().name(), QString::fromLatin1(login::errorFailed));
+        QCOMPARE(harness->controller->failure(), LC::Failure::UnexpectedCallback);
+        QCOMPARE(decryptTokenFile(harness->gameDirectory), m_site.tokenFor("dbus"));
+        for (const QDBusPendingCall &call : {late, alias}) {
+            const QByteArray text = (call.error().name() + call.error().message()).toUtf8();
+            for (const QByteArray &spelling : m_site.allTokenSpellings())
+                QVERIFY2(!text.contains(spelling), text.constData());
+        }
+        // The service goes away by itself once idle.
+        QTRY_VERIFY_WITH_TIMEOUT(!bus.connection.interface()->isServiceRegistered(name).value(), 20000);
+    }
+
+    // What a launcher that honours DBusActivatable does with the entry as
+    // installed: GIO (gio open; GDesktopAppInfo, which GTK programs use)
+    // with a throwaway data and configuration directory and the private
+    // bus. The entry's Exec is replaced with /bin/false, so the login can
+    // only come back by D-Bus.
+    void gioOpensTheEntryByDBus()
+    {
+        const QString gio = QStandardPaths::findExecutable(QStringLiteral("gio"));
+        if (gio.isEmpty() || QStandardPaths::findExecutable(QStringLiteral("dbus-daemon")).isEmpty())
+            QSKIP("gio or dbus-daemon is not installed");
+        PrivateBus bus;
+        QString error;
+        const QString program = QCoreApplication::applicationFilePath();
+        QVERIFY2(bus.start(m_root + QStringLiteral("/testtools/dbus-gio"), program + QStringLiteral(" login --dbus-activated"), &error),
+                 qPrintable(error));
+        const QString xdg = m_root + QStringLiteral("/testtools/gio");
+        QDir().mkpath(xdg + QStringLiteral("/data/applications"));
+        QDir().mkpath(xdg + QStringLiteral("/config"));
+        QDir().mkpath(xdg + QStringLiteral("/cache"));
+        QFile source(QStringLiteral(TAVERN_SOURCE_ROOT "/src/login/local.tavern.Login.desktop"));
+        QVERIFY(source.open(QIODevice::ReadOnly));
+        QByteArray entry = source.readAll();
+        QVERIFY(entry.contains("\nExec=tavern login --callback %u\n"));
+        QVERIFY(entry.contains("\nDBusActivatable=true\n"));
+        entry.replace("\nExec=tavern login --callback %u\n", "\nExec=/bin/false %u\n");
+        const auto write = [](const QString &path, const QByteArray &bytes) {
+            QFile file(path);
+            return file.open(QIODevice::WriteOnly | QIODevice::Truncate) && file.write(bytes) == bytes.size();
+        };
+        QVERIFY(write(xdg + QStringLiteral("/data/applications/local.tavern.Login.desktop"), entry));
+        QVERIFY(write(xdg + QStringLiteral("/config/mimeapps.list"),
+                      "[Default Applications]\nx-scheme-handler/blizzard-hearthstone=local.tavern.Login.desktop\n"));
+
+        auto harness = makeHarness(QStringLiteral("form"), false);
+        harness->controller->openInSystemBrowser();
+        QCOMPARE(harness->controller->state(), LC::State::WaitingForBrowser);
+        m_browser.urls.clear();
+
+        QProcess open;
+        QProcessEnvironment environment;
+        environment.insert(QStringLiteral("PATH"), QStringLiteral("/usr/bin:/bin"));
+        environment.insert(QStringLiteral("HOME"), m_root + QStringLiteral("/home"));
+        environment.insert(QStringLiteral("XDG_DATA_HOME"), xdg + QStringLiteral("/data"));
+        environment.insert(QStringLiteral("XDG_DATA_DIRS"), xdg + QStringLiteral("/data"));
+        environment.insert(QStringLiteral("XDG_CONFIG_HOME"), xdg + QStringLiteral("/config"));
+        environment.insert(QStringLiteral("XDG_CONFIG_DIRS"), xdg + QStringLiteral("/config"));
+        environment.insert(QStringLiteral("XDG_CACHE_HOME"), xdg + QStringLiteral("/cache"));
+        environment.insert(QStringLiteral("XDG_RUNTIME_DIR"), m_root + QStringLiteral("/run"));
+        environment.insert(QStringLiteral("DBUS_SESSION_BUS_ADDRESS"), bus.address);
+        environment.insert(QStringLiteral("GIO_USE_VFS"), QStringLiteral("local"));
+        environment.insert(QStringLiteral("GIO_USE_VOLUME_MONITOR"), QStringLiteral("unix"));
+        open.setProcessEnvironment(environment);
+        open.setProcessChannelMode(QProcess::MergedChannels);
+        open.start(gio, {QStringLiteral("open"), QString::fromLatin1(m_site.callbackFor("gio"))});
+        QVERIFY(open.waitForStarted(5000));
+        for (int waited = 0; open.state() != QProcess::NotRunning && waited < 30000; waited += 20)
+            QTest::qWait(20);
+        const QByteArray said = open.readAll();
+        for (const QByteArray &spelling : m_site.allTokenSpellings())
+            QVERIFY2(!said.contains(spelling), "gio printed the address");
+        QVERIFY2(open.exitStatus() == QProcess::NormalExit && open.exitCode() == 0, said.constData());
+        QTRY_COMPARE_WITH_TIMEOUT(harness->controller->state(), LC::State::LoggedIn, 20000);
+        QCOMPARE(decryptTokenFile(harness->gameDirectory), m_site.tokenFor("gio"));
+        const QString name = QString::fromLatin1(login::loginServiceName);
+        QVERIFY(bus.connection.interface()->isServiceRegistered(name).value());
+        const uint pid = bus.connection.interface()->servicePid(name).value();
+        QFile cmdline(QStringLiteral("/proc/%1/cmdline").arg(pid));
+        QVERIFY(cmdline.open(QIODevice::ReadOnly));
+        QCOMPARE(cmdline.readAll(), QFile::encodeName(program) + QByteArray("\0login\0--dbus-activated\0", 24));
     }
 
     // --- strings ----------------------------------------------------------
@@ -1307,6 +1663,22 @@ int main(int argc, char **argv)
     const login::CallbackArgument argument = login::CallbackArgument::extract(argc, argv);
     if (qEnvironmentVariable("TAVERN_LOGIN_HELPER") == QLatin1String("1"))
         return helperMain(argc, argv, argument);
+    // `tavern login --dbus-activated`, as a test's private bus starts it.
+    if (argc == 3 && std::string_view(argv[1]) == "login" && std::string_view(argv[2]) == "--dbus-activated") {
+        QCoreApplication app(argc, argv);
+        login::ActivationOptions options;
+        options.socketPath = login::callbackSocketPath();
+        options.idleMs = 3000;
+        QString message;
+        const int status = login::runActivatedService(options, &message);
+        if (status != 0)
+            std::cerr << "dbus-activated: " << message.toStdString() << std::endl;
+        return status;
+    }
+    // Never the session bus of whoever runs the tests: the tests start
+    // their own (PrivateBus), and nothing else here may reach one.
+    for (const char *name : {"DBUS_SESSION_BUS_ADDRESS", "DBUS_STARTER_ADDRESS", "DBUS_STARTER_BUS_TYPE"})
+        qunsetenv(name);
 
     // The whole run lives in one throwaway directory, set before Qt
     // WebEngine starts so it cannot pick another place for anything.

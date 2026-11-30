@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The session bus starts this when a launcher opens a login address with
+# local.tavern.Login.desktop (DBusActivatable=true) and no Tavern serves the
+# name yet (D-Bus specification, "Message Bus Starting Services"). Installed
+# as /usr/share/dbus-1/services/local.tavern.Login.service. The address
+# comes in the Open call, never on this command line (dbusactivation.h).
+[D-BUS Service]
+Name=local.tavern.Login
+Exec=/usr/bin/tavern login --dbus-activated

@@ -5,6 +5,7 @@
 #include "logincallback.h"
 #include "pagestyle.h"
 #include "tokenfile.h"
+#include "tokenplace.h"
 
 #include <QDesktopServices>
 #include <QLoggingCategory>
@@ -114,7 +115,7 @@ QString LoginController::pageStyleScript(const QString &fontFamily)
 
 bool LoginController::loggedIn() const
 {
-    return m_profile && game::tokenFilePresent(m_profile->gameDirectory);
+    return m_profile && game::savedLogin(m_profile->gameDirectory, m_profile->user.name()).state == game::SavedLoginState::Saved;
 }
 
 QString LoginController::nameOf(Failure failure)
@@ -378,9 +379,10 @@ void LoginController::refreshSystemHandler()
         process->deleteLater();
         HandlerStatus result = HandlerStatus::Unknown;
         if (status == QProcess::NormalExit && code == 0)
-            result = id.isEmpty() ? HandlerStatus::Missing
-                   : id == m_options.handlerDesktopId ? HandlerStatus::Tavern
-                                                      : HandlerStatus::Other;
+            result = id.isEmpty()                              ? HandlerStatus::Missing
+                   : id == m_options.handlerDesktopId             ? HandlerStatus::Tavern
+                   : id == QLatin1String(earlierLoginDesktopId)   ? HandlerStatus::Outdated
+                                                                  : HandlerStatus::Other;
         if (result != m_handlerStatus || id != m_handler) {
             m_handlerStatus = result;
             m_handler = result == HandlerStatus::Unknown ? QString() : id;

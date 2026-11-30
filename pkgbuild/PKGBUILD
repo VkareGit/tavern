@@ -15,10 +15,15 @@
 #                                   "stubs/ next to the program" is
 #                                   /usr/lib/tavern/stubs with no option
 #   /usr/share/applications/tavern.desktop
-#   /usr/share/applications/tavern-login.desktop
+#   /usr/share/applications/local.tavern.Login.desktop
 #                                   hidden; receives the login from the
-#                                   system browser (blizzard-hearthstone://)
-#                                   once the user makes it the handler
+#                                   system browser (blizzard-hearthstone://),
+#                                   by D-Bus activation where the launcher
+#                                   supports it (src/login/dbusactivation.h)
+#   /usr/share/dbus-1/services/local.tavern.Login.service
+#                                   starts `tavern login --dbus-activated`
+#                                   for that entry; without it GIO cannot
+#                                   hand the login back at all
 #   /usr/share/icons/hicolor/...    the drawn icon (design/icon)
 #   /usr/share/licenses/tavern/LICENSE
 #
@@ -39,7 +44,7 @@ license=('GPL-3.0-or-later')
 # libtavern-login.so does, and the window cannot log in without it.
 depends=(
   'glibc' 'libgcc' 'libstdc++'
-  'qt6-base'          # QtCore, QtGui, QtNetwork, QtOpenGL
+  'qt6-base'          # QtCore, QtDBus, QtGui, QtNetwork, QtOpenGL
   'qt6-declarative'   # QtQml, QtQuick, QtQuick.Controls, QtQuick.Shapes
   'qt6-wayland'       # the native window on Hyprland
   'qt6-webengine'     # libtavern-login.so: QtWebEngineCore, QtWebEngineQuick
@@ -109,7 +114,8 @@ package() {
   install -Dm755 -t "$pkgdir/usr/lib/tavern/stubs/lib" stubs/lib/*.so
 
   install -Dm644 "$startdir/tavern.desktop" "$pkgdir/usr/share/applications/tavern.desktop"
-  install -Dm644 "$root/src/login/tavern-login.desktop" "$pkgdir/usr/share/applications/tavern-login.desktop"
+  install -Dm644 "$root/src/login/local.tavern.Login.desktop" "$pkgdir/usr/share/applications/local.tavern.Login.desktop"
+  install -Dm644 "$root/src/login/local.tavern.Login.service" "$pkgdir/usr/share/dbus-1/services/local.tavern.Login.service"
   local icons="$root/design/icon" size
   install -Dm644 "$icons/tavern.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/tavern.svg"
   install -Dm644 "$icons/tavern-symbolic.svg" "$pkgdir/usr/share/icons/hicolor/symbolic/apps/tavern-symbolic.svg"

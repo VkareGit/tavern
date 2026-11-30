@@ -15,11 +15,14 @@
 // The fallback opens the same login address in the user's browser. When the
 // login ends, the browser hands blizzard-hearthstone://localhost:0/?ST=...
 // to the desktop's handler for x-scheme-handler/blizzard-hearthstone, which
-// is Tavern's desktop entry (src/login/tavern-login.desktop):
+// is Tavern's desktop entry (src/login/local.tavern.Login.desktop). A
+// launcher that honours its DBusActivatable=true sends the address in a
+// D-Bus message to `tavern login --dbus-activated` (dbusactivation.h, task
+// 65); any other runs its Exec line, the way described here:
 //
 //   Exec=tavern login --callback %u
 //
-// That short-lived process (the CLI command) does not write the token
+// Either short-lived process (the CLI command) does not write the token
 // itself. It hands the address to the Tavern window that started the login,
 // over a local socket in $XDG_RUNTIME_DIR (a 0700 directory of the user),
 // and the window takes the token out with src/game and saves it, exactly as
@@ -65,6 +68,19 @@ class QSocketNotifier;
 class QLocalSocket;
 
 namespace tavern::login {
+
+// The login's desktop entry (task 65): its desktop file ID is the D-Bus
+// well-known name with ".desktop", as DBusActivatable requires
+// (dbusactivation.h), in reverse-DNS form. "local" is the top-level domain
+// RFC 6762 reserves (https://www.rfc-editor.org/rfc/rfc6762#section-3), no
+// one's public domain, so the name claims no domain of anyone else.
+inline constexpr char loginServiceName[] = "local.tavern.Login";
+inline constexpr char loginDesktopId[] = "local.tavern.Login.desktop";
+inline constexpr char loginObjectPath[] = "/local/tavern/Login";
+inline constexpr char applicationInterface[] = "org.freedesktop.Application";
+// The entry's ID before task 65, which a person's mimeapps.list may still
+// name after an upgrade (README, "Logging in").
+inline constexpr char earlierLoginDesktopId[] = "tavern-login.desktop";
 
 // $XDG_RUNTIME_DIR/tavern-login-callback, or empty when the session has no
 // runtime directory (then the fallback cannot wait for the browser).

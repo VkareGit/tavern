@@ -51,16 +51,25 @@ lint() {
     for size in 16 24 32 48 64 128 256 512; do
         [ -f "$ROOT/design/icon/tavern-$size.png" ] || fail "the package installs design/icon/tavern-$size.png, which is missing"
     done
-    [ -f "$ROOT/src/login/tavern-login.desktop" ] || fail "the package installs src/login/tavern-login.desktop, which is missing"
+    for file in src/login/local.tavern.Login.desktop src/login/local.tavern.Login.service; do
+        [ -f "$ROOT/$file" ] || fail "the package installs $file, which is missing"
+    done
+    # D-Bus activation (task 65): the entry's ID is the bus name, the service
+    # file names the same bus name and starts the installed program; an entry
+    # with DBusActivatable=true and no service file breaks the browser login
+    # under GIO (it does not fall back to Exec).
+    grep -qx 'DBusActivatable=true' "$ROOT/src/login/local.tavern.Login.desktop" || fail "src/login/local.tavern.Login.desktop is not DBusActivatable"
+    grep -qx 'Name=local.tavern.Login' "$ROOT/src/login/local.tavern.Login.service" || fail "src/login/local.tavern.Login.service does not name local.tavern.Login"
+    grep -qx 'Exec=/usr/bin/tavern login --dbus-activated' "$ROOT/src/login/local.tavern.Login.service" || fail "src/login/local.tavern.Login.service does not start /usr/bin/tavern login --dbus-activated"
     # The login library links Qt WebEngine, so the package depends on it.
     printf '%s\n' "$srcinfo" | grep -qx '	depends = qt6-webengine' || fail "pkgbuild/PKGBUILD does not depend on qt6-webengine"
     if command -v desktop-file-validate >/dev/null 2>&1; then
         desktop-file-validate "$ROOT/pkgbuild/tavern.desktop" || fail "pkgbuild/tavern.desktop is not valid"
-        desktop-file-validate "$ROOT/src/login/tavern-login.desktop" || fail "src/login/tavern-login.desktop is not valid"
+        desktop-file-validate "$ROOT/src/login/local.tavern.Login.desktop" || fail "src/login/local.tavern.Login.desktop is not valid"
     else
         echo "desktop-file-validate is missing (desktop-file-utils); the desktop entries are not validated"
     fi
-    echo "PKGBUILD parses, pkgver $pkgver matches the program, tavern.desktop and tavern-login.desktop valid, icons and licence present"
+    echo "PKGBUILD parses, pkgver $pkgver matches the program, tavern.desktop and local.tavern.Login.desktop valid, its D-Bus service present, icons and licence present"
 }
 
 if [ "$LINT" = 1 ]; then
@@ -108,7 +117,8 @@ done
 step "2. contents of $(basename "$MAIN")"
 bsdtar -tf "$MAIN" | grep -v '^\.' | sort
 for path in usr/bin/tavern usr/lib/tavern/tavern usr/lib/tavern/libtavern-login.so usr/lib/tavern/stubs/manifest.json \
-    usr/lib/tavern/stubs/dllmap.xml usr/share/applications/tavern.desktop usr/share/applications/tavern-login.desktop \
+    usr/lib/tavern/stubs/dllmap.xml usr/share/applications/tavern.desktop usr/share/applications/local.tavern.Login.desktop \
+    usr/share/dbus-1/services/local.tavern.Login.service \
     usr/share/icons/hicolor/scalable/apps/tavern.svg \
     usr/share/icons/hicolor/48x48/apps/tavern.png usr/share/licenses/tavern/LICENSE; do
     bsdtar -tf "$MAIN" "$path" >/dev/null 2>&1 || fail "the package lacks $path"
@@ -176,8 +186,8 @@ echo "tavern open: up offscreen with the login library"
 step "5. the desktop entry"
 if command -v desktop-file-validate >/dev/null 2>&1; then
     desktop-file-validate "$OUT/root/usr/share/applications/tavern.desktop"
-    desktop-file-validate "$OUT/root/usr/share/applications/tavern-login.desktop"
-    echo "tavern.desktop and tavern-login.desktop are valid"
+    desktop-file-validate "$OUT/root/usr/share/applications/local.tavern.Login.desktop"
+    echo "tavern.desktop and local.tavern.Login.desktop are valid"
 else
     echo "SKIP: desktop-file-validate is not installed (desktop-file-utils)"
 fi

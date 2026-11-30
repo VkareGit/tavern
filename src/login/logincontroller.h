@@ -62,7 +62,8 @@ class LoginController : public QObject {
     // a host, a path); never part of a callback or a token.
     Q_PROPERTY(QString detail READ detail NOTIFY changed)
     Q_PROPERTY(bool hasProfile READ hasProfile NOTIFY changed)
-    // A token file is in the game directory (src/game tokenFilePresent).
+    // A login Tavern saved for the profile's user, that decrypts for it
+    // (src/game savedLogin, the answer `tavern login --status` gives).
     Q_PROPERTY(bool loggedIn READ loggedIn NOTIFY changed)
     Q_PROPERTY(QUrl loginUrl READ loginUrl CONSTANT)
     // Counts the logins started, so the view makes a new WebEngineView (and
@@ -149,7 +150,10 @@ public:
     };
     Q_ENUM(Notice)
 
-    enum class HandlerStatus { Unknown, Tavern, Other, Missing };
+    // Outdated: the desktop still names Tavern's entry from before task 65
+    // (callbackchannel.h earlierLoginDesktopId), which this version no
+    // longer installs.
+    enum class HandlerStatus { Unknown, Tavern, Other, Missing, Outdated };
     Q_ENUM(HandlerStatus)
 
     struct Options {
@@ -161,7 +165,7 @@ public:
         QString shapeRecordPath;
         // The desktop entry that handles blizzard-hearthstone:// for Tavern,
         // and the program that asks the desktop which entry does.
-        QString handlerDesktopId = QStringLiteral("tavern-login.desktop");
+        QString handlerDesktopId = QString::fromLatin1(loginDesktopId);
         QString xdgMime = QStringLiteral("xdg-mime");
     };
 

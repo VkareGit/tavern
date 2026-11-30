@@ -33,10 +33,12 @@
 
 #include "callbackchannel.h"
 #include "commandline.h"
+#include "dbusactivation.h"
 #include "foldercommands.h"
 #include "installcommands.h"
 #include "launchcommands.h"
 #include "loginlibrary.h"
+#include "loginstatus.h"
 #include "realbackend.h"
 #include "tokenfile.h"
 #include "version.h"
@@ -82,13 +84,54 @@ constexpr tavern::ExtraCommand openCommand[] = {
 const tavern::login::CallbackArgument *takenCallback = nullptr;
 
 constexpr tavern::CommandOption loginOptions[] = {
+    {QLatin1StringView("--status"), {},
+     QLatin1StringView("say whether a login is saved and can be read for you, never showing it; "
+                       "exit 0 saved, 3 none, 4 damaged")},
+    {QLatin1StringView("--game-dir"), QLatin1StringView("DIR"), QLatin1StringView("--status: this game directory (default: the Tavern folder's)")},
+    {QLatin1StringView("--folder"), QLatin1StringView("DIR"), QLatin1StringView("--status: this Tavern folder instead of the chosen one")},
+    {QLatin1StringView("--settings"), QLatin1StringView("FILE"), QLatin1StringView("--status: the settings file that names the Tavern folder")},
     {QLatin1StringView("--callback"), QLatin1StringView("URI"),
      QLatin1StringView("the address the browser hands back at the end of a login started in the window "
-                       "(tavern-login.desktop runs this)")},
+                       "(local.tavern.Login.desktop runs this where D-Bus activation is not used)")},
+    {QLatin1StringView("--dbus-activated"), {},
+     QLatin1StringView("take the browser's address over D-Bus instead (local.tavern.Login.service runs this)")},
 };
+
+// tavern login --status [--game-dir DIR | --folder DIR | --settings FILE]
+// (task 57): the game directory as `tavern status` finds it.
+int runLoginStatus(const tavern::CommandContext &context)
+{
+    QStringList rest = context.arguments;
+    rest.removeAll(QStringLiteral("--status"));
+    const tavern::locations::PreparedArguments prepared = tavern::locations::prepareArguments(QStringList{QStringLiteral("status")} + rest);
+    if (!prepared.error.isEmpty())
+        return tavern::commandFailed(context, prepared.error, QJsonObject{{QStringLiteral("kind"), prepared.kind}});
+    QString gameDir;
+    for (qsizetype i = 1; i < prepared.arguments.size(); ++i) {
+        if (prepared.arguments.at(i) == QLatin1String("--game-dir") && i + 1 < prepared.arguments.size())
+            gameDir = prepared.arguments.at(++i);
+        else
+            return tavern::commandFailed(context, QStringLiteral("'login --status' does not take '%1'; run 'tavern help'").arg(prepared.arguments.at(i)));
+    }
+    if (gameDir.isEmpty())
+        return tavern::commandFailed(context, QStringLiteral("--game-dir needs a value"));
+    const tavern::login::LoginStatusResult result = tavern::login::loginStatus(gameDir);
+    tavern::commandSucceeded(context, result.json, result.sentence + QLatin1Char('\n'));
+    return result.exitCode;
+}
 
 int runLogin(const tavern::CommandContext &context)
 {
+    if (context.arguments.contains(QLatin1String("--status")))
+        return runLoginStatus(context);
+    if (context.arguments == QStringList{QStringLiteral("--dbus-activated")}) {
+        // Task 65: the address comes in a D-Bus call, never in argv.
+        tavern::login::ActivationOptions options;
+        options.socketPath = tavern::login::callbackSocketPath();
+        QString message;
+        const int status = tavern::login::runActivatedService(options, &message);
+        return status == 0 ? 0 : tavern::commandFailed(context, message);
+    }
     // The parser sees "--callback" followed by the emptied value, or
     // "--callback=" (the value's bytes are zeros by now).
     bool callback = false;
@@ -105,8 +148,9 @@ int runLogin(const tavern::CommandContext &context)
     }
     if (!callback || !takenCallback || !takenCallback->present())
         return tavern::commandFailed(
-            context, QStringLiteral("to log in, open the window (tavern) and press Log in; 'tavern login --callback URI' only "
-                                    "hands the browser's answer to a window that waits for it"));
+            context, QStringLiteral("to log in, open the window (tavern) and press Log in; 'tavern login --status' says whether "
+                                    "a login is saved, and 'tavern login --callback URI' only hands the browser's answer to a "
+                                    "window that waits for it"));
     const tavern::login::CallbackCommandResult result = tavern::login::runCallbackCommand(*takenCallback);
     if (result.exitCode == 0)
         return tavern::commandSucceeded(context, result.json, result.sentence + QLatin1Char('\n'));
@@ -156,8 +200,8 @@ int runLogout(const tavern::CommandContext &context)
 }
 
 constexpr tavern::ExtraCommand loginCommands[] = {
-    {QLatin1StringView("login"), QLatin1StringView("Hand the browser's login to the window that waits for it"), runLogin,
-     loginOptions},
+    {QLatin1StringView("login"), QLatin1StringView("Say whether a login is saved (--status), or hand the browser's login to the waiting window"),
+     runLogin, loginOptions},
     {QLatin1StringView("logout"), QLatin1StringView("Remove the saved Battle.net login from a game directory"), runLogout,
      logoutOptions},
 };

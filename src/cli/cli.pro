@@ -13,7 +13,7 @@ include($$TAVERN_ROOT/src/app/app.pri)
 
 TEMPLATE = app
 TARGET = tavern
-QT = core network gui qml quick quickcontrols2
+QT = core network dbus gui qml quick quickcontrols2
 
 # The binary lands at the top of the build directory (build/tavern), where
 # the Omarchy convention and the scripts expect it.

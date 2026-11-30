@@ -477,7 +477,8 @@ Item {
                     Layout.topMargin: 4
                     visible: root.waiting && root.controller
                              && (root.controller.systemHandlerStatus === LoginController.Other
-                                 || root.controller.systemHandlerStatus === LoginController.Missing)
+                                 || root.controller.systemHandlerStatus === LoginController.Missing
+                                 || root.controller.systemHandlerStatus === LoginController.Outdated)
                     implicitHeight: handlerColumn.implicitHeight + 28
                     radius: 14
                     color: Qt.rgba(0.12, 0.09, 0.05, 0.95)
@@ -494,8 +495,11 @@ Item {
                             wrapMode: Text.Wrap
                             color: root.textColor
                             font.pixelSize: 13
-                            text: root.controller && root.controller.systemHandlerStatus === LoginController.Other
+                            text: !root.controller ? ""
+                                  : root.controller.systemHandlerStatus === LoginController.Other
                                   ? qsTr("Logins from the browser go to %1, not to Tavern, so this login cannot come back here.").arg(root.controller.systemHandler)
+                                  : root.controller.systemHandlerStatus === LoginController.Outdated
+                                  ? qsTr("Logins from the browser still go to the entry an earlier Tavern used, so this login cannot come back here. Send them to Tavern once more.")
                                   : qsTr("No program on this computer receives logins from the browser yet, so this login cannot come back here.")
                         }
                         LoginButton {

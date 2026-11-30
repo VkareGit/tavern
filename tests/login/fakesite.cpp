@@ -67,7 +67,7 @@ FakeSite::FakeSite(QObject *parent) : QObject(parent)
     // One made-up token per variant; "plus" carries a %2B that must arrive
     // as "+" (doc-7 check 2).
     for (const char *variant : {"redirect302", "redirectjs", "windowopen", "linkclick", "idp", "plus", "accountb",
-                                "browser", "wtcg", "twost", "frame"}) {
+                                "browser", "wtcg", "twost", "frame", "dbus", "gio", "https"}) {
         const QByteArray token = "EU-FAKE-" + QByteArray(variant).toUpper() + "-" + randomHex(12);
         m_tokens.insert(variant, token);
     }
@@ -76,7 +76,7 @@ FakeSite::FakeSite(QObject *parent) : QObject(parent)
         return scheme + "://localhost:0/?" + query;
     };
     for (const char *variant : {"redirect302", "redirectjs", "windowopen", "linkclick", "idp", "accountb", "browser",
-                                "frame"})
+                                "frame", "dbus", "gio"})
         m_callbacks.insert(variant, callback("blizzard-hearthstone",
                                              "accountId=17&ST=" + m_tokens.value(variant) + "&flow_type=fake_login"));
     m_callbacks.insert("plus", callback("blizzard-hearthstone",
@@ -86,6 +86,8 @@ FakeSite::FakeSite(QObject *parent) : QObject(parent)
     m_callbacks.insert("twost", callback("blizzard-hearthstone", "ST=" + m_tokens.value("twost") + "&ST="
                                                                      + m_tokens.value("twost")));
     m_callbacks.insert("wtcg", callback("wtcg", "accountId=17&ST=" + m_tokens.value("wtcg")));
+    // The token's query on an ordinary web address: not a login callback.
+    m_callbacks.insert("https", "https://battle.localhost/?ST=" + m_tokens.value("https"));
 }
 
 QList<QByteArray> FakeSite::allTokenSpellings() const

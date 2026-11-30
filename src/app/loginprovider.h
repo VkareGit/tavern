@@ -6,7 +6,7 @@
 //
 // RealBackend owns one LoginProvider. Pressing "Log in" calls start(); the
 // backend shows LoggingIn until finished() comes, and decides "logged in"
-// only from the token file afterwards (src/game tokenFilePresent), never
+// only from the token file afterwards (src/game savedLogin), never
 // from the provider's word. While LoggingIn, Main.qml shows its login page
 // and loads component() into it (the Loader "loginSlot") with controller()
 // set as the item's "controller" property, so the login's own QML (src/login

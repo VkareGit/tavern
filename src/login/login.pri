@@ -11,4 +11,4 @@ DEPENDPATH += $$TAVERN_ROOT/src/login
 TAVERN_LOGIN_DIR = $$clean_path($$OUT_PWD/../../src/login)
 LIBS += -L$$TAVERN_LOGIN_DIR -ltavernlogin -L$$TAVERN_LOGIN_DIR/callback -ltavernlogincallback
 PRE_TARGETDEPS += $$TAVERN_LOGIN_DIR/libtavernlogin.a $$TAVERN_LOGIN_DIR/callback/libtavernlogincallback.a
-QT += network qml quick webenginecore webenginequick
+QT += network dbus qml quick webenginecore webenginequick

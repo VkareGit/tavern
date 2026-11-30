@@ -239,6 +239,7 @@ private slots:
     void logoutAndLoginKeepOneOrder();
     void logoutRefusesAForeignLink();
     void logoutRemovesTokensOfTheEarlierLimit();
+    void savedLoginDecryptsWhatItReports();
     // Task 77 (third review T13, T19; second review R19, the rest).
     void adoptionAndLoginRecogniseTheFileBesideTheGame();
     void aLoginThatWaitedForAMovedFolderChangesNothing();
@@ -1037,6 +1038,101 @@ void TestGame::logoutRefusesAForeignLink()
     const auto clean = removeTokenFile(game.path, user);
     QVERIFY(clean.ok());
     QVERIFY(!clean.value());
+}
+
+void TestGame::savedLoginDecryptsWhatItReports()
+{
+    // Task 57 and DRAFT-80: the one answer for `tavern login --status` and
+    // the window. A file of a token's size is not yet a login: it must
+    // decrypt for this user, at the place the game reads.
+    const QString user = QStringLiteral("fixture-11");
+    const auto check = [&](const QString &gameDir, SavedLoginState state, const QString &reason, const QString &path,
+                           QStringView who = u"fixture-11") {
+        const SavedLogin got = savedLogin(gameDir, who);
+        if (got.state != state || got.reason != reason || got.path != path)
+            qWarning().noquote() << "savedLogin:" << int(got.state) << got.reason << got.path;
+        return got.state == state && got.reason == reason && got.path == path;
+    };
+    GameDir game;
+    const QString link = tokenFilePath(game.path);
+    // Absent.
+    QVERIFY(check(game.path, SavedLoginState::None, {}, game.store()));
+    // Good: written as a login writes it.
+    const QByteArray good = tokenFile(QStringLiteral("EU-FICTIONAL-STATUS-GOOD-0001"), user);
+    QCOMPARE(good.size(), 32);
+    auto token = tokenFromCallback(callbackFor(QStringLiteral("EU-FICTIONAL-STATUS-GOOD-0001")));
+    QVERIFY(token.ok());
+    QVERIFY(writeTokenFile(profileFor(game.path, game.path, user), token.value()).ok());
+    QCOMPARE(readAll(game.store()), good);
+    QVERIFY(check(game.path, SavedLoginState::Saved, {}, game.store()));
+    // The same file is no login for another user name: the key differs.
+    QVERIFY(check(game.path, SavedLoginState::Damaged, QStringLiteral("unreadable"), game.store(), u"someone-else"));
+    // The link gone: still saved, and the launch check puts it back.
+    QVERIFY(QFile::remove(link));
+    QVERIFY(check(game.path, SavedLoginState::Saved, QStringLiteral("link-missing"), game.store()));
+    QVERIFY(placeTokenLink(game.path, game.path).ok());
+    QVERIFY(check(game.path, SavedLoginState::Saved, {}, game.store()));
+
+    // Truncated: inside a block, by whole blocks, to nothing. The cheap
+    // presence check still says "stored" for the whole-block case; this
+    // one does not.
+    QVERIFY(writeRaw(game.store(), good.first(24)));
+    QVERIFY(check(game.path, SavedLoginState::Damaged, QStringLiteral("cut-short"), game.store()));
+    QVERIFY(writeRaw(game.store(), good.first(16)));
+    QVERIFY(tokenFilePresent(game.path));
+    QVERIFY(check(game.path, SavedLoginState::Damaged, QStringLiteral("unreadable"), game.store()));
+    QVERIFY(writeRaw(game.store(), QByteArray()));
+    QVERIFY(check(game.path, SavedLoginState::Damaged, QStringLiteral("cut-short"), game.store()));
+    // Bytes of a token's size that are no token (DRAFT-80's case).
+    QVERIFY(writeRaw(game.store(), QByteArray(32, 'x')));
+    QVERIFY(tokenFilePresent(game.path));
+    QVERIFY(check(game.path, SavedLoginState::Damaged, QStringLiteral("unreadable"), game.store()));
+    // Saved for another user.
+    QVERIFY(writeRaw(game.store(), tokenFile(QStringLiteral("EU-FICTIONAL-STATUS-OTHER-01"), u"someone-else")));
+    QVERIFY(check(game.path, SavedLoginState::Damaged, QStringLiteral("unreadable"), game.store()));
+    // A file nobody may read is not one this user can read either.
+    QVERIFY(writeRaw(game.store(), good));
+    QVERIFY(QFile::setPermissions(game.store(), QFileDevice::Permissions()));
+    if (::geteuid() != 0)
+        QVERIFY(check(game.path, SavedLoginState::Damaged, QStringLiteral("unreadable"), game.store()));
+    QVERIFY(QFile::setPermissions(game.store(), QFileDevice::ReadOwner | QFileDevice::WriteOwner));
+    QVERIFY(check(game.path, SavedLoginState::Saved, {}, game.store()));
+
+    // A foreign link at <game>/token: the game would read whatever it leads
+    // to, not Tavern's file; with Tavern's file there and without it.
+    const QString other = game.root.filePath(QStringLiteral(".other.tavern-token"));
+    QVERIFY(writeRaw(other, tokenFile(QStringLiteral("EU-FICTIONAL-STATUS-ELSEWHERE"), user)));
+    QVERIFY(QFile::remove(link));
+    QVERIFY(QFile::link(QStringLiteral("../.other.tavern-token"), link));
+    QVERIFY(check(game.path, SavedLoginState::Damaged, QStringLiteral("foreign-link"), link));
+    QVERIFY(QFile::remove(game.store()));
+    QVERIFY(check(game.path, SavedLoginState::Damaged, QStringLiteral("foreign-link"), link));
+    // Something else in the game's place: a directory, bytes of no login.
+    QVERIFY(QFile::remove(link));
+    QVERIFY(QDir(game.path).mkdir(QStringLiteral("token")));
+    QVERIFY(check(game.path, SavedLoginState::Damaged, QStringLiteral("not-a-file"), link));
+    QVERIFY(QDir(game.path).rmdir(QStringLiteral("token")));
+    QVERIFY(writeRaw(link, QByteArray(48, 'y')));
+    QVERIFY(check(game.path, SavedLoginState::Damaged, QStringLiteral("unreadable"), link));
+    // A login of the earlier rule (a regular <game>/token) is a login.
+    QVERIFY(writeRaw(link, good));
+    QVERIFY(check(game.path, SavedLoginState::Saved, {}, link));
+    QVERIFY(QFile::remove(link));
+    // A link or a directory where Tavern's own file should be.
+    QVERIFY(QFile::link(other, game.store()));
+    QVERIFY(check(game.path, SavedLoginState::Damaged, QStringLiteral("not-a-file"), game.store()));
+    QVERIFY(QFile::remove(game.store()));
+    QVERIFY(QDir().mkdir(game.store()));
+    QVERIFY(check(game.path, SavedLoginState::Damaged, QStringLiteral("not-a-file"), game.store()));
+    QVERIFY(QDir().rmdir(game.store()));
+    QVERIFY(check(game.path, SavedLoginState::None, {}, game.store()));
+
+    // A login before the first install: no game directory yet.
+    const QString later = game.root.filePath(QStringLiteral("later"));
+    QVERIFY(writeTokenFile(profileFor(later, game.path, user), token.value()).ok());
+    QVERIFY(check(later, SavedLoginState::Saved, {}, tokenStorePath(later)));
+    QVERIFY(QFile::remove(tokenStorePath(later)));
+    QVERIFY(check(later, SavedLoginState::None, {}, tokenStorePath(later)));
 }
 
 void TestGame::logoutRemovesTokensOfTheEarlierLimit()

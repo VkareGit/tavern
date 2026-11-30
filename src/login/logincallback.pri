@@ -9,4 +9,4 @@ DEPENDPATH += $$TAVERN_ROOT/src/login
 TAVERN_LOGIN_CALLBACK_DIR = $$clean_path($$OUT_PWD/../../src/login/callback)
 LIBS += -L$$TAVERN_LOGIN_CALLBACK_DIR -ltavernlogincallback
 PRE_TARGETDEPS += $$TAVERN_LOGIN_CALLBACK_DIR/libtavernlogincallback.a
-QT += network
+QT += network dbus

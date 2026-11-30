@@ -25,6 +25,7 @@
   "Logging in with Google or Apple?": "Logujesz się przez Google lub Apple?",
   "Login cancelled": "Logowanie anulowane",
   "Logins from the browser go to %1, not to Tavern, so this login cannot come back here.": "Logowania z przeglądarki trafiają do %1, a nie do Tavern, więc to logowanie tu nie wróci.",
+  "Logins from the browser still go to the entry an earlier Tavern used, so this login cannot come back here. Send them to Tavern once more.": "Logowania z przeglądarki nadal trafiają do wpisu, którego używała wcześniejsza wersja Tavern, więc to logowanie tu nie wróci. Skieruj je do Tavern jeszcze raz.",
   "No program on this computer receives logins from the browser yet, so this login cannot come back here.": "Żaden program na tym komputerze nie odbiera jeszcze logowań z przeglądarki, więc to logowanie tu nie wróci.",
   "No web browser could be opened. Log in here in Tavern instead.": "Nie udało się otworzyć przeglądarki. Zaloguj się tutaj, w Tavern.",
   "Not logged in": "Nie zalogowano",
