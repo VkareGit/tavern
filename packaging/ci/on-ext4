@@ -1,0 +1,88 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Runs a command with /tmp on ext4, the file system under the check
+# workflow's container (Docker's overlayfs on the runner's ext4 disk) and
+# under most Debian, Ubuntu and Fedora homes, where this machine's /tmp and
+# home may be tmpfs and btrfs. File systems differ where it matters: ext4
+# refuses a file made in a directory that was removed meanwhile, the
+# unnamed kind (O_TMPFILE) too, with EPERM (fs/ext4/ialloc.c,
+# __ext4_new_inode), where btrfs and tmpfs make it. An unprivileged user
+# cannot mount ext4, so the command runs in a small virtual machine (QEMU
+# with KVM) of the running kernel, as the invoking user, with the host's
+# /usr, /etc and this repository read-only (virtiofs) and /tmp a fresh
+# ext4 disk of 2 GB. HOME is /tmp/home, QT_QPA_PLATFORM offscreen, no
+# network and no display.
+#
+#   packaging/ci/on-ext4 'COMMAND'     COMMAND (a shell line) from /tmp; the
+#                                      exit status is the command's
+#
+# For example, the lock tests on ext4:
+#   packaging/ci/on-ext4 "$PWD/build/tests/launch/tst_launch theLockStaysExclusiveWhileItsDirectoryComesAndGoes"
+#
+# Needs qemu-system-x86_64, a usable /dev/kvm, virtiofsd (/usr/lib/virtiofsd
+# on Arch), mkfs.ext4, cpio, a C compiler with a static C library, and the
+# kernel image at /usr/lib/modules/$(uname -r)/vmlinuz with ext4, virtio_blk
+# and virtiofs built in (Arch's kernels have them). Work files in
+# build/packaging/on-ext4.
+set -eu
+
+ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
+[ $# = 1 ] || { sed -n '2,26p' "$0"; exit 2; }
+COMMAND="$1"
+fail() { echo "packaging/ci/on-ext4: $*" >&2; exit 1; }
+
+KERNEL="/usr/lib/modules/$(uname -r)/vmlinuz"
+VIRTIOFSD="$(command -v virtiofsd || echo /usr/lib/virtiofsd)"
+for tool in qemu-system-x86_64 mkfs.ext4 cpio cc "$VIRTIOFSD"; do
+    command -v "$tool" >/dev/null 2>&1 || fail "$tool is missing"
+done
+[ -r "$KERNEL" ] || fail "no kernel image at $KERNEL"
+[ -w /dev/kvm ] || fail "/dev/kvm is not usable by this user"
+
+. "$ROOT/tools/workdir.sh"
+workdir_claim --by packaging/ci/on-ext4 --within "$ROOT/build" "$ROOT/build/packaging/on-ext4"
+WORK="$WORKDIR"
+rm -rf "$WORK/initrd" "$WORK"/*.sock "$WORK/disk.img"
+mkdir -p "$WORK/initrd"
+cc -static -O2 -Wall -Wextra -o "$WORK/initrd/init" "$ROOT/packaging/ci/on-ext4-init.c" || fail "cannot build the init program"
+(cd "$WORK/initrd" && echo init | cpio -o -H newc --quiet) >"$WORK/initrd.cpio"
+printf 'cd /tmp\n%s\n' "$COMMAND" >"$ROOT/build/packaging/on-ext4/command.sh"
+truncate -s 2G "$WORK/disk.img"
+mkfs.ext4 -q -F "$WORK/disk.img"
+
+pids=""
+cleanup() {
+    for pid in $pids; do kill "$pid" 2>/dev/null || :; done
+    rm -f "$WORK"/*.sock "$WORK/disk.img"
+}
+trap cleanup EXIT INT TERM
+share() {
+    "$VIRTIOFSD" --socket-path="$WORK/$1.sock" --shared-dir="$2" --sandbox=none --readonly --log-level=error >>"$WORK/virtiofsd.log" 2>&1 &
+    pids="$pids $!"
+}
+share usr /usr
+share etc /etc
+share repo "$ROOT"
+for name in usr etc repo; do
+    tries=0
+    until [ -S "$WORK/$name.sock" ]; do
+        tries=$((tries + 1))
+        [ "$tries" -lt 100 ] || fail "virtiofsd did not start; see $WORK/virtiofsd.log"
+        sleep 0.1
+    done
+done
+
+# Everything the guest prints goes to the serial console; the init's last
+# line carries the command's exit status.
+qemu-system-x86_64 -enable-kvm -cpu host -smp "$(nproc)" -m 4G -nographic -no-reboot -nic none \
+    -object memory-backend-memfd,id=mem,size=4G,share=on -numa node,memdev=mem \
+    -chardev socket,id=usr,path="$WORK/usr.sock" -device vhost-user-fs-pci,chardev=usr,tag=usr \
+    -chardev socket,id=etc,path="$WORK/etc.sock" -device vhost-user-fs-pci,chardev=etc,tag=etc \
+    -chardev socket,id=repo,path="$WORK/repo.sock" -device vhost-user-fs-pci,chardev=repo,tag=repo \
+    -drive file="$WORK/disk.img",format=raw,if=virtio \
+    -kernel "$KERNEL" -initrd "$WORK/initrd.cpio" \
+    -append "console=ttyS0 quiet loglevel=3 panic=-1 repo=$ROOT script=$ROOT/build/packaging/on-ext4/command.sh uid=$(id -u) gid=$(id -g)" \
+    </dev/null 2>&1 | tr -d '\r' | sed -u 's/\x1b\[[0-9;?]*[A-Za-z]//g' | tee "$WORK/console.log" | grep -av '^\(SeaBIOS\|iPXE\|Press Ctrl-B\|Booting from\)'
+status="$(sed -n 's/.*on-ext4: exit status \([0-9]*\).*/\1/p' "$WORK/console.log" | tail -n 1)"
+[ -n "$status" ] || fail "the machine ended without the command's status; see $WORK/console.log"
+exit "$status"

@@ -10,6 +10,20 @@
 #   packaging/ci/try-gate --commit REV   the commit REV
 #   packaging/ci/try-gate --paths "P..." HEAD (or --commit REV) with only
 #                                        those paths from the working tree
+#   packaging/ci/try-gate --like-docker  bin/check under what the workflow's
+#                                        container (Docker, as GitHub's runner
+#                                        starts it) gives that bubblewrap can
+#                                        give too, with any of the above
+#
+# --like-docker: /tmp on overlayfs (Docker's root file system); process 1
+# a program that collects only its own child, never an orphan (the
+# workflow's container runs `tail -f /dev/null` as process 1; packaging/ci/
+# no-reaper); no capabilities; /dev/shm of 64 MB (Docker's default
+# --shm-size); no new user or mount namespaces for the tests (Docker's
+# default seccomp profile refuses them), so the same tests skip. What
+# differs still: the upper layer of /tmp is tmpfs here and ext4 on the
+# runner (packaging/ci/on-ext4 runs a command with /tmp on ext4), and the
+# user here has no second group.
 #
 # Writes build/packaging/ci/: gate.log (pacman and bin/check), and the
 # copy with bin/check's own logs in source/build/check-ci/logs; pacman's
@@ -24,11 +38,13 @@ PKG_BY=packaging/ci/try-gate
 
 COMMIT=""
 PATHS=""
+LIKE_DOCKER=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --commit) [ $# -ge 2 ] || fail "--commit needs a revision"; COMMIT="$2"; shift 2 ;;
         --paths) [ $# -ge 2 ] || fail "--paths needs a list of paths"; PATHS="$2"; shift 2 ;;
-        -h|--help) sed -n '2,16p' "$0"; exit 0 ;;
+        --like-docker) LIKE_DOCKER=1; shift ;;
+        -h|--help) sed -n '2,30p' "$0"; exit 0 ;;
         *) echo "$PKG_BY: unknown argument $1" >&2; exit 2 ;;
     esac
 done
@@ -61,13 +77,26 @@ step "the tree"
 tree_snapshot "$WORK/source" "$COMMIT" "$PATHS"
 echo "$SNAPSHOT_WHAT"
 
-step "bin/check as an ordinary user in the system"
+# The container's conditions (see above), as bubblewrap options and the
+# command's first program.
+set --
+if [ "$LIKE_DOCKER" = 1 ]; then
+    mkdir -p "$WORK/tmp-lower"
+    set -- --overlay-src "$WORK/tmp-lower" --tmp-overlay /tmp \
+        --size 67108864 --perms 1777 --tmpfs /dev/shm \
+        --disable-userns --as-pid-1 --cap-drop ALL \
+        --ro-bind "$ROOT/packaging/ci/no-reaper" /opt/no-reaper
+fi
+step "bin/check as an ordinary user in the system$([ "$LIKE_DOCKER" = 0 ] || echo ", like the workflow's container")"
 status=0
+# shellcheck disable=SC2046 # the first program's words, or none
 system_user "$SYSTEM" \
     --tmpfs /home/builder --bind "$WORK/source" /home/builder/tavern \
     --setenv HOME /home/builder --setenv USER builder \
     --chdir /home/builder/tavern \
-    -- /bin/sh packaging/ci/gate-in-arch run >>"$LOG" 2>&1 || status=$?
+    "$@" \
+    -- $([ "$LIKE_DOCKER" = 0 ] || echo /usr/bin/python3 -I /opt/no-reaper) \
+    /bin/sh packaging/ci/gate-in-arch run >>"$LOG" 2>&1 || status=$?
 sed -n '/^bin\/check summary:/,$p' "$LOG"
 system_delete "$SYSTEM"
 [ "$status" = 0 ] || fail "bin/check failed in the Arch system (status $status); logs in build/packaging/ci/source/build/check-ci/logs"

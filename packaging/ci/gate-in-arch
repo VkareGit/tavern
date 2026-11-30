@@ -7,7 +7,8 @@
 #
 #   packaging/ci/gate-in-arch install   as the system's root: pacman installs
 #                                       the packages below and makes the user
-#                                       "builder" (BUILDER_UID, default 1000)
+#                                       "builder" (BUILDER_UID, default 1000),
+#                                       also in the group "users"
 #   packaging/ci/gate-in-arch run       as that user: bin/check into
 #                                       build/check-ci (TAVERN_CHECK_DIR)
 #
@@ -36,7 +37,10 @@ case "${1:-}" in
         # shellcheck disable=SC2086 # one package per word
         pacman -Syu --noconfirm --needed $PACKAGES
         uid="${BUILDER_UID:-1000}"
-        getent passwd builder >/dev/null || useradd --uid "$uid" --create-home --user-group builder
+        # A second group besides its own ("users", in Arch's base system):
+        # a folder may be given another group of the user's, which a move
+        # test needs.
+        getent passwd builder >/dev/null || useradd --uid "$uid" --create-home --user-group --groups users builder
         echo "installed $(pacman -Q | wc -l) packages; user builder ($(id -u builder))"
         ;;
     run)

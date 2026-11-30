@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Process 1 that collects only its own child: runs the command given and
+# waits for that one process, never for an orphan handed to it, as the check
+# workflow's container does with `tail -f /dev/null` as its first program.
+# An orphan that ends stays a zombie until this program ends. For
+# packaging/ci/try-gate --like-docker, run as `python3 -I no-reaper CMD...`;
+# Python leaves SIGCHLD at its default, so the kernel keeps the zombies
+# (wait(2), https://man7.org/linux/man-pages/man2/wait.2.html, NOTES).
+import os
+import sys
+
+child = os.fork()
+if child == 0:
+    os.execvp(sys.argv[1], sys.argv[1:])
+_, status = os.waitpid(child, 0)
+sys.exit(os.waitstatus_to_exitcode(status))

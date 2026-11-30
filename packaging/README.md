@@ -16,6 +16,8 @@ packaging/test-build debian-13       # build with -Werror and run the unit tests
 packaging/test-build ubuntu-26.04    # the same inside Ubuntu 26.04 (its compiler's defaults)
 packaging/aur/clean-build            # build the AUR recipes in a clean Arch system and check them with namcap
 packaging/ci/try-gate                # the "check" workflow's gate job (bin/check) in a fresh Arch system, here
+packaging/ci/try-gate --like-docker  # the same under the container's conditions bubblewrap can give
+packaging/ci/on-ext4 'COMMAND'       # one command with /tmp on ext4, in a small virtual machine
 ```
 
 No root is needed and nothing is installed on the machine that builds. Why
@@ -34,7 +36,9 @@ an AppImage and not a Flatpak is in "Why not Flatpak" below.
 | `aur/generate` | writes the AUR recipes `aur/tavern` and `aur/tavern-git` from `aur/PKGBUILD.in` (`--check`: whether they are up to date) |
 | `aur/clean-build` | builds the AUR recipes in a clean Arch system (only base-devel and their declared dependencies) as an ordinary user, checks them with namcap and runs the built program without a display |
 | `ci/gate-in-arch` | what the "check" workflow runs in an archlinux container: the gate's packages (as root), then `bin/check` as an ordinary user |
-| `ci/try-gate` | the same gate job here, before a push: `ci/gate-in-arch` in a fresh Arch system from `lib/arch.sh`, on a copy of the tree; logs in `build/packaging/ci` |
+| `ci/try-gate` | the same gate job here, before a push: `ci/gate-in-arch` in a fresh Arch system from `lib/arch.sh`, on a copy of the tree; logs in `build/packaging/ci`. With `--like-docker`, under what the workflow's container gives that bubblewrap can give too: `/tmp` on overlayfs, a process 1 that never collects orphans (`ci/no-reaper`), no capabilities, a `/dev/shm` of 64 MB, no new user or mount namespaces |
+| `ci/no-reaper` | process 1 for `try-gate --like-docker`: runs a command and collects only that one process, as the container's `tail -f /dev/null` collects none |
+| `ci/on-ext4` | runs one command with `/tmp` on ext4 (the file system under the workflow's container and most homes), which an unprivileged user cannot mount: a virtual machine of the running kernel (QEMU and KVM, `ci/on-ext4-init.c` as its only program) with `/usr`, `/etc` and the repository shared read-only |
 | `appimage/build-inside.sh` | runs inside the build system: program, synthetic build for the check, stand-ins, AppDir, linuxdeploy, appimagetool |
 | `appimage/check` | the check on clean systems |
 | `appimage/host-libraries.sh` | installs in a check system the libraries a desktop has and the AppImage leaves out |

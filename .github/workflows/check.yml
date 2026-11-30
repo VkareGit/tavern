@@ -31,8 +31,13 @@ jobs:
     container:
       image: archlinux:base-devel-20261122.0.629543@sha256:949ecb1661609ab7e8f6854ba03efd62792e7a796313738e94b040c095c20d91
       # LeakSanitizer (the sanitize stage) stops the process it checks with
-      # ptrace.
-      options: --cap-add SYS_PTRACE
+      # ptrace. --init: Docker's init (tini) is process 1 and collects the
+      # orphans the tests leave (a stopped game's children); without it
+      # process 1 is the runner's `tail -f /dev/null`, which never does, and
+      # they stay zombies for the whole job. The tests do not count on it:
+      # packaging/ci/try-gate --like-docker runs them without a collecting
+      # process 1, and tests/launch makes a zombie on purpose.
+      options: --cap-add SYS_PTRACE --init
     steps:
       # git before the checkout, so it is a real clone: the reuse stage asks
       # git which files are ignored.
