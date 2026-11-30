@@ -1,0 +1,126 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Builds Tavern as an AppImage, one file that runs on other Linux
+# distributions (packaging/README.md), and optionally checks it on clean
+# systems of other distributions.
+#
+#   bin/package-appimage            build build/packaging/Tavern-<version>-x86_64.AppImage
+#   bin/package-appimage --check    build it, then check it on Debian 13, Ubuntu 24.04,
+#                                   Ubuntu 26.04 and Fedora 45 (packaging/appimage/check)
+#   bin/package-appimage --clean    start from a freshly unpacked build system
+#   bin/package-appimage --commit REV
+#                                   build what the commit REV holds (git archive)
+#                                   instead of the working tree as it is now
+#   bin/package-appimage --archive URL
+#                                   take the build system's packages from URL instead of
+#                                   UBUNTU_ARCHIVE in packaging/pins.sh (e.g. a snapshot)
+#
+# No root and nothing installed on this machine: the build runs inside
+# Ubuntu 26.04 LTS unpacked under build/packaging/systems (bubblewrap in a user
+# namespace, packaging/lib/common.sh), and every tool is a pinned download
+# in build/packaging/downloads (packaging/pins.sh). Needs bwrap, unshare
+# with --map-auto (entries for you in /etc/subuid and /etc/subgid), curl,
+# tar, python3 and about 4 GB of disk.
+set -eu
+
+ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
+PKG_BY=bin/package-appimage
+. "$ROOT/packaging/lib/common.sh"
+
+CHECK=0
+CLEAN=0
+COMMIT=""
+ARCHIVE="$UBUNTU_ARCHIVE"
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --check) CHECK=1; shift ;;
+        --clean) CLEAN=1; shift ;;
+        --commit) [ $# -ge 2 ] || fail "--commit needs a revision"; COMMIT="$2"; shift 2 ;;
+        --archive) [ $# -ge 2 ] || fail "--archive needs a URL"; ARCHIVE="$2"; shift 2 ;;
+        -h|--help) sed -n '2,24p' "$0"; exit 0 ;;
+        *) echo "$PKG_BY: unknown argument $1" >&2; exit 2 ;;
+    esac
+done
+
+[ "$(id -u)" != 0 ] || fail "run this as yourself, not as root"
+for tool in bwrap unshare curl tar python3 sha256sum; do
+    command -v "$tool" >/dev/null 2>&1 || fail "$tool is missing"
+done
+grep -q "^$(id -un):" /etc/subuid 2>/dev/null || fail "/etc/subuid has no range for $(id -un); the build system's package manager needs one"
+
+packaging_claim
+workdir_claim --by "$PKG_BY" --within "$PKG_DIR" "$PKG_DIR/appimage-work"
+WORK="$WORKDIR"
+
+# What the program is built from: the working tree (as bin/install does) or
+# one commit. Only what the program, the stand-ins and the package are made
+# of, never build/, reference/, userdata/ or .git.
+SOURCE_ENTRIES=".qmake.conf common.pri tavern.pro LICENSE mkspecs src stubs tests design pkgbuild tools"
+SOURCE="$ROOT"
+if [ -n "$COMMIT" ]; then
+    command -v git >/dev/null 2>&1 || fail "git is missing"
+    REVISION="$(git -C "$ROOT" rev-parse --verify --quiet "$COMMIT^{commit}")" || fail "$COMMIT is not a commit"
+    workdir_remove --by "$PKG_BY" --within "$PKG_DIR" "$WORK" source
+    mkdir -p "$WORK/source"
+    # shellcheck disable=SC2086 # one path per word
+    git -C "$ROOT" archive --format=tar "$REVISION" -- $SOURCE_ENTRIES | tar -xf - -C "$WORK/source"
+    SOURCE="$WORK/source"
+    echo "building commit $REVISION"
+fi
+VERSION="$(sed -n 's/.*version\[\] = "\(.*\)";/\1/p' "$SOURCE/src/engine/version.h")"
+[ -n "$VERSION" ] || fail "no version in src/engine/version.h"
+
+step "pinned downloads"
+fetch "$LINUXDEPLOY_URL" "$LINUXDEPLOY_SHA256" linuxdeploy-1-alpha-20251107-1-x86_64.AppImage
+LINUXDEPLOY="$FETCHED"
+fetch "$LINUXDEPLOY_QT_URL" "$LINUXDEPLOY_QT_SHA256" linuxdeploy-plugin-qt-1-alpha-20250213-1-x86_64.AppImage
+LINUXDEPLOY_QT="$FETCHED"
+fetch "$APPIMAGETOOL_URL" "$APPIMAGETOOL_SHA256" appimagetool-1.9.1-x86_64.AppImage
+APPIMAGETOOL="$FETCHED"
+fetch "$APPIMAGE_RUNTIME_URL" "$APPIMAGE_RUNTIME_SHA256" type2-runtime-20251108-x86_64
+RUNTIME="$FETCHED"
+fetch "$UBUNTU_2604_URL" "$UBUNTU_2604_SHA256" "$(basename "$UBUNTU_2604_URL")"
+BUILD_ROOTFS="$FETCHED"
+echo "all downloads match their pinned SHA-256"
+
+BUILD_SYSTEM=ubuntu-26.04-build
+if [ "$CLEAN" = 1 ] || [ ! -e "$SYSTEMS/$BUILD_SYSTEM/bin" ]; then
+    step "unpack the build system ($(basename "$BUILD_ROOTFS"))"
+    system_unpack "$BUILD_SYSTEM" tar "$BUILD_ROOTFS"
+fi
+
+# Read-only in the build system; packaging/ (these scripts) always from the
+# working tree.
+src_binds="--ro-bind $ROOT/packaging /src/packaging"
+for entry in $SOURCE_ENTRIES; do
+    [ -e "$SOURCE/$entry" ] || fail "$SOURCE lacks $entry"
+    src_binds="$src_binds --ro-bind $SOURCE/$entry /src/$entry"
+done
+step "build inside Ubuntu 26.04 (packaging/appimage/build-inside.sh)"
+# shellcheck disable=SC2086 # one bwrap argument per word; the paths hold no spaces
+system_root "$BUILD_SYSTEM" \
+    --dir /src $src_binds \
+    --bind "$WORK" /work \
+    --ro-bind "$LINUXDEPLOY" /tools/linuxdeploy \
+    --ro-bind "$LINUXDEPLOY_QT" /tools/linuxdeploy-plugin-qt \
+    --ro-bind "$APPIMAGETOOL" /tools/appimagetool \
+    --ro-bind "$RUNTIME" /tools/runtime \
+    --setenv ARCHIVE "$ARCHIVE" --setenv TAVERN_VERSION "$VERSION" \
+    -- /bin/sh /src/packaging/appimage/build-inside.sh
+
+NAME="Tavern-$VERSION-x86_64.AppImage"
+[ -f "$WORK/out/$NAME" ] || fail "the build made no $NAME"
+cp "$WORK/out/$NAME" "$PKG_DIR/$NAME.part"
+chmod 755 "$PKG_DIR/$NAME.part"
+mv "$PKG_DIR/$NAME.part" "$PKG_DIR/$NAME"
+cp "$WORK/out/build-packages.txt" "$PKG_DIR/$NAME.build-packages.txt"
+cp "$WORK/out/host-libraries.txt" "$PKG_DIR/$NAME.host-libraries.txt"
+cp "$WORK/out/glibc-needed" "$PKG_DIR/$NAME.glibc-needed"
+step "made build/packaging/$NAME"
+echo "size $(du -h "$PKG_DIR/$NAME" | cut -f1), SHA-256 $(sha256_of "$PKG_DIR/$NAME")"
+echo "needs of the system: glibc with $(cat "$WORK/out/glibc-needed"), and $(wc -l <"$WORK/out/host-libraries.txt") libraries every desktop has ($NAME.host-libraries.txt)"
+echo "the build system's packages: build/packaging/$NAME.build-packages.txt"
+
+if [ "$CHECK" = 1 ]; then
+    PKG_BY="$PKG_BY" "$ROOT/packaging/appimage/check" "$PKG_DIR/$NAME"
+fi

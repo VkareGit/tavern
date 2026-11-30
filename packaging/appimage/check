@@ -1,0 +1,88 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Checks an AppImage of Tavern on clean systems of other distributions:
+# each one freshly unpacked from the distribution's own published base image
+# (packaging/pins.sh) and entered with bubblewrap as an ordinary user, with
+# nothing of this machine's /usr visible (packaging/lib/common.sh).
+#
+#   packaging/appimage/check APPIMAGE [SYSTEM...]
+#       SYSTEM: debian-13, ubuntu-24.04, ubuntu-26.04, fedora-45; all four
+#       when none is named
+#
+# What runs in each is packaging/appimage/host-libraries.sh (as root: the
+# libraries every desktop has, which the AppImage leaves out) and then
+# packaging/appimage/check-inside.sh (as an ordinary user). A system whose
+# glibc is older than the AppImage needs must fail to start it for exactly
+# that reason; it is listed as such and does not fail the check. The log of
+# each system is build/packaging/check-<system>.log.
+set -eu
+
+ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
+PKG_BY="${PKG_BY:-packaging/appimage/check}"
+. "$ROOT/packaging/lib/common.sh"
+
+[ $# -ge 1 ] || { sed -n '2,17p' "$0"; exit 2; }
+APPIMAGE="$(realpath "$1")"
+shift
+[ -f "$APPIMAGE" ] || fail "no AppImage at $APPIMAGE"
+HOST_LIBRARIES="$APPIMAGE.host-libraries.txt"
+[ -f "$HOST_LIBRARIES" ] || fail "no $HOST_LIBRARIES (bin/package-appimage writes it next to the AppImage)"
+[ -f "$APPIMAGE.glibc-needed" ] || fail "no $APPIMAGE.glibc-needed (bin/package-appimage writes it next to the AppImage)"
+GLIBC_NEEDED="$(cat "$APPIMAGE.glibc-needed")"
+SYSTEM_NAMES="${*:-debian-13 ubuntu-24.04 ubuntu-26.04 fedora-45}"
+FIXTURES="$(find "$ROOT/fixtures/ngdp" -mindepth 1 -maxdepth 1 -type d | sort | tail -n 1)"
+[ -n "$FIXTURES" ] || fail "no recorded build in fixtures/ngdp"
+
+packaging_claim
+
+failed=""
+passed=""
+too_old=""
+for system in $SYSTEM_NAMES; do
+    case "$system" in
+        debian-13) fetch_debian_layer; kind=tar ;;
+        ubuntu-26.04) fetch "$UBUNTU_2604_URL" "$UBUNTU_2604_SHA256" "$(basename "$UBUNTU_2604_URL")"; kind=tar ;;
+        ubuntu-24.04) fetch "$UBUNTU_2404_URL" "$UBUNTU_2404_SHA256" "$(basename "$UBUNTU_2404_URL")"; kind=tar ;;
+        fedora-45) fetch "$FEDORA_45_URL" "$FEDORA_45_SHA256" "$(basename "$FEDORA_45_URL")"; kind=oci ;;
+        *) fail "unknown system $system" ;;
+    esac
+    step "check on $system (fresh from $(basename "$FETCHED"))"
+    name="check-$system"
+    system_unpack "$name" "$kind" "$FETCHED"
+    workdir_claim --by "$PKG_BY" --within "$PKG_DIR" "$PKG_DIR/home-$system"
+    workdir_clean --by "$PKG_BY" --within "$PKG_DIR" "$WORKDIR"
+    home="$WORKDIR"
+    log="$PKG_DIR/check-$system.log"
+    status=0
+    # A base image is not a desktop: first the libraries every desktop has and
+    # the AppImage leaves out on purpose (host-libraries.sh), nothing more.
+    system_root "$name" \
+        --ro-bind "$HOST_LIBRARIES" /opt/host-libraries.txt \
+        --ro-bind "$ROOT/packaging/appimage/host-libraries.sh" /opt/host-libraries.sh \
+        -- /bin/sh /opt/host-libraries.sh >"$log" 2>&1 || status=$?
+    [ "$status" = 0 ] || { cat "$log"; fail "could not install the desktop libraries in $system"; }
+    system_user "$name" \
+        --ro-bind "$HOST_LIBRARIES" /opt/host-libraries.txt \
+        --ro-bind "$APPIMAGE" /opt/Tavern.AppImage \
+        --ro-bind "$ROOT/packaging/appimage/check-inside.sh" /opt/check-inside.sh \
+        --ro-bind "$FIXTURES" /opt/fixtures \
+        --bind "$home" /home/tester --setenv HOME /home/tester --setenv USER tester \
+        --setenv GLIBC_NEEDED "$GLIBC_NEEDED" \
+        -- /bin/sh /opt/check-inside.sh >>"$log" 2>&1 || status=$?
+    grep -E '^(installed|system|ok|FAIL|EXPECTED|ALL)' "$log" || true
+    if [ "$status" = 0 ]; then
+        passed="$passed $system"
+    elif [ "$status" = 3 ]; then
+        too_old="$too_old $system"
+    else
+        echo "check on $system failed (status $status); the whole log: $log"
+        failed="$failed $system"
+    fi
+    system_delete "$name"
+    workdir_delete --by "$PKG_BY" --within "$PKG_DIR" "$home"
+done
+
+step "result"
+[ -z "$passed" ] || echo "passed on:$passed"
+[ -z "$too_old" ] || echo "does not run, as measured (glibc older than $GLIBC_NEEDED):$too_old"
+[ -z "$failed" ] || fail "failed on:$failed"

@@ -1,0 +1,100 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Runs inside a clean system as an ordinary user (packaging/appimage/check
+# starts it): the AppImage is /opt/Tavern.AppImage, a recorded build is
+# /opt/fixtures, the libraries it expects of the system are listed in
+# /opt/host-libraries.txt, HOME is an empty directory of this run. Prints what it
+# shows and exits non-zero on the first thing that does not hold.
+#
+# Without FUSE in the namespace the AppImage cannot mount itself; it is run
+# the two ways the type2 runtime offers without FUSE (its README,
+# https://github.com/AppImage/type2-runtime): --appimage-extract-and-run
+# for the first start, then the unpacked tree (--appimage-extract) for the
+# rest, both through the same AppRun a mounted image starts.
+set -eu
+
+APPIMAGE=/opt/Tavern.AppImage
+FIXTURES=/opt/fixtures
+fail() { echo "FAIL: $*"; exit 1; }
+ok() { echo "ok: $*"; }
+
+. /etc/os-release
+echo "system: $PRETTY_NAME, glibc $(getconf GNU_LIBC_VERSION | sed 's/glibc //'), user $(id -u), HOME $HOME"
+# Nothing of the host: no Qt, no OpenSSL development files, no compiler.
+for lib in /usr/lib/libQt6Core.so.6 /usr/lib64/libQt6Core.so.6 /usr/lib/x86_64-linux-gnu/libQt6Core.so.6; do
+    [ ! -e "$lib" ] || fail "this system has $lib; it is not clean"
+done
+if command -v qmake6 >/dev/null 2>&1 || command -v cc >/dev/null 2>&1; then
+    fail "this system has qmake6 or a compiler; it is not clean"
+fi
+ok "no Qt and no compiler in this system"
+missing=""
+while read -r soname; do
+    ldconfig -p 2>/dev/null | grep -q "^[[:space:]]*$soname " || [ -e "/usr/lib64/$soname" ] || [ -e "/usr/lib/x86_64-linux-gnu/$soname" ] ||
+        missing="$missing $soname"
+done </opt/host-libraries.txt
+[ -z "$missing" ] || fail "the system lacks:$missing"
+ok "the $(wc -l </opt/host-libraries.txt) libraries the AppImage expects of a desktop are all here"
+
+export XDG_CONFIG_HOME="$HOME/config" XDG_DATA_HOME="$HOME/data" XDG_CACHE_HOME="$HOME/cache" XDG_STATE_HOME="$HOME/state"
+export TMPDIR="$HOME/tmp"
+mkdir -p "$TMPDIR"
+
+echo "\$ Tavern.AppImage --appimage-extract-and-run --version"
+# The build measured the newest glibc symbol version the AppImage asks for
+# (GLIBC_NEEDED, e.g. GLIBC_2.43). On an older glibc it must fail to start,
+# and for exactly that reason: that is shown, and the check ends with 3.
+have="$(getconf GNU_LIBC_VERSION | sed 's/glibc //')"
+need="${GLIBC_NEEDED#GLIBC_}"
+older="$(printf '%s\n%s\n' "$have" "$need" | sort -V | head -n 1)"
+if [ "$older" != "$need" ]; then
+    out="$(APPIMAGE_EXTRACT_AND_RUN=1 "$APPIMAGE" --version 2>&1)" && fail "it started although glibc $have is older than $need: $out"
+    printf '%s\n' "$out" | head -n 3
+    printf '%s' "$out" | grep -q "version \`GLIBC_$need' not found" || fail "it did not start, and not for the glibc version"
+    echo "EXPECTED: does not run here: this system's glibc $have is older than the $need the AppImage needs (the loader says so above)"
+    exit 3
+fi
+version="$(APPIMAGE_EXTRACT_AND_RUN=1 "$APPIMAGE" --version)" || fail "the AppImage does not start"
+echo "$version"
+case "$version" in "tavern "*) ok "the AppImage starts: $version" ;; *) fail "unexpected version line '$version'" ;; esac
+
+cd "$HOME"
+"$APPIMAGE" --appimage-extract >/dev/null || fail "the AppImage does not unpack"
+APPRUN="$HOME/squashfs-root/AppRun"
+PROGRAM_DIR="$HOME/squashfs-root/usr/bin"
+tavern() { echo "\$ tavern $*" >&2; "$APPRUN" "$@"; }
+
+json="$(tavern folder --json)" || fail "tavern folder --json failed"
+echo "$json"
+stand_ins="$(printf '%s' "$json" | sed -n 's/.*"standIns":"\([^"]*\)".*/\1/p')"
+[ "$stand_ins" = "$PROGRAM_DIR/stubs" ] || fail "the program looks for stand-ins in '$stand_ins', not $PROGRAM_DIR/stubs"
+libraries="$(find "$stand_ins/lib" -name 'lib*.so' | wc -l)"
+listed="$(grep -c '"file": "lib' "$stand_ins/manifest.json")"
+[ "$libraries" -gt 0 ] && [ "$libraries" = "$listed" ] || fail "$stand_ins has $libraries libraries, its manifest lists $listed"
+ok "tavern folder --json works with an empty HOME; stand-ins found beside the program: $libraries libraries, as the manifest lists"
+
+plan="$(tavern plan --region eu --locale enUS --fixtures "$FIXTURES" --json)" || fail "tavern plan failed"
+ok "tavern plan from the recorded build: $(printf '%s' "$plan" | head -c 160)..."
+
+status="$(tavern status --game-dir "$HOME/game" --json)" || fail "tavern status (asks Blizzard) failed"
+echo "$status" | head -c 400
+echo
+printf '%s' "$status" | grep -q '"newest"\|"latest"\|"current"\|"version"' || fail "tavern status gave no version from Blizzard"
+ok "tavern status asked Blizzard's version service over HTTPS"
+
+dry="$(tavern install --dry-run --game-dir "$HOME/game" --store "$HOME/store" --json 2>&1 | tail -n 1)" || fail "tavern install --dry-run failed: $dry"
+echo "$dry" | head -c 400
+echo
+ok "tavern install --dry-run asked Blizzard and planned the install"
+
+echo "\$ tavern open (offscreen, 8 seconds)"
+status=0
+QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software timeout 8 "$APPRUN" open --game-dir "$HOME/game" --store "$HOME/store" \
+    --home "$HOME/game-home" --settings "$HOME/open-settings.json" --patch-url http://127.0.0.1:9 >"$HOME/open.log" 2>&1 || status=$?
+sed 's/^/    /' "$HOME/open.log" | head -n 40
+[ "$status" = 124 ] || fail "tavern open did not stay up offscreen (status $status)"
+if grep -E 'logging in is not available|is not installed|Cannot load library|Could not find the Qt platform plugin|failed to load component|QQmlApplicationEngine failed' "$HOME/open.log"; then
+    fail "the window logged a missing part"
+fi
+ok "tavern open stayed up offscreen for 8 s with the login library and no missing QML module or plugin"
+echo "ALL CHECKS PASSED on $PRETTY_NAME"
