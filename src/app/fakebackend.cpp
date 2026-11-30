@@ -17,8 +17,8 @@ const QStringList handlerNames{"start", "install", "verify", "cancelInstall", "l
                                "keepFound", "moveFolder", "cancelMove"};
 
 const QStringList folderTextKeys{"current", "proposed", "candidate", "candidatePath", "real", "foundFolder", "foundVersion",
-                                 "failure", "failureDetail"};
-const QStringList folderFlagKeys{"firstRun", "custom", "holdsGame", "found", "foundLogin", "moving", "moveCopies", "moved"};
+                                 "failure", "failureDetail", "movedNote"};
+const QStringList folderFlagKeys{"firstRun", "custom", "temporary", "holdsGame", "found", "foundLogin", "moving", "moveCopies", "moved"};
 const QStringList folderCountKeys{"freeBytes", "neededBytes", "downloadBytes", "moveDone", "moveTotal"};
 
 template <typename Enum>
@@ -409,7 +409,7 @@ void FakeBackend::applyFolder(const QJsonObject &fields)
     };
     const auto flag = [&fields](const char *key) { return fields.value(key).toBool(); };
     state.setWhere(FolderState::Where{flag("firstRun"), flag("custom"), text("current", "~/.local/share/tavern"),
-                                      text("proposed", "~/.local/share/tavern")});
+                                      text("proposed", "~/.local/share/tavern"), flag("temporary")});
     state.setFound(FolderState::Found{flag("found"), text("foundFolder"), text("foundVersion"), flag("foundLogin")});
     FolderState::Purpose purpose = FolderState::Purpose::Choose;
     parseEnum<FolderState::Purpose>(fields.value("purpose"), &purpose);
@@ -437,7 +437,7 @@ void FakeBackend::applyFolder(const QJsonObject &fields)
     parseEnum<FolderState::MoveStage>(fields.value("moveStage"), &stage);
     state.setMoveProgress(stage, fields.value("moveDone").toDouble(), fields.value("moveTotal").toDouble());
     state.setFailure(text("failure"), text("failureDetail"));
-    state.setMoved(flag("moved"));
+    state.setMoved(flag("moved"), text("movedNote"));
 }
 
 void FakeBackend::checkFolder(const QString &, FolderState::Purpose) { call("checkFolder"); }

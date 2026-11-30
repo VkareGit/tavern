@@ -253,10 +253,14 @@ FolderCheck checkFolder(const QString &path, const CheckContext &context)
     if (contents.exists && !contents.empty) {
         if (moving)
             return refuse(Finding::NotEmpty);
-        // Only Tavern's own names (an earlier install's game home, a side
-        // directory an install left) are not someone else's files.
-        if (!contents.tavern() && !contents.foreign.isEmpty())
+        // A folder with something in it is taken only on positive evidence
+        // that it is Tavern's (places.h lookInto): a directory that merely
+        // has one of Tavern's ordinary names is someone else's (third review
+        // T6). Other entries in a Tavern folder stay where they are and are
+        // named; a move refuses to take them along (foldermove.h).
+        if (!contents.evidence())
             return refuse(Finding::Foreign);
+        check.foreign = contents.foreign;
     }
 
     const QString where = contents.exists ? check.asked : existingAncestor(check.asked);

@@ -63,8 +63,15 @@
 // page and nothing else starts: no status check, no poll, until a folder is
 // chosen or an earlier install is kept. Checking a folder runs on the file
 // thread; choosing one, keeping an earlier install and a move run on the
-// engine thread as operations (a move can take minutes across disks, and is
-// cancelled the way an install is).
+// engine thread as operations (a move can take minutes across disks). Its
+// copy is synchronous and spins no event loop, so Cancel and closing the
+// window also set a stop flag the copy reads between chunks of every file
+// (third review T26). A window started with --folder shows that folder for
+// the run and moves nothing (T10); a move is bound to the folder shown.
+// The window follows a folder another Tavern moved: the poll reads the
+// settings, and an install or a start first takes the game directory's
+// lock of the places the settings name now (a move holds the same lock),
+// so no operation recreates the old folder empty (T12).
 //
 // Quitting Tavern does not stop a running game: the lock is left in place
 // with the game's process recorded (InstallLock::leaveForGame), so the
@@ -248,6 +255,9 @@ private:
     void poll();
     void pollAnswered(bool tokenPresent, const std::optional<launch::LockHolder> &holder, quint64 seen);
     void forgetForeignGame();
+    // The places the settings name now, when another Tavern moved the
+    // folder since the window last looked (T12).
+    void followSettingsNow();
     void loginFinished(const LoginOutcome &outcome);
     std::optional<game::GameProfile> profile() const;
 
@@ -313,6 +323,9 @@ private:
 
     QTimer m_poll;
     bool m_pollInFlight = false;
+    // The stop request of the folder job last started, set from this
+    // thread and read by its copy on the engine thread (T26).
+    std::shared_ptr<std::atomic<bool>> m_folderStop;
     std::unique_ptr<LoginProvider> m_login;
 };
 

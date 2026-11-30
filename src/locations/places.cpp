@@ -8,6 +8,10 @@
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QRandomGenerator>
+
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include <span>
 
@@ -23,8 +27,10 @@ QString xdgBase(const char *variable, const char *fallback)
     return QDir::cleanPath(QDir::homePath() + QLatin1Char('/') + QLatin1String(fallback));
 }
 
+} // namespace
+
 // The names Tavern itself puts into a Tavern folder, besides the marker.
-bool ownName(const QString &name)
+bool isOwnName(const QString &name)
 {
     static const QString token = QStringLiteral(".") + QLatin1String(gameDirectoryName) + QStringLiteral(".tavern-token");
     static const QString side = QStringLiteral(".") + QLatin1String(gameDirectoryName) + QStringLiteral(".tavern");
@@ -33,8 +39,26 @@ bool ownName(const QString &name)
         // A part being written by an atomic write (atomicfile.h) or left by
         // a killed one.
         || name.endsWith(QLatin1String(".tavern-part"))
-        // The store on its way in from an earlier install (foldermove.h).
-        || name == QLatin1String(storeName) + QStringLiteral(".tavern-incoming");
+        // The store on its way in from an earlier install (foldermove.h):
+        // the name an earlier version used, and the staging directory of
+        // today's.
+        || name == QLatin1String(storeName) + QStringLiteral(".tavern-incoming")
+        || name.startsWith(QStringLiteral(".") + QLatin1String(storeName) + QStringLiteral(".tavern-incoming-"))
+        // A probe of the folder check a kill left (foldercheck.h).
+        || name.startsWith(QLatin1String(".tavern-probe-"));
+}
+
+namespace {
+
+// lstat(2): what is there under the name itself.
+bool lstatIs(const QString &path, mode_t type, struct stat *out = nullptr)
+{
+    struct stat status{};
+    if (::lstat(QFile::encodeName(path).constData(), &status) != 0 || (status.st_mode & S_IFMT) != type)
+        return false;
+    if (out)
+        *out = status;
+    return true;
 }
 
 } // namespace
@@ -108,22 +132,44 @@ FolderContents lookInto(const QString &folder)
     const QDir dir(folder);
     const QStringList entries = dir.entryList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot);
     contents.empty = entries.isEmpty();
-    contents.marker = QFileInfo(dir.filePath(QLatin1String(markerName))).isFile();
-    contents.installState = QFileInfo(dir.filePath(QLatin1String(gameDirectoryName) + QStringLiteral("/.tavern/install.json"))).isFile();
-    contents.store = QFileInfo(dir.filePath(QLatin1String(storeName) + QStringLiteral("/tavern-store.json"))).isFile();
-    contents.token = QFileInfo(dir.filePath(QStringLiteral(".") + QLatin1String(gameDirectoryName) + QStringLiteral(".tavern-token"))).isFile();
+    contents.marker = lstatIs(dir.filePath(QLatin1String(markerName)), S_IFREG);
+    const QString game = dir.filePath(QLatin1String(gameDirectoryName));
+    contents.installState = lstatIs(game, S_IFDIR) && lstatIs(game + QStringLiteral("/.tavern"), S_IFDIR)
+                            && lstatIs(game + QStringLiteral("/.tavern/install.json"), S_IFREG);
+    const QString store = dir.filePath(QLatin1String(storeName));
+    contents.store = lstatIs(store, S_IFDIR) && lstatIs(store + QStringLiteral("/tavern-store.json"), S_IFREG);
+    struct stat token{};
+    contents.token = lstatIs(dir.filePath(QStringLiteral(".") + QLatin1String(gameDirectoryName) + QStringLiteral(".tavern-token")), S_IFREG, &token)
+                     && token.st_uid == ::geteuid();
+    if (contents.marker) {
+        auto bytes = game::readSmallFile(dir.filePath(QLatin1String(markerName)), 4096);
+        if (bytes)
+            contents.markerId = QJsonDocument::fromJson(bytes.value()).object().value(QStringLiteral("id")).toString();
+    }
     for (const QString &name : entries)
-        if (!ownName(name))
+        if (!isOwnName(name))
             contents.foreign.append(name);
     return contents;
 }
 
-QString writeMarker(const QString &folder, const QString &moveId)
+QByteArray markerBytes(const QString &moveId, const QString &folderId)
 {
     QJsonObject object{{QStringLiteral("format"), 1}};
+    if (!folderId.isEmpty())
+        object.insert(QStringLiteral("id"), folderId);
     if (!moveId.isEmpty())
         object.insert(QStringLiteral("move"), moveId);
-    const QByteArray bytes = QJsonDocument(object).toJson(QJsonDocument::Compact) + '\n';
+    return QJsonDocument(object).toJson(QJsonDocument::Compact) + '\n';
+}
+
+QString newId()
+{
+    return QStringLiteral("%1").arg(QRandomGenerator::system()->generate64(), 16, 16, QLatin1Char('0'));
+}
+
+QString writeMarker(const QString &folder, const QString &moveId, const QString &folderId)
+{
+    const QByteArray bytes = markerBytes(moveId, folderId);
     const auto written = game::writeFileAtomically(
         folder + QLatin1Char('/') + QLatin1String(markerName),
         std::span(reinterpret_cast<const unsigned char *>(bytes.constData()), std::size_t(bytes.size())), 0644);

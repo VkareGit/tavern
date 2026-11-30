@@ -8,7 +8,8 @@
 //
 //   <Tavern folder>/
 //     .tavern-folder               this file marks the folder as Tavern's
-//                                  ({"format": 1}; a copy made by a move
+//                                  ({"format": 1, "id": "<hex>"}, the id the
+//                                  settings name too; a copy made by a move
 //                                  also names the move)
 //     hearthstone/                 the game directory (src/install/installer.h)
 //     .hearthstone.tavern-token    the saved login, beside the game directory
@@ -80,7 +81,10 @@ bool isSameOrBelow(const QString &inner, const QString &outer);
 
 // What a folder holds that shows it is Tavern's (an empty folder is none of
 // these): the marker, a game directory with Tavern's install state, a store
-// with its own marker, or a saved login beside the game directory.
+// with its own marker, or a saved login beside the game directory. Each is
+// looked at without following links: a link named like one is no evidence
+// (third review T6). A directory that merely has one of Tavern's names
+// ("hearthstone", "game-home", "store") is no evidence either.
 struct FolderContents {
     bool exists = false;
     bool directory = false;
@@ -89,16 +93,28 @@ struct FolderContents {
     bool installState = false;
     bool store = false;
     bool token = false;
+    // The id the marker carries; empty when it has none.
+    QString markerId;
     // Entries that are neither Tavern's own names nor its markers.
     QStringList foreign;
     bool tavern() const { return marker || installState || store; }
+    // Positive evidence that a folder with something in it is Tavern's.
+    bool evidence() const { return tavern() || token; }
 };
 FolderContents lookInto(const QString &folder);
 
-// Writes the marker into an existing folder (atomically, 0644); the move id
-// is written when a move made the folder. An empty string or why it failed.
-QString writeMarker(const QString &folder, const QString &moveId = {});
+// Whether `name` is one Tavern itself puts into a Tavern folder.
+bool isOwnName(const QString &name);
+
+// Writes the marker into an existing folder (atomically, 0644) with the
+// folder's id, and the move id when a move made the folder. An empty string
+// or why it failed.
+QString writeMarker(const QString &folder, const QString &moveId = {}, const QString &folderId = {});
+// The marker's bytes for these ids (what writeMarker writes).
+QByteArray markerBytes(const QString &moveId, const QString &folderId);
 // The move id the marker names; empty when none (or no marker).
 QString markerMoveId(const QString &folder);
+// A new random id (16 hex digits) for a folder or a move.
+QString newId();
 
 } // namespace tavern::locations

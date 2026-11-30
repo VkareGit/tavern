@@ -31,6 +31,25 @@ Item {
             return qsTr("Copies about %1").arg(size(folder.neededBytes))
         return qsTr("Copies about %1 · %2 free there").arg(size(folder.neededBytes)).arg(size(folder.freeBytes))
     }
+    // What the person can do about a move that did not happen, by its kind
+    // (src/locations/foldermove.h); the engine's own words are the details.
+    function moveAdvice() {
+        switch (folder.failure) {
+        case "game-running":
+        case "install-running": return qsTr("Another Tavern window is using the game. Wait until it has finished, then try again.")
+        case "settings-inside": return qsTr("Tavern's settings file is inside the folder being moved. Keep it outside the folder, then try again.")
+        case "foreign-files": return qsTr("The folder also holds files that are not Tavern's. Move them out of it, then try again; Tavern moves only its own.")
+        case "not-tavern-folder": return qsTr("The folder at that place is not the one Tavern chose. Check where the Tavern folder is, then try again.")
+        case "unsafe-side":
+        case "mount-inside":
+        case "special-file":
+        case "foreign-owner": return qsTr("Something in the folder is not an ordinary file or folder of yours (a link, a mounted disk or another user's file). The details say which; take it out, then try again.")
+        case "target-is-mount": return qsTr("That place is a disk's own top folder. Choose a new folder inside it, then try again.")
+        case "temporary-folder": return qsTr("This window uses a folder given for this run only. Start Tavern without it to move the Tavern folder.")
+        case "unfinished-move": return qsTr("An earlier move has not finished. Connect the disks it used and start Tavern again.")
+        }
+        return qsTr("Everything stays where it was. Check that the disk is connected and has room, then try again.")
+    }
 
     readonly property var store: backend.settings
     // What the text fields show while they are being typed in, before they
@@ -353,7 +372,7 @@ Item {
                             }
                             ActionButton {
                                 objectName: "moveFolderButton"
-                                visible: !page.folder.custom && !page.folder.moving
+                                visible: !page.folder.custom && !page.folder.moving && !page.folder.temporary
                                 enabled: page.folder.moveAllowed
                                 text: qsTr("Move…")
                                 iconName: "folder"
@@ -364,8 +383,19 @@ Item {
                             objectName: "moveNotNow"
                             Layout.fillWidth: true
                             horizontalAlignment: Text.AlignLeft
-                            visible: !page.folder.custom && !page.folder.moving && !page.folder.moveAllowed
+                            visible: !page.folder.custom && !page.folder.moving && !page.folder.moveAllowed && !page.folder.temporary
                             text: qsTr("The folder can be moved while the game is closed and nothing is being installed or checked.")
+                            color: Ink.faint
+                            font.pixelSize: 12
+                            wrapMode: Text.Wrap
+                        }
+
+                        Label {
+                            objectName: "moveTemporary"
+                            Layout.fillWidth: true
+                            horizontalAlignment: Text.AlignLeft
+                            visible: !page.folder.custom && page.folder.temporary
+                            text: qsTr("This window uses a folder given with --folder for this run only, not the saved Tavern folder. Start Tavern without --folder to move the Tavern folder.")
                             color: Ink.faint
                             font.pixelSize: 12
                             wrapMode: Text.Wrap
@@ -459,15 +489,33 @@ Item {
                             font.pixelSize: 13
                             wrapMode: Text.Wrap
                         }
+                        Label {
+                            objectName: "moveKept"
+                            Layout.fillWidth: true
+                            horizontalAlignment: Text.AlignLeft
+                            visible: page.folder.moved && !page.folder.moving && page.folder.movedNote !== ""
+                            text: qsTr("Some files stayed in the old folder, because they changed or appeared after the copy was checked. The new folder has them as they were when copied:")
+                            color: Ink.muted
+                            font.pixelSize: 12
+                            wrapMode: Text.Wrap
+                        }
+                        Label {
+                            objectName: "moveKeptDetail"
+                            Layout.fillWidth: true
+                            horizontalAlignment: Text.AlignLeft
+                            visible: page.folder.moved && !page.folder.moving && page.folder.movedNote !== ""
+                            text: page.folder.movedNote
+                            color: Ink.faint
+                            font.pixelSize: 11
+                            wrapMode: Text.WrapAnywhere
+                        }
                         ErrorPanel {
                             objectName: "moveError"
                             Layout.fillWidth: true
                             visible: page.folder.failure !== "" && !page.folder.firstRun && !page.folder.moving
                             title: qsTr("The folder was not moved.")
                             message: page.folder.failureDetail
-                            advice: page.folder.failure === "game-running" || page.folder.failure === "install-running"
-                                    ? qsTr("Another Tavern window is using the game. Wait until it has finished, then try again.")
-                                    : qsTr("Everything stays where it was. Check that the disk is connected and has room, then try again.")
+                            advice: page.moveAdvice()
                             onDismissed: page.folder.dismissFailure()
                         }
                     }

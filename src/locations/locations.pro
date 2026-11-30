@@ -23,7 +23,8 @@ HEADERS += \
     $$PWD/places.h \
     $$PWD/resolver.h \
     $$PWD/savedlocations.h \
-    $$PWD/space.h
+    $$PWD/space.h \
+    $$PWD/treecopy.h
 
 SOURCES += \
     $$PWD/foldercheck.cpp \
@@ -31,4 +32,5 @@ SOURCES += \
     $$PWD/foldermove.cpp \
     $$PWD/places.cpp \
     $$PWD/resolver.cpp \
-    $$PWD/savedlocations.cpp
+    $$PWD/savedlocations.cpp \
+    $$PWD/treecopy.cpp

@@ -26,8 +26,8 @@ constexpr qint64 maxSettingsBytes = 1024 * 1024;
 
 const QStringList &locationKeys()
 {
-    static const QStringList keys{QStringLiteral("tavernFolder"), QStringLiteral("locations"), QStringLiteral("folderMove"),
-                                  QStringLiteral("storeFrom")};
+    static const QStringList keys{QStringLiteral("tavernFolder"), QStringLiteral("tavernFolderId"), QStringLiteral("locations"),
+                                  QStringLiteral("folderMove"), QStringLiteral("storeFrom"), QStringLiteral("storeMove")};
     return keys;
 }
 
@@ -67,15 +67,61 @@ Read readObject(const QString &path)
 
 } // namespace
 
+// A name of one component, as the staging directory's is.
+bool usableName(const QString &name)
+{
+    return !name.isEmpty() && !name.contains(QLatin1Char('/')) && name != QLatin1String(".") && name != QLatin1String("..")
+        && !name.contains(QChar(0));
+}
+
 QJsonObject MoveRecord::toJson() const
 {
-    return QJsonObject{{QStringLiteral("id"), id},
+    QJsonObject object{{QStringLiteral("id"), id},
                        {QStringLiteral("from"), from},
                        {QStringLiteral("to"), to},
                        {QStringLiteral("method"), method == Method::Rename ? QStringLiteral("rename") : QStringLiteral("copy")},
                        {QStringLiteral("createdTarget"), createdTarget},
                        {QStringLiteral("fromDevice"), QString::number(fromDevice)},
                        {QStringLiteral("fromInode"), QString::number(fromInode)}};
+    if (!staging.isEmpty())
+        object.insert(QStringLiteral("staging"), staging);
+    if (stagingDevice != 0 || stagingInode != 0) {
+        object.insert(QStringLiteral("stagingDevice"), QString::number(stagingDevice));
+        object.insert(QStringLiteral("stagingInode"), QString::number(stagingInode));
+    }
+    if (!manifest.isEmpty())
+        object.insert(QStringLiteral("manifest"), manifest);
+    return object;
+}
+
+QJsonObject StoreRecord::toJson() const
+{
+    QJsonObject object{{QStringLiteral("id"), id}, {QStringLiteral("staging"), staging}};
+    if (stagingDevice != 0 || stagingInode != 0) {
+        object.insert(QStringLiteral("stagingDevice"), QString::number(stagingDevice));
+        object.insert(QStringLiteral("stagingInode"), QString::number(stagingInode));
+    }
+    if (!manifest.isEmpty())
+        object.insert(QStringLiteral("manifest"), manifest);
+    return object;
+}
+
+std::optional<StoreRecord> StoreRecord::fromJson(const QJsonObject &object)
+{
+    StoreRecord record;
+    record.id = object.value(QStringLiteral("id")).toString();
+    record.staging = object.value(QStringLiteral("staging")).toString();
+    if (record.id.isEmpty() || !usableName(record.staging))
+        return std::nullopt;
+    bool deviceOk = true, inodeOk = true;
+    if (object.contains(QStringLiteral("stagingDevice"))) {
+        record.stagingDevice = object.value(QStringLiteral("stagingDevice")).toString().toULongLong(&deviceOk);
+        record.stagingInode = object.value(QStringLiteral("stagingInode")).toString().toULongLong(&inodeOk);
+    }
+    record.manifest = object.value(QStringLiteral("manifest")).toString();
+    if (!deviceOk || !inodeOk)
+        return std::nullopt;
+    return record;
 }
 
 std::optional<MoveRecord> MoveRecord::fromJson(const QJsonObject &object)
@@ -95,6 +141,17 @@ std::optional<MoveRecord> MoveRecord::fromJson(const QJsonObject &object)
     record.to = QDir::cleanPath(object.value(QStringLiteral("to")).toString());
     record.method = method == QLatin1String("rename") ? Method::Rename : Method::Copy;
     record.createdTarget = object.value(QStringLiteral("createdTarget")).toBool();
+    record.staging = object.value(QStringLiteral("staging")).toString();
+    if (!record.staging.isEmpty() && !usableName(record.staging))
+        return std::nullopt;
+    if (object.contains(QStringLiteral("stagingDevice"))) {
+        bool stagingDeviceOk = false, stagingInodeOk = false;
+        record.stagingDevice = object.value(QStringLiteral("stagingDevice")).toString().toULongLong(&stagingDeviceOk);
+        record.stagingInode = object.value(QStringLiteral("stagingInode")).toString().toULongLong(&stagingInodeOk);
+        if (!stagingDeviceOk || !stagingInodeOk)
+            return std::nullopt;
+    }
+    record.manifest = object.value(QStringLiteral("manifest")).toString();
     return record;
 }
 
@@ -123,6 +180,14 @@ Saved readSaved(const QString &settingsPath)
             return saved;
         }
         saved.storeFrom = QDir::cleanPath(object.value(QStringLiteral("storeFrom")).toString());
+    }
+    saved.folderId = object.value(QStringLiteral("tavernFolderId")).toString();
+    if (object.contains(QStringLiteral("storeMove"))) {
+        saved.storeMove = StoreRecord::fromJson(object.value(QStringLiteral("storeMove")).toObject());
+        if (!saved.storeMove) {
+            saved.unreadable = QStringLiteral("%1: \"storeMove\" cannot be read").arg(settingsPath);
+            return saved;
+        }
     }
     const QJsonObject paths = object.value(QStringLiteral("locations")).toObject();
     const auto take = [&](const char *key, QString &into) {
@@ -185,19 +250,120 @@ SettingsLock::~SettingsLock()
         ::close(m_fd);
 }
 
-QString editSettingsFile(const QString &settingsPath, const std::function<void(QJsonObject &)> &edit)
+namespace {
+
+QString systemText(int error)
 {
+    return QString::fromLocal8Bit(std::strerror(error));
+}
+
+// fsync(2) of an open directory, failing on purpose for the tests.
+int syncDirectoryFd(int fd)
+{
+    if (testing::failDirectorySyncs > 0) {
+        --testing::failDirectorySyncs;
+        errno = EIO;
+        return -1;
+    }
+    return ::fsync(fd);
+}
+
+} // namespace
+
+SettingsWrite writeFileChecked(const QString &path, const QByteArray &bytes, mode_t mode)
+{
+    SettingsWrite result;
+    result.state = SettingsWrite::State::Failed;
+    const QFileInfo info(path);
+    const QByteArray directory = QFile::encodeName(info.absolutePath());
+    const int dir = ::open(directory.constData(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (dir < 0) {
+        result.error = QStringLiteral("cannot open %1: %2").arg(info.absolutePath(), systemText(errno));
+        return result;
+    }
+    const QByteArray name = QFile::encodeName(info.fileName());
+    const QByteArray part = name + "." + QByteArray::number(::getpid()) + ".tavern-part";
+    const auto fail = [&](const QString &what, int error) {
+        ::unlinkat(dir, part.constData(), 0);
+        ::close(dir);
+        result.error = QStringLiteral("%1 %2: %3").arg(what, path, systemText(error));
+        return result;
+    };
+    const int fd = ::openat(dir, part.constData(), O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, mode);
+    if (fd < 0)
+        return fail(QStringLiteral("cannot write"), errno);
+    if (::fchmod(fd, mode) != 0) {
+        const int error = errno;
+        ::close(fd);
+        return fail(QStringLiteral("cannot write"), error);
+    }
+    for (qsizetype done = 0; done < bytes.size();) {
+        const ssize_t put = ::write(fd, bytes.constData() + done, std::size_t(bytes.size() - done));
+        if (put < 0 && errno == EINTR)
+            continue;
+        if (put <= 0) {
+            const int error = put < 0 ? errno : EIO;
+            ::close(fd);
+            return fail(QStringLiteral("cannot write"), error);
+        }
+        done += qsizetype(put);
+    }
+    if (::fsync(fd) != 0) {
+        const int error = errno;
+        ::close(fd);
+        return fail(QStringLiteral("cannot flush"), error);
+    }
+    ::close(fd);
+    if (::renameat(dir, part.constData(), dir, name.constData()) != 0)
+        return fail(QStringLiteral("cannot replace"), errno);
+    // In place from here on: only whether it is on the disk is open.
+    if (syncDirectoryFd(dir) != 0) {
+        result.state = SettingsWrite::State::Uncertain;
+        result.error = QStringLiteral("%1 was written, but its directory could not be flushed to the disk: %2").arg(path, systemText(errno));
+        ::close(dir);
+        return result;
+    }
+    ::close(dir);
+    result.state = SettingsWrite::State::Written;
+    return result;
+}
+
+bool syncSettingsDirectory(const QString &settingsPath, QString *error)
+{
+    const QString directory = QFileInfo(settingsPath).absolutePath();
+    const int dir = ::open(QFile::encodeName(directory).constData(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (dir < 0 || syncDirectoryFd(dir) != 0) {
+        *error = QStringLiteral("cannot flush %1: %2").arg(directory, systemText(errno));
+        if (dir >= 0)
+            ::close(dir);
+        return false;
+    }
+    ::close(dir);
+    return true;
+}
+
+SettingsWrite editSettingsChecked(const QString &settingsPath, const std::function<void(QJsonObject &)> &edit)
+{
+    SettingsWrite result;
+    result.state = SettingsWrite::State::Failed;
     Read read = readObject(settingsPath);
-    if (!read.unreadable.isEmpty())
-        return QStringLiteral("%1; Tavern leaves it as it is").arg(read.unreadable);
+    if (!read.unreadable.isEmpty()) {
+        result.error = QStringLiteral("%1; Tavern leaves it as it is").arg(read.unreadable);
+        return result;
+    }
     edit(read.object);
     const QString directory = QFileInfo(settingsPath).absolutePath();
-    if (!QDir().mkpath(directory))
-        return QStringLiteral("cannot create %1").arg(directory);
-    const QByteArray bytes = QJsonDocument(read.object).toJson(QJsonDocument::Indented);
-    const auto written = game::writeFileAtomically(
-        settingsPath, std::span(reinterpret_cast<const unsigned char *>(bytes.constData()), std::size_t(bytes.size())), 0600);
-    return written ? QString() : written.failure().message;
+    if (!QDir().mkpath(directory)) {
+        result.error = QStringLiteral("cannot create %1").arg(directory);
+        return result;
+    }
+    return writeFileChecked(settingsPath, QJsonDocument(read.object).toJson(QJsonDocument::Indented), 0600);
+}
+
+QString editSettingsFile(const QString &settingsPath, const std::function<void(QJsonObject &)> &edit)
+{
+    const SettingsWrite written = editSettingsChecked(settingsPath, edit);
+    return written.written() ? QString() : written.error;
 }
 
 QString editSettingsLocked(const QString &settingsPath, const std::function<void(QJsonObject &)> &edit)

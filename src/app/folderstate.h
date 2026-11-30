@@ -27,6 +27,9 @@ class FolderState : public QObject {
     // The settings name separate places (the shape before task 70).
     Q_PROPERTY(bool custom READ custom NOTIFY changed)
     Q_PROPERTY(QString current READ current NOTIFY changed)
+    // The folder shown was given with --folder for this run only: it is
+    // not the saved one and is not moved from the window (third review T10).
+    Q_PROPERTY(bool temporary READ temporary NOTIFY changed)
     Q_PROPERTY(QString proposed READ proposed NOTIFY changed)
 
     // The folder being looked at, for a first choice or for a move.
@@ -64,6 +67,9 @@ class FolderState : public QObject {
     Q_PROPERTY(QString failureDetail READ failureDetail NOTIFY changed)
     // The last move ended well (cleared when another starts).
     Q_PROPERTY(bool moved READ moved NOTIFY changed)
+    // What that move left in the old folder (files that changed or came in
+    // after the copy was checked), in the engine's words; empty when nothing.
+    Q_PROPERTY(QString movedNote READ movedNote NOTIFY changed)
 
 public:
     enum class Purpose { Choose, Move };
@@ -110,6 +116,7 @@ public:
     bool firstRun() const { return m_firstRun; }
     bool custom() const { return m_custom; }
     QString current() const { return m_current; }
+    bool temporary() const { return m_temporary; }
     QString proposed() const { return m_proposed; }
     Purpose purpose() const { return m_purpose; }
     QString candidate() const { return m_candidate; }
@@ -131,10 +138,11 @@ public:
     double moveDone() const { return m_moveDone; }
     double moveTotal() const { return m_moveTotal; }
     bool moveCopies() const { return m_moveCopies; }
-    bool moveAllowed() const { return m_moveAllowed && !m_moving; }
+    bool moveAllowed() const { return m_moveAllowed && !m_moving && !m_temporary; }
     QString failure() const { return m_failure; }
     QString failureDetail() const { return m_failureDetail; }
     bool moved() const { return m_moved; }
+    QString movedNote() const { return m_movedNote; }
 
     // The window's requests.
     Q_INVOKABLE void consider(const QString &path, tavern::app::FolderState::Purpose purpose);
@@ -153,6 +161,7 @@ public:
         bool custom = false;
         QString current;
         QString proposed;
+        bool temporary = false;
     };
     void setWhere(const Where &where);
     struct Found {
@@ -179,7 +188,7 @@ public:
     void setMoveProgress(MoveStage stage, double done, double total);
     void setMoveAllowed(bool allowed);
     void setFailure(const QString &kind, const QString &detail);
-    void setMoved(bool moved);
+    void setMoved(bool moved, const QString &note = {});
 
 signals:
     void changed();
@@ -190,6 +199,7 @@ private:
     bool m_custom = false;
     QString m_current;
     QString m_proposed;
+    bool m_temporary = false;
     Purpose m_purpose = Purpose::Choose;
     QString m_candidate;
     QString m_candidatePath;
@@ -214,6 +224,7 @@ private:
     QString m_failure;
     QString m_failureDetail;
     bool m_moved = false;
+    QString m_movedNote;
 };
 
 } // namespace tavern::app

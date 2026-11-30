@@ -1937,7 +1937,7 @@ private slots:
         QFETCH(bool, smallest);
         QFETCH(bool, save);
         const QJsonArray states = readJson(sourceRoot + "/tests/app/states.json").value("states").toArray();
-        QCOMPARE(states.size(), 52);
+        QCOMPARE(states.size(), 55);
 
         Fixture fixture(language, accent);
         QVERIFY(fixture.load());

@@ -90,6 +90,7 @@ void FolderState::setWhere(const Where &where)
     m_custom = where.custom;
     m_current = where.current;
     m_proposed = where.proposed;
+    m_temporary = where.temporary;
     emit changed();
 }
 
@@ -165,9 +166,10 @@ void FolderState::setFailure(const QString &kind, const QString &detail)
     emit changed();
 }
 
-void FolderState::setMoved(bool moved)
+void FolderState::setMoved(bool moved, const QString &note)
 {
     m_moved = moved;
+    m_movedNote = moved ? note : QString();
     if (moved) {
         m_candidate.clear();
         m_candidatePath.clear();

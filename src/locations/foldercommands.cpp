@@ -14,6 +14,7 @@
 #include <QJsonObject>
 #include <QSocketNotifier>
 
+#include <atomic>
 #include <csignal>
 #include <memory>
 
@@ -44,9 +45,14 @@ std::function<void(QStringView)> crashInjection()
 // as tavern install does); a second one ends the process at once, which a
 // move survives (the next start recovers it).
 int stopPipe[2] = {-1, -1};
+// Also seen by the copy between its chunks (foldermove.h MoveRequest::stop):
+// a lock-free atomic is safe to set from a signal handler.
+std::atomic<bool> stopAsked{false};
+static_assert(std::atomic<bool>::is_always_lock_free);
 
 extern "C" void onFolderStop(int)
 {
+    stopAsked.store(true);
     const char byte = 1;
     [[maybe_unused]] const ssize_t written = ::write(stopPipe[1], &byte, 1);
 }
@@ -218,6 +224,12 @@ int set(const CommandContext &context, const FolderOptions &options)
     }
     QJsonObject json{{QStringLiteral("folder"), outcome.folder}, {QStringLiteral("keptEarlier"), outcome.keptEarlier}};
     QString text = QStringLiteral("Tavern folder: %1%2\n").arg(outcome.folder, outcome.keptEarlier ? QStringLiteral(" (the earlier install stays in use)") : QString());
+    if (!outcome.foreign.isEmpty()) {
+        json.insert(QStringLiteral("foreign"), QJsonArray::fromStringList(outcome.foreign));
+        text += QStringLiteral("  note: %1 also holds %2, which is not Tavern's and stays where it is; a move of the folder asks you to "
+                               "take it out first\n")
+                    .arg(outcome.folder, outcome.foreign.join(QStringLiteral(", ")));
+    }
     if (!outcome.error.isEmpty()) {
         json.insert(QStringLiteral("problem"), outcome.error);
         text += QStringLiteral("  note: %1\n").arg(outcome.error);
@@ -233,6 +245,8 @@ int move(const CommandContext &context, const FolderOptions &options)
     request.settingsPath = options.settings.isEmpty() ? defaultSettingsPath() : absolutePath(options.settings);
     request.to = options.move;
     request.cancel = &token;
+    stopAsked.store(false);
+    request.stop = &stopAsked;
     request.checkpoint = crashInjection();
     QElapsedTimer clock;
     clock.start();

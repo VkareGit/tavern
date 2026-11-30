@@ -27,10 +27,13 @@
 //   inside-current   (a move) a folder inside the one Tavern uses now
 //   contains-current (a move) a folder that holds the one Tavern uses now
 //   not-a-directory  a file, or something else that is not a folder
-//   foreign          (a choice) a folder that holds files and is not a
-//                    Tavern folder (places.h lookInto); an empty folder, a
-//                    folder not there yet, a Tavern folder, or one holding
-//                    nothing but Tavern's own names is fine
+//   foreign          (a choice) a folder that holds anything and shows no
+//                    evidence of being a Tavern folder (places.h lookInto:
+//                    its marker, an install's state, a store's marker or a
+//                    saved login; a directory that merely has one of
+//                    Tavern's names is none); an empty folder, a folder not
+//                    there yet or a Tavern folder is fine, and other entries
+//                    of a Tavern folder are named in `foreign`
 //   not-empty        (a move) the target holds anything at all
 //   not-writable     a probe directory cannot be made in the folder (or,
 //                    when the folder is not there yet, in the nearest
@@ -128,6 +131,8 @@ struct FolderCheck {
     // A Tavern folder already (places.h lookInto), and one with a game.
     bool tavernFolder = false;
     bool holdsGame = false;
+    // A Tavern folder's entries that are not Tavern's (left where they are).
+    QStringList foreign;
     // Free bytes where the folder is or will be; -1 when unknown.
     qint64 freeBytes = -1;
     // What must fit: the game (0 when the folder already holds one, or a

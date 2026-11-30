@@ -54,7 +54,9 @@
 
 #include <csignal>
 #include <cstdio>
+#include <fcntl.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 using namespace tavern;
 using namespace tavern::test;
@@ -1393,6 +1395,154 @@ private slots:
         QVERIFY(!QFileInfo::exists(first));
         QTRY_COMPARE_WITH_TIMEOUT(backend->installState(), Backend::InstallState::Installed, 10000);
         QCOMPARE(state.current(), locations::shownPath(second));
+    }
+
+    // T10 (doc-15): a window started with --folder shows that folder for
+    // this run only; it offers no move, and nothing moves the saved one.
+    void aFolderGivenForOneRunIsNotMoved()
+    {
+        World world;
+        const FakeHome home(world.root.path());
+        const QString saved = world.root.filePath("disk/Saved");
+        const QString given = world.root.filePath("disk/Given");
+        const QString target = world.root.filePath("disk/Target");
+        QVERIFY(locations::chooseFolder(locations::defaultSettingsPath(), saved, true).ok);
+        QVERIFY(QDir().mkpath(given));
+        QCOMPARE(locations::writeMarker(given), QString());
+        RealBackend::Options options = folderOptions(world);
+        options.folder = given;
+        auto backend = std::make_unique<RealBackend>(std::move(options));
+        backend->begin();
+        app::FolderState &state = *backend->folder();
+        QTRY_COMPARE_WITH_TIMEOUT(backend->installState(), Backend::InstallState::NotInstalled, 10000);
+        QCOMPARE(state.current(), given);
+        QTest::qWait(300);
+        QVERIFY(!state.moveAllowed());
+        state.consider(target, app::FolderState::Purpose::Move);
+        QTRY_VERIFY(state.checkState() != app::FolderState::CheckState::Checking);
+        state.move();
+        QTest::qWait(1000);
+        QVERIFY(QFileInfo(saved + "/.tavern-folder").isFile());
+        QVERIFY(QFileInfo(given + "/.tavern-folder").isFile());
+        QVERIFY(!QFileInfo::exists(target));
+        QCOMPARE(QJsonDocument::fromJson(readFile(locations::defaultSettingsPath())).object().value("tavernFolder").toString(), saved);
+        QCOMPARE(state.current(), given);
+    }
+
+    // T12 (doc-15): another Tavern moves the folder while this window is
+    // open. The window follows it (its poll sees the settings), and an
+    // install started before it noticed goes to the new place, never
+    // bringing the old folder back empty.
+    void aFolderMovedByAnotherTavernIsFollowed_data()
+    {
+        QTest::addColumn<bool>("waitForThePoll");
+        QTest::newRow("seen by the poll") << true;
+        QTest::newRow("found by the install") << false;
+    }
+
+    void aFolderMovedByAnotherTavernIsFollowed()
+    {
+        QFETCH(bool, waitForThePoll);
+        World world;
+        const FakeHome home(world.root.path());
+        const QString first = world.root.filePath("disk/First");
+        const QString second = world.root.filePath("disk/Second");
+        QVERIFY(locations::chooseFolder(locations::defaultSettingsPath(), first, true).ok);
+        RealBackend::Options options = folderOptions(world);
+        if (!waitForThePoll)
+            options.pollMs = 3600000;
+        auto backend = std::make_unique<RealBackend>(std::move(options));
+        backend->begin();
+        app::FolderState &state = *backend->folder();
+        QTRY_COMPARE_WITH_TIMEOUT(backend->installState(), Backend::InstallState::NotInstalled, 10000);
+        QCOMPARE(state.current(), first);
+        locations::MoveRequest request;
+        request.settingsPath = locations::defaultSettingsPath();
+        request.to = second;
+        const locations::MoveOutcome moved = locations::moveFolder(request);
+        QVERIFY2(moved.ok, qPrintable(moved.error));
+        QVERIFY(!QFileInfo::exists(first));
+        if (waitForThePoll)
+            QTRY_COMPARE_WITH_TIMEOUT(state.current(), second, 5000);
+        QVERIFY(backend->run(Backend::Action::Install));
+        QTRY_COMPARE_WITH_TIMEOUT(backend->installState(), Backend::InstallState::Installed, 20000);
+        QVERIFY(QFileInfo(second + "/hearthstone/.tavern/install.json").isFile());
+        QVERIFY2(!QFileInfo::exists(first), "the old folder came back");
+        QCOMPARE(backend->locations().gameDirectory, second + "/hearthstone");
+        QCOMPARE(state.current(), second);
+    }
+
+    // T26 (doc-15): the window's Cancel reaches a copy that is running,
+    // also in the middle of one large file, and so does closing the window.
+    void cancellingTheWindowsMoveStopsTheCopy_data()
+    {
+        QTest::addColumn<bool>("close");
+        QTest::newRow("the cancel button") << false;
+        QTest::newRow("closing the window") << true;
+    }
+
+    void cancellingTheWindowsMoveStopsTheCopy()
+    {
+        QFETCH(bool, close);
+        World world;
+        const FakeHome home(world.root.path());
+        QTemporaryDir shm(QStringLiteral("/dev/shm/tavern-window-move-XXXXXX"));
+        QVERIFY(shm.isValid());
+        const QString first = shm.path() + "/Tavern";
+        const QString second = world.root.filePath("disk/Tavern");
+        QVERIFY(locations::chooseFolder(locations::defaultSettingsPath(), first, true).ok);
+        // A copy that takes seconds: many small files (each a step of the
+        // copy loop) and one large file (sparse, so it costs no memory where
+        // it is), which a cancel must also stop in the middle of.
+        QVERIFY(QDir().mkpath(first + "/game-home"));
+        {
+            QFile big(first + "/game-home/big.bin");
+            QVERIFY(big.open(QIODevice::WriteOnly));
+            QVERIFY(big.resize(qint64(768) << 20));
+        }
+        for (int d = 0; d < 80; ++d) {
+            const QByteArray directory = QFile::encodeName(first + QStringLiteral("/game-home/Cache/%1").arg(d));
+            QVERIFY(QDir().mkpath(QFile::decodeName(directory)));
+            for (int f = 0; f < 1000; ++f) {
+                const QByteArray name = directory + "/" + QByteArray::number(f);
+                const int fd = ::open(name.constData(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+                QVERIFY(fd >= 0 && ::write(fd, "x", 1) == 1);
+                ::close(fd);
+            }
+        }
+        auto backend = std::make_unique<RealBackend>(folderOptions(world));
+        backend->begin();
+        app::FolderState &state = *backend->folder();
+        QTRY_COMPARE_WITH_TIMEOUT(backend->installState(), Backend::InstallState::NotInstalled, 10000);
+        state.consider(second, app::FolderState::Purpose::Move);
+        QTRY_COMPARE(state.checkState(), app::FolderState::CheckState::Ready);
+        bool asked = false;
+        QElapsedTimer clock;
+        connect(&state, &app::FolderState::changed, this, [&] {
+            if (!asked && state.moving() && state.moveStage() == app::FolderState::MoveStage::Copying) {
+                asked = true;
+                clock.start();
+                if (!close)
+                    state.cancelMove();
+            }
+        });
+        state.move();
+        QTRY_VERIFY_WITH_TIMEOUT(asked, 20000);
+        if (close) {
+            backend.reset();
+        } else {
+            QTRY_VERIFY_WITH_TIMEOUT(!state.moving(), 20000);
+            QVERIFY(!state.moved());
+            QCOMPARE(state.failure(), QString());
+        }
+        const qint64 ended = clock.elapsed();
+        qInfo() << "the move ended" << ended << "ms after the request";
+        // Not the whole copy first: a step of it, then the clean-up.
+        QVERIFY2(ended < 1500, qPrintable(QString::number(ended)));
+        QCOMPARE(QJsonDocument::fromJson(readFile(locations::defaultSettingsPath())).object().value("tavernFolder").toString(), first);
+        QCOMPARE(QFileInfo(first + "/game-home/big.bin").size(), qint64(768) << 20);
+        QVERIFY(!QFileInfo::exists(second));
+        QCOMPARE(QDir(world.root.filePath("disk")).entryList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot), QStringList());
     }
 
     // Default places follow XDG (task 70: one Tavern folder, proposed in

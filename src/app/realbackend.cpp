@@ -246,6 +246,8 @@ QStringList screenArguments(const SettingsValues &values)
 // the engine thread never reads the backend's members.
 struct RealBackend::EngineSetup {
     Locations locations;
+    // What the window was started with, to ask the resolver again.
+    locations::Overrides given;
     SettingsValues values;
     QList<QUrl> patchService;
     QList<QUrl> cdnMirrors;
@@ -378,6 +380,9 @@ RealBackend::~RealBackend()
     // waited for: quitting a thread under the engine would end its event
     // loops early. The version check ends at once (askVersion).
     cancelEngine();
+    // A folder copy sees this between its chunks (T26).
+    if (m_folderStop)
+        m_folderStop->store(true);
     if (m_login)
         m_login->cancel();
     while (m_engineJobs.load() > 0 || m_fileJobs.load() > 0)
@@ -534,6 +539,7 @@ RealBackend::EngineSetup RealBackend::setup() const
 {
     EngineSetup setup;
     setup.locations = m_locations;
+    setup.given = overrides();
     setup.values = settings()->values();
     setup.patchService = m_options.patchService;
     setup.cdnMirrors = m_options.cdnMirrors;
@@ -574,6 +580,57 @@ RealBackend::Where locate(const locations::Overrides &overrides)
     if (!where.layout.chosen())
         where.found = locations::findEarlierInstall();
     return where;
+}
+
+bool samePlaces(const Locations &a, const locations::Places &b)
+{
+    return a.gameDirectory == b.gameDirectory && a.gameHome == b.gameHome && a.store == b.store;
+}
+
+void takePlaces(Locations &into, const locations::Layout &layout)
+{
+    into.gameDirectory = layout.places.gameDirectory;
+    into.gameHome = layout.places.gameHome;
+    into.store = layout.places.store;
+    into.standIns = layout.standIns;
+}
+
+// On the engine thread, before an operation that may write the game
+// directory or make its parent: the game directory's lock of the places the
+// settings name now. A folder another Tavern moved since the window last
+// looked (third review T12) is followed: `places` are updated (and
+// `changed` set), and the lock is taken there. The settings are read under
+// the lock, so a move cannot slip in between (a move holds the same lock).
+// When the lock cannot be taken, `failure` says why and the caller goes on
+// as before (the operation takes the lock itself and says the same).
+std::optional<launch::InstallLock> lockCurrentPlaces(Locations &places, const locations::Overrides &given, launch::LockPurpose purpose,
+                                                     const QString &command, bool &changed, std::optional<launch::LaunchFailure> &failure)
+{
+    for (int round = 0; round < 4; ++round) {
+        // An interrupted move is put right by the resolver first, without
+        // the lock (its recovery takes it).
+        const locations::Layout before = locations::resolve(given, locations::NeedAll);
+        if (before.chosen() && !samePlaces(places, before.places)) {
+            takePlaces(places, before);
+            changed = true;
+        }
+        auto lock = launch::InstallLock::acquire(QDir::cleanPath(QDir(places.gameDirectory).absolutePath()), purpose, command);
+        // Again with the lock held: a move that ended meanwhile shows here.
+        // (A journal still kept cannot be recovered now, this lock being
+        // held; the resolver then answers "moving" and the places stay.)
+        const locations::Layout now = locations::resolve(given, locations::NeedAll);
+        if (now.chosen() && !samePlaces(places, now.places)) {
+            takePlaces(places, now);
+            changed = true;
+            continue;
+        }
+        if (!lock) {
+            failure = lock.failure();
+            return std::nullopt;
+        }
+        return std::move(lock).value();
+    }
+    return std::nullopt;
 }
 
 FolderState::Finding windowFinding(locations::Finding finding)
@@ -652,6 +709,8 @@ void RealBackend::applyWhere(const Where &where)
                     : m_located                      ? locations::shownPath(m_layout.places.gameDirectory)
                                                      : QString();
     shown.proposed = locations::shownPath(locations::defaultFolder());
+    // --folder: shown for this run only, and not moved from here (T10).
+    shown.temporary = !m_options.folder.isEmpty() && m_layout.source == Source::Folder;
     folder()->setWhere(shown);
     folder()->setFound(FolderState::Found{m_found.game || m_found.token, locations::shownPath(m_found.folder), m_found.version,
                                           m_found.token});
@@ -771,12 +830,23 @@ void RealBackend::runInstall(bool thenPlay)
     setInstallState(InstallState::Installing);
     setProgress({});
     const EngineSetup s = setup();
-    postEngine([this, s, thenPlay](const CancelToken &token) {
+    postEngine([this, given = s, thenPlay](const CancelToken &token) {
+        EngineSetup s = given;
         // The build this install fetches is named by the patch service from
         // here on: newer than any answer asked before.
         const quint64 asked = observe();
+        // Where the settings say now, under the lock (T12).
+        bool moved = false;
+        std::optional<launch::LaunchFailure> refused;
+        std::optional<launch::InstallLock> held = lockCurrentPlaces(s.locations, s.given, launch::LockPurpose::Install,
+                                                                     QStringLiteral("tavern install"), moved, refused);
+        if (moved) {
+            const Where where = locate(s.given);
+            toWindow([this, where] { applyWhere(where); });
+        }
         install::InstallSettings settings = s.install();
         settings.cancel = &token;
+        settings.lockHeld = held.has_value();
         ProgressMeter meter([this](const Progress &progress) { toWindow([this, progress] { setProgress(progress); }); });
         settings.onEvent = [&meter](const install::InstallEvent &event) {
             if (!event.tick && !event.message.isEmpty())
@@ -827,7 +897,16 @@ void RealBackend::startVerify()
     setInstallState(InstallState::Verifying);
     setProgress({});
     const EngineSetup s = setup();
-    postEngine([this, s](const CancelToken &token) {
+    postEngine([this, given = s](const CancelToken &token) {
+        EngineSetup s = given;
+        // Where the settings say now (T12); a repair takes the lock itself
+        // and makes nothing above the game directory.
+        const locations::Layout now = locations::resolve(s.given, locations::NeedAll);
+        if (now.chosen() && !samePlaces(s.locations, now.places)) {
+            takePlaces(s.locations, now);
+            const Where where = locate(s.given);
+            toWindow([this, where] { applyWhere(where); });
+        }
         install::VerifySettings settings;
         settings.install = s.install();
         settings.install.cancel = &token;
@@ -892,20 +971,30 @@ void RealBackend::playChecked(const std::optional<Error> &versionError)
 void RealBackend::startLaunchPrep()
 {
     const EngineSetup s = setup();
-    postEngine([this, s](const CancelToken &) {
+    postEngine([this, given = s](const CancelToken &) {
+        EngineSetup s = given;
         auto prepared = std::make_shared<Prepared>();
         const auto send = [this, prepared] { toWindow([this, prepared] { launchPrepared(prepared); }); };
-        const QString gameDir = QDir::cleanPath(QDir(s.locations.gameDirectory).absolutePath());
         // Held from here to the end of the game, so nothing installs,
         // repairs or self-tests the folder under it and the options file
-        // is written only while the game is not running.
-        auto lock = launch::InstallLock::acquire(gameDir, launch::LockPurpose::Play, QStringLiteral("tavern (window)"));
+        // is written only while the game is not running; taken where the
+        // settings say now (T12).
+        bool moved = false;
+        std::optional<launch::LaunchFailure> refused;
+        auto lock = lockCurrentPlaces(s.locations, s.given, launch::LockPurpose::Play, QStringLiteral("tavern (window)"), moved, refused);
+        if (moved) {
+            const Where where = locate(s.given);
+            toWindow([this, where] { applyWhere(where); });
+        }
+        const QString gameDir = QDir::cleanPath(QDir(s.locations.gameDirectory).absolutePath());
         if (!lock) {
-            prepared->errorKind = windowKind(lock.failure().kind, lock.failure().message);
-            prepared->error = withAction(lock.failure());
+            const launch::LaunchFailure failure = refused.value_or(launch::LaunchFailure{launch::LaunchError::FileError,
+                                                                                        QStringLiteral("the Tavern folder keeps changing; try again"), {}});
+            prepared->errorKind = windowKind(failure.kind, failure.message);
+            prepared->error = withAction(failure);
             return send();
         }
-        prepared->lock = std::make_shared<launch::InstallLock>(std::move(lock).value());
+        prepared->lock = std::make_shared<launch::InstallLock>(std::move(*lock));
         const launch::PreflightReport report = launch::checkLaunchable(gameDir, launch::LaunchPurpose::Play);
         if (!report.launchable()) {
             QStringList lines;
@@ -1040,15 +1129,38 @@ void RealBackend::poll()
         return;
     m_pollInFlight = true;
     const QString gameDir = m_locations.gameDirectory;
-    postFile([this, gameDir] {
+    const bool followsSettings = m_layout.source == locations::Source::Folder && m_options.folder.isEmpty();
+    const QString shown = m_layout.folder;
+    const QString settingsPath = m_settingsPath;
+    const locations::Overrides given = overrides();
+    postFile([this, gameDir, followsSettings, shown, settingsPath, given] {
+        // A folder another Tavern moved meanwhile (`tavern folder --move`):
+        // the settings name it now, and the window follows (T12).
+        std::optional<Where> where;
+        if (followsSettings) {
+            const locations::Saved saved = locations::readSaved(settingsPath);
+            if (saved.unreadable.isEmpty() && !saved.move && saved.storeFrom.isEmpty() && !saved.folder.isEmpty() && saved.folder != shown)
+                where = locate(given);
+        }
         const quint64 seen = observe();
-        const bool token = game::tokenFilePresent(gameDir);
-        const auto holder = launch::currentLockHolder(gameDir);
-        toWindow([this, token, holder, seen] {
+        const bool token = game::tokenFilePresent(where ? where->layout.places.gameDirectory : gameDir);
+        const auto holder = launch::currentLockHolder(where ? where->layout.places.gameDirectory : gameDir);
+        toWindow([this, token, holder, seen, where] {
             m_pollInFlight = false;
+            if (where && !folder()->moving() && m_engineJobs.load() == 0)
+                applyWhere(*where);
             pollAnswered(token, holder, seen);
         });
     });
+}
+
+void RealBackend::followSettingsNow()
+{
+    if (m_layout.source != locations::Source::Folder || !m_options.folder.isEmpty() || m_layout.derivedFromOldShape)
+        return;
+    const locations::Saved saved = locations::readSaved(m_settingsPath);
+    if (saved.unreadable.isEmpty() && !saved.move && !saved.folder.isEmpty() && saved.folder != m_layout.folder)
+        applyWhere(locate(overrides()));
 }
 
 void RealBackend::forgetForeignGame()
@@ -1119,7 +1231,9 @@ void RealBackend::logIn()
     // before or during the first install ("You can log in while the
     // download runs") needs only the directory that will hold the game
     // directory; the game directory itself is left to the installer
-    // (DRAFT-43), which links the token into it.
+    // (DRAFT-43), which links the token into it. Where the settings say now:
+    // a folder moved by another Tavern is not made again empty (T12).
+    followSettingsNow();
     QDir().mkpath(QFileInfo(QDir::cleanPath(QDir(m_locations.gameDirectory).absolutePath())).absolutePath());
     setLoginState(LoginState::LoggingIn);
     m_login->setProfile(profile());
@@ -1151,6 +1265,7 @@ void RealBackend::loginFinished(const LoginOutcome &outcome)
 
 void RealBackend::logOut()
 {
+    followSettingsNow();
     const QString gameDir = m_locations.gameDirectory;
     postFile([this, gameDir] {
         // Only a login Tavern saved, in a directory it recognises (DRAFT-41).
@@ -1249,11 +1364,24 @@ void RealBackend::keepEarlierInstall()
 
 void RealBackend::moveFolder(const QString &path)
 {
+    // A folder given with --folder is this run's only; the saved one is not
+    // the one shown, and neither is moved from here (T10).
+    if (!m_options.folder.isEmpty()) {
+        folder()->setFailure(QStringLiteral("temporary-folder"),
+                             QStringLiteral("this window was started with --folder %1, which is used for this run only; start Tavern "
+                                            "without --folder to move the Tavern folder")
+                                 .arg(m_options.folder));
+        return;
+    }
     runFolderJob({}, false, locations::absolutePath(path));
 }
 
 void RealBackend::cancelFolderMove()
 {
+    // Straight to the copy, which looks at it between its chunks (T26);
+    // the job's token too, for the steps around the copy.
+    if (m_folderStop)
+        m_folderStop->store(true);
     cancelEngine();
 }
 
@@ -1264,8 +1392,12 @@ void RealBackend::runFolderJob(const QString &chosen, bool keepFound, const QStr
     folder()->setMoving(true, false);
     const QString settingsPath = m_settingsPath;
     const locations::Overrides given = overrides();
-    postEngine([this, chosen, moveTo, settingsPath, given](const CancelToken &token) {
-        QString kind, error;
+    // The folder shown and confirmed is the one moved (T10).
+    const QString shown = m_layout.source == locations::Source::Folder ? m_layout.folder : QString();
+    m_folderStop = std::make_shared<std::atomic<bool>>(false);
+    const std::shared_ptr<std::atomic<bool>> stop = m_folderStop;
+    postEngine([this, chosen, moveTo, settingsPath, given, shown, stop](const CancelToken &token) {
+        QString kind, error, note;
         bool moved = false;
         if (!chosen.isEmpty()) {
             const locations::ChoiceOutcome outcome = locations::chooseFolder(settingsPath, chosen, true);
@@ -1282,6 +1414,9 @@ void RealBackend::runFolderJob(const QString &chosen, bool keepFound, const QStr
             request.to = moveTo;
             request.command = QStringLiteral("tavern (window)");
             request.cancel = &token;
+            request.stop = stop.get();
+            if (chosen.isEmpty())
+                request.expectedFrom = shown;
             QElapsedTimer clock;
             clock.start();
             qint64 last = -1000;
@@ -1308,17 +1443,18 @@ void RealBackend::runFolderJob(const QString &chosen, bool keepFound, const QStr
                 error = outcome.error;
             } else {
                 moved = true;
+                note = outcome.error;
                 if (!outcome.error.isEmpty())
                     qInfo().noquote() << "folder:" << outcome.error;
             }
         }
         const Where where = locate(given);
-        toWindow([this, kind, error, moved, where] {
+        toWindow([this, kind, error, moved, note, where] {
             folder()->setMoving(false, false);
             if (!kind.isEmpty() && kind != QLatin1String("cancelled"))
                 folder()->setFailure(kind, error);
             if (moved)
-                folder()->setMoved(true);
+                folder()->setMoved(true, note);
             applyWhere(where);
         });
     });

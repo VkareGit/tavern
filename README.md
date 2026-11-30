@@ -102,16 +102,27 @@ cannot use it: too little room for the game (about 14 GB, the game plus the
 download while it runs; it warns when only the download's share is missing
 and lets you go on), no permission to write, your home folder itself or `/`,
 a folder that holds your home, a folder inside the game or the store, a folder
-with other files in it, a path that leads through a link to somewhere else
+with other files in it (a folder is taken as an earlier Tavern folder only on
+Tavern's own marks: its marker, an install's state, the store's marker or the
+saved login, not because it has a folder named `hearthstone`, `game-home` or
+`store`), a path that leads through a link to somewhere else
 (it shows the real place), or a disk that cannot hold hard links or symbolic
 links (FAT and exFAT sticks), which updates and the login need.
 
 The Settings page moves the folder later (`tavern folder --move DIR` does the
 same): on the same disk it is one rename; to another disk Tavern copies
-everything, compares the copy, and only then switches over and removes the
-old folder. Until the switch the old folder stays complete, and a Tavern
-stopped at any moment finishes or undoes the move the next time it starts.
-The game is never downloaded again for a move, and it cannot run during one.
+everything into a private folder of its own beside the new place, with each
+file's permissions, access lists and times, reads the copy back and compares
+it, puts it under the new name, and only then switches over and removes from
+the old folder exactly what was copied, and only while it is unchanged: a file
+that changed or appeared after the check stays there and is named. The old
+folder stays complete until the copy is in use, and a Tavern stopped at any
+moment finishes or undoes the move the next time it starts; while the new
+place cannot be reached (a disk that is not connected) nothing is removed.
+A move refuses a folder that holds files that are not Tavern's, a link or a
+mounted disk inside it, and a settings file kept inside it. The game is never
+downloaded again for a move, and it cannot run during one. A window started
+with `--folder DIR` shows that folder for the one run and does not move it.
 
 An install from before the Tavern folder (the game in
 `~/.local/share/tavern/hearthstone`, the store in `~/.cache/tavern/store`) is
