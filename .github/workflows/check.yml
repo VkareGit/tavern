@@ -1,0 +1,68 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The gate on every push and pull request. Each step is a thin call into a
+# script that also runs locally: packaging/ci/try-gate runs the "gate" job's
+# recipe in Arch's bootstrap system, without the service.
+#
+# gate: the whole bin/check on Arch Linux (the system Tavern is developed
+#   on, with a current Qt 6 and Qt WebEngine; Ubuntu's hosted runners carry
+#   Qt 6.4, older than the 6.8 the code needs), in the archlinux:base-devel
+#   image pinned by digest (Docker Hub, library/archlinux, tag
+#   base-devel-20261122.0.629543), as root only to install packages
+#   (packaging/ci/gate-in-arch install), then as an ordinary user. The game
+#   start (GAME_TEST) is not run: it needs a copy of the game.
+# workflows: actionlint on these files (tools/get-tool actionlint, pinned).
+#
+# Actions are pinned by commit, with the version in a comment
+# (https://docs.github.com/en/actions/security-for-github-actions/security-guides/security-hardening-for-github-actions#using-third-party-actions).
+name: check
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  gate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    container:
+      image: archlinux:base-devel-20261122.0.629543@sha256:949ecb1661609ab7e8f6854ba03efd62792e7a796313738e94b040c095c20d91
+      # LeakSanitizer (the sanitize stage) stops the process it checks with
+      # ptrace.
+      options: --cap-add SYS_PTRACE
+    steps:
+      # git before the checkout, so it is a real clone: the reuse stage asks
+      # git which files are ignored.
+      - name: git
+        run: pacman -Syu --noconfirm --needed git
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the gate's packages
+        run: packaging/ci/gate-in-arch install
+      - name: bin/check
+        run: |
+          chown -R builder:builder "$GITHUB_WORKSPACE"
+          runuser -u builder -- packaging/ci/gate-in-arch run
+      - name: Keep the gate's logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: check-logs
+          path: build/check-ci/logs
+          if-no-files-found: ignore
+
+  workflows:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: actionlint
+        run: |
+          tools/get-tool actionlint
+          build/tools/actionlint/actionlint -color

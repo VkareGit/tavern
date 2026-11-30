@@ -1,0 +1,50 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+# Changelog
+
+Every release of Tavern and what it brings. The form follows
+[Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/) and the
+numbers follow [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
+`bin/release` takes a release's notes from its section here, so a release
+cannot be made before its section exists.
+
+## Unreleased
+
+## 0.1.0 - 2026-11-30
+
+The first release.
+
+### Added
+
+- Installs Hearthstone on Linux straight from Blizzard's servers, without
+  the Battle.net client and without a Windows compatibility layer: it reads
+  Blizzard's version service, the game's file tables and its content
+  archives, and checks every file against Blizzard's own checksums.
+- Updates download only the files that changed. An install or update is
+  one transaction: stopped at any moment, the game folder holds either the
+  previous or the new build, and the next run goes on from where it
+  stopped.
+- `tavern verify` (and `--deep`) finds damaged or missing files and repairs
+  them, with progress while files are checked.
+- Downloads that go silent or trickle are dropped and tried on another
+  server, broken downloads resume from the byte they reached, and Ctrl+C
+  stops cleanly.
+- Starts the game with the Unity player for the game's version, installed
+  from Unity's small package, and with stand-ins for the macOS libraries the
+  game expects; the installed game is checked before every start.
+- A window built around a few large buttons and a drawn tavern
+  illustration: install, update, play and log in, with a progress card, a
+  settings page for the game's own options (full screen, resolution,
+  volumes, game language), in English and Polish, following the desktop's
+  theme and language live.
+- Logging in to Battle.net inside the window, or through the system
+  browser, which hands the login back to Tavern; `tavern login --status`
+  and `tavern logout`.
+- On the first run Tavern asks where its folder goes; `tavern folder
+  --move` moves it later without downloading the game again, removing only
+  what it created and verified, and nothing Tavern creates lands outside
+  the chosen folder.
+- Every action works from the command line without a display, with
+  `--json` output for scripts (`tavern help` lists them).
+- An Arch Linux package with a launcher entry and an icon, and an AppImage
+  for other x86-64 distributions with glibc 2.39 or newer (checked on
+  Debian 13, Ubuntu 24.04 and 26.04, and Fedora 45).

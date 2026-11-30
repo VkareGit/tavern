@@ -1,0 +1,17 @@
+Excerpts of Unity Technologies' data, without a licence
+
+The files marked with this identifier (tests/unity/data, see REUSE.toml)
+are not part of Tavern's own work and are not licensed under Tavern's
+licence. They are short pieces of data published by Unity Technologies:
+
+  - the answer of Unity's public release API for Unity 6000.3.11f1
+    (https://services.api.unity.com/unity/editor/release/v1/releases?version=6000.3.11f1);
+  - the header, the table of contents and the first entries of the payload
+    of the "Linux Build Support (Mono)" module package of that version, as
+    Unity's download service serves it.
+
+Copyright in them belongs to Unity Technologies. Unity Technologies has
+granted no licence for them to this project, and none is granted here.
+They are kept only as inputs for the offline tests of Tavern's readers of
+these formats; the files Tavern installs are always downloaded from Unity's
+own servers.

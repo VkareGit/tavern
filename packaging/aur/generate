@@ -1,0 +1,223 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Writes the AUR recipes from one template.
+
+    packaging/aur/generate                      write tavern/ and tavern-git/
+    packaging/aur/generate --check              say whether they are up to date
+                                                (bin/check); writes nothing
+    packaging/aur/generate --release VERSION --sha256 SUM
+                                                record a published release in
+                                                release.env, then write them
+    packaging/aur/generate --out DIR [--url URL] [--version V] [--sha256 SUM]
+                                                write them into DIR instead, with
+                                                the address, version or sum
+                                                replaced (packaging/aur/clean-build
+                                                points them at local copies)
+
+Each recipe directory gets what an AUR repository holds: PKGBUILD, .SRCINFO
+(`makepkg --printsrcinfo`, as the AUR submission guidelines say,
+https://wiki.archlinux.org/title/AUR_submission_guidelines) and LICENSE (the
+0BSD text Arch asks package sources to carry, RFC 40,
+https://rfc.archlinux.page/0040-license-package-sources/, copied from
+https://gitlab.archlinux.org/archlinux/devtools/-/blob/master/data/LICENSE).
+
+Inputs, nothing else: packaging/aur/PKGBUILD.in (the template, with
+"@if release" / "@if git" ... "@end" blocks and @URL@, @VERSION@, @SHA256@,
+@SHARED@), the block between "# >>> shared" and "# <<< shared" in
+pkgbuild/PKGBUILD (the build and the package functions, the dependencies and
+the description, so the three recipes cannot drift apart),
+packaging/project.env (the address) and packaging/aur/release.env (the
+published release the "tavern" recipe builds and its archive's SHA-256).
+"""
+
+import argparse
+import difflib
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+AUR = ROOT / "packaging" / "aur"
+TEMPLATE = AUR / "PKGBUILD.in"
+LOCAL = ROOT / "pkgbuild" / "PKGBUILD"
+PROJECT_ENV = ROOT / "packaging" / "project.env"
+RELEASE_ENV = AUR / "release.env"
+VARIANTS = {"release": "tavern", "git": "tavern-git"}
+
+LICENSE_0BSD = """Copyright Arch Linux Contributors
+
+Permission to use, copy, modify, and/or distribute this software for
+any purpose with or without fee is hereby granted.
+
+THE SOFTWARE IS PROVIDED “AS IS” AND THE AUTHOR DISCLAIMS ALL
+WARRANTIES WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES
+OF MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE
+FOR ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY
+DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN
+AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT
+OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+"""
+
+VERSION_RE = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
+SHA256_RE = re.compile(r"[0-9a-f]{64}")
+URL_RE = re.compile(r"(https|file)://[A-Za-z0-9._~/-]+")
+
+
+def fail(message):
+    print(f"packaging/aur/generate: {message}", file=sys.stderr)
+    sys.exit(1)
+
+
+def read_env(path):
+    values = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if line and not line.startswith("#") and "=" in line:
+            key, value = line.split("=", 1)
+            values[key] = value
+    return values
+
+
+def shared_block():
+    text = LOCAL.read_text(encoding="utf-8")
+    match = re.search(r"^# >>> shared.*?\n(.*?)^# <<< shared\n", text, re.S | re.M)
+    if not match:
+        fail(f"{LOCAL.relative_to(ROOT)} has no '# >>> shared' ... '# <<< shared' block")
+    return match.group(1).rstrip("\n")
+
+
+def render(variant, url, version, sha256):
+    out = []
+    keep = True
+    for number, line in enumerate(TEMPLATE.read_text(encoding="utf-8").splitlines(), 1):
+        if line.startswith("@if "):
+            name = line[4:].strip()
+            if name not in VARIANTS:
+                fail(f"PKGBUILD.in:{number}: unknown block {name}")
+            keep = name == variant
+            continue
+        if line == "@end":
+            keep = True
+            continue
+        if not keep:
+            continue
+        if line == "@SHARED@":
+            out.append(shared_block())
+            continue
+        out.append(line.replace("@URL@", url).replace("@VERSION@", version).replace("@SHA256@", sha256))
+    text = "\n".join(out) + "\n"
+    leftover = re.findall(r"@[A-Z0-9]+@", text)
+    if leftover:
+        fail(f"PKGBUILD.in leaves {', '.join(sorted(set(leftover)))} unreplaced")
+    return text
+
+
+def srcinfo(directory):
+    """makepkg's own .SRCINFO for the PKGBUILD in directory, or None without makepkg."""
+    if shutil.which("makepkg") is None:
+        return None
+    result = subprocess.run(["makepkg", "--printsrcinfo"], cwd=directory, capture_output=True, text=True)
+    if result.returncode != 0:
+        fail(f"makepkg --printsrcinfo failed in {directory}:\n{result.stderr}")
+    return result.stdout
+
+
+def write_recipes(target, url, version, sha256):
+    """Writes every recipe under target; returns whether .SRCINFO was made."""
+    made_srcinfo = True
+    for variant, name in VARIANTS.items():
+        directory = target / name
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / "PKGBUILD").write_text(render(variant, url, version, sha256), encoding="utf-8")
+        (directory / "LICENSE").write_text(LICENSE_0BSD, encoding="utf-8")
+        info = srcinfo(directory)
+        if info is None:
+            made_srcinfo = False
+        else:
+            (directory / ".SRCINFO").write_text(info, encoding="utf-8")
+    return made_srcinfo
+
+
+def inputs(args):
+    project = read_env(PROJECT_ENV)
+    release = read_env(RELEASE_ENV)
+    url = args.url or project.get("TAVERN_REPOSITORY_URL", "")
+    version = args.version or release.get("AUR_RELEASE_VERSION", "")
+    sha256 = args.sha256 or release.get("AUR_RELEASE_SHA256", "") or "SKIP"
+    if not URL_RE.fullmatch(url):
+        fail(f"the address '{url}' is not an https:// (or, for a test, file://) address")
+    if not VERSION_RE.fullmatch(version):
+        fail(f"the release version '{version}' is not X.Y.Z")
+    if sha256 != "SKIP" and not SHA256_RE.fullmatch(sha256):
+        fail(f"'{sha256}' is not a SHA-256 in lower-case hex")
+    return url.rstrip("/"), version, sha256
+
+
+def check(url, version, sha256):
+    with tempfile.TemporaryDirectory(prefix="tavern-aur-") as scratch:
+        scratch = Path(scratch)
+        made_srcinfo = write_recipes(scratch, url, version, sha256)
+        stale = []
+        for name in VARIANTS.values():
+            files = ["PKGBUILD", "LICENSE"] + ([".SRCINFO"] if made_srcinfo else [])
+            for file in files:
+                want = (scratch / name / file).read_text(encoding="utf-8")
+                path = AUR / name / file
+                have = path.read_text(encoding="utf-8") if path.exists() else ""
+                if have != want:
+                    stale.append(str(path.relative_to(ROOT)))
+                    sys.stdout.writelines(difflib.unified_diff(
+                        have.splitlines(True), want.splitlines(True),
+                        f"{path.relative_to(ROOT)} (in the tree)", f"{path.relative_to(ROOT)} (generated)"))
+    if stale:
+        print(f"packaging/aur/generate: out of date: {' '.join(stale)}; run packaging/aur/generate")
+        return 1
+    what = "PKGBUILD, .SRCINFO and LICENSE" if made_srcinfo else "PKGBUILD and LICENSE (.SRCINFO not compared: no makepkg)"
+    note = "" if sha256 != "SKIP" else f"; no release published yet, so the tavern recipe's checksum is SKIP"
+    print(f"tavern and tavern-git: {what} up to date with pkgbuild/PKGBUILD's shared block, "
+          f"release {version}{note}")
+    return 0
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--check", action="store_true")
+    parser.add_argument("--release", metavar="VERSION")
+    parser.add_argument("--sha256", metavar="SUM")
+    parser.add_argument("--out", metavar="DIR", type=Path)
+    parser.add_argument("--url")
+    parser.add_argument("--version")
+    args = parser.parse_args()
+
+    if args.release:
+        if args.check or args.out or args.url or args.version:
+            fail("--release goes only with --sha256")
+        if not VERSION_RE.fullmatch(args.release) or not args.sha256 or not SHA256_RE.fullmatch(args.sha256):
+            fail("--release needs a version X.Y.Z and --sha256 with the archive's SHA-256")
+        text = RELEASE_ENV.read_text(encoding="utf-8")
+        text = re.sub(r"^AUR_RELEASE_VERSION=.*$", f"AUR_RELEASE_VERSION={args.release}", text, flags=re.M)
+        text = re.sub(r"^AUR_RELEASE_SHA256=.*$", f"AUR_RELEASE_SHA256={args.sha256}", text, flags=re.M)
+        RELEASE_ENV.write_text(text, encoding="utf-8")
+        args.version = None
+        print(f"recorded release {args.release} ({args.sha256}) in {RELEASE_ENV.relative_to(ROOT)}")
+
+    url, version, sha256 = inputs(args)
+    if args.check:
+        if args.out:
+            fail("--check compares the tree's recipes; it takes no --out")
+        return check(url, version, sha256)
+    if (args.url or args.version or (args.sha256 and not args.release)) and not args.out:
+        fail("--url, --version and --sha256 replace the tree's values only with --out (or --release)")
+    target = args.out.resolve() if args.out else AUR
+    made_srcinfo = write_recipes(target, url, version, sha256)
+    for name in VARIANTS.values():
+        print(f"wrote {os.path.relpath(target / name, Path.cwd())}/PKGBUILD"
+              + (", .SRCINFO" if made_srcinfo else " (no .SRCINFO: makepkg is missing)") + ", LICENSE")
+    return 0 if made_srcinfo or args.out else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

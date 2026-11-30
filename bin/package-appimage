@@ -61,7 +61,9 @@ WORK="$WORKDIR"
 # What the program is built from: the working tree (as bin/install does) or
 # one commit. Only what the program, the stand-ins and the package are made
 # of, never build/, reference/, userdata/ or .git.
-SOURCE_ENTRIES=".qmake.conf common.pri tavern.pro LICENSE mkspecs src stubs tests design pkgbuild tools"
+# packaging/project.env (the version, read by common.pri) comes with them and
+# is bound over the working tree's packaging/ below.
+SOURCE_ENTRIES=".qmake.conf common.pri tavern.pro LICENSE mkspecs src stubs tests design pkgbuild tools packaging/project.env"
 SOURCE="$ROOT"
 if [ -n "$COMMIT" ]; then
     command -v git >/dev/null 2>&1 || fail "git is missing"
@@ -73,8 +75,8 @@ if [ -n "$COMMIT" ]; then
     SOURCE="$WORK/source"
     echo "building commit $REVISION"
 fi
-VERSION="$(sed -n 's/.*version\[\] = "\(.*\)";/\1/p' "$SOURCE/src/engine/version.h")"
-[ -n "$VERSION" ] || fail "no version in src/engine/version.h"
+VERSION="$(sed -n 's/^TAVERN_VERSION=//p' "$SOURCE/packaging/project.env")"
+[ -n "$VERSION" ] || fail "no TAVERN_VERSION in packaging/project.env"
 
 step "pinned downloads"
 fetch "$LINUXDEPLOY_URL" "$LINUXDEPLOY_SHA256" linuxdeploy-1-alpha-20251107-1-x86_64.AppImage

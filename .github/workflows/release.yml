@@ -1,0 +1,58 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# A pushed tag vX.Y.Z becomes a release: bin/release builds its files from
+# the tag (the source archive, the AppImage, SHA256SUMS and the notes from
+# CHANGELOG.md, all checked to agree with packaging/project.env), and the
+# GitHub CLI publishes them on the release page
+# (https://cli.github.com/manual/gh_release_create). bin/release runs the
+# same way locally; only the last step needs the service.
+#
+# The AppImage is built as bin/package-appimage builds it everywhere: in a
+# Debian 13 system unpacked under build/ and entered with bubblewrap in a
+# user namespace. A hosted Ubuntu 24.04 runner needs three things for that,
+# which only its administrator (sudo) can give: bubblewrap installed,
+# unprivileged user namespaces allowed (Ubuntu 24.04 restricts them through
+# AppArmor, kernel.apparmor_restrict_unprivileged_userns), and a range of
+# subordinate ids for the runner's user (/etc/subuid, /etc/subgid).
+#
+# Actions are pinned by commit, with the version in a comment.
+name: release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: write   # gh release create
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Let the runner's user enter its own build systems
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bubblewrap zstd
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          user="$(id -un)"
+          grep -q "^$user:" /etc/subuid || echo "$user:100000:65536" | sudo tee -a /etc/subuid
+          grep -q "^$user:" /etc/subgid || echo "$user:100000:65536" | sudo tee -a /etc/subgid
+      - name: bin/release
+        env:
+          TAG: ${{ github.ref_name }}
+        run: bin/release "${TAG#v}"
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="${TAG#v}"
+          dir="build/release/$version"
+          gh release create "$TAG" --verify-tag --title "Tavern $version" \
+            --notes-file "$dir/release-notes.md" \
+            "$dir/tavern-$version.tar.gz" "$dir/Tavern-$version-x86_64.AppImage" "$dir/SHA256SUMS"

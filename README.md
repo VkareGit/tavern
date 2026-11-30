@@ -29,6 +29,7 @@ tavern selftest             # start the game headless and check a healthy start
 tavern login --status       # whether a login is saved and can be read for you (exit 0 saved, 3 none, 4 damaged)
 tavern logout               # remove the saved Battle.net login
 tavern store status         # what the download store holds (also prune, verify)
+tavern version --check      # whether a newer Tavern is out (exit 0 this is the newest, 3 newer, 1 could not check)
 tavern help                 # every command with its options; --json works for all
 ```
 
@@ -55,6 +56,12 @@ many bytes were read to compare them with Blizzard's checksums (with `--json`,
 same in its progress card.
 
 ## Install
+
+Each release (see "Releases") has an AppImage for any x86-64 distribution
+with glibc 2.39 or newer, the source archive and their SHA-256 sums on its
+release page. On Arch there are two AUR recipes in `packaging/aur`:
+`tavern` builds a release's source archive and `tavern-git` the newest
+commit; both build the same way as the package below.
 
 On Arch or Omarchy, from this checkout:
 
@@ -124,6 +131,18 @@ file with the image's path into your data folder, and offers to again when
 the image has moved; `tavern login --remove-appimage-entry` removes them.
 Logging in inside the window needs none of it. `packaging/README.md` has
 how it is built, which systems it runs on and what the check cannot show.
+
+An AppImage does not update itself, so a Tavern started from one asks the
+project's page on GitHub once a day, never in its first seconds and never
+while it downloads or checks the game, whether a newer version is out. The
+request names neither you nor your install. When there is one, the
+main window shows a quiet line with "Get Tavern X.Y.Z", which opens the
+release page in your browser, and "Not now", which hides it until the next
+version. A failed check says nothing and is tried again a day later (then
+less often). Settings, About: "Tell me when a new version of Tavern is out"
+turns it off. A Tavern installed as a package never asks: the system's
+package manager updates it. `tavern version --check` asks once, for any
+install.
 
 ## Where Tavern keeps things
 
@@ -217,6 +236,7 @@ Outside the Tavern folder there are only:
 | --- | --- | --- |
 | Settings, and which folder is the Tavern folder | `$XDG_CONFIG_HOME/tavern/settings.json` | `--settings` |
 | The login's field names, written once after the first login in the window (never the token) | `$XDG_STATE_HOME/tavern/login-callback-shape.json` | |
+| When an AppImage last looked for a newer Tavern, what it found, and the version "Not now" was pressed for | `$XDG_STATE_HOME/tavern/release-check.json` | |
 | Stand-in libraries | `stubs/` next to the program: `build/stubs` in the checkout, `/usr/lib/tavern/stubs` when installed | `--stand-ins` |
 
 Each place in the folder can still be named on its own (`--game-dir`,
@@ -390,6 +410,35 @@ stubs/build && stubs/game-test   # the same test on its own, on build/stubs
 Without the game copy the stage shows `SKIP` and says so.
 `bin/watch-game-version` runs the same test by itself whenever it sees a new
 game version (`--game-test` runs it every time).
+
+## Releases
+
+A release is a tag `vX.Y.Z` and its page,
+`https://github.com/VkareGit/tavern/releases/tag/vX.Y.Z`. That address and
+the version are written in one place, `packaging/project.env`: the program
+(`tavern version`, through `common.pri`), the Arch recipes, the AppImage's
+name and the release scripts all read it there. What changed in each
+release is in `CHANGELOG.md`.
+
+```sh
+bin/release 0.1.0 --dry-run   # try it: build every release file from HEAD into build/release/0.1.0
+bin/release 0.1.0             # on a clean tree: check, build, and print the git commands that publish it
+packaging/aur/generate        # write the AUR recipes from pkgbuild/PKGBUILD's shared part (bin/check checks them)
+packaging/aur/clean-build     # build both AUR recipes in a clean Arch system and run namcap, no root needed
+packaging/ci/try-gate         # run the check workflow's gate here, in a fresh Arch system
+```
+
+`bin/release` checks that the version, the changelog's section for it and
+the tag agree, then builds into `build/release/<version>/` the source
+archive exactly as `git archive` makes it from the tag, the AppImage
+(`bin/package-appimage --commit`), `SHA256SUMS` and the release notes cut
+from the changelog. It creates no tag and pushes nothing; it prints the
+commands. Pushing the tag starts `.github/workflows/release.yml`, which
+runs the same script on the tag and publishes the files; every push and
+pull request runs the gate in `.github/workflows/check.yml`. Because the
+source archive carries the tag's commit, the AUR recipe can name its
+checksum only after the release exists: `packaging/aur/generate --release
+VERSION --sha256 SUM` records it in a commit after the release.
 
 ## Scripts
 

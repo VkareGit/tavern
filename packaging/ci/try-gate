@@ -1,0 +1,74 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Runs the "check" workflow's gate job here, before it is pushed: a fresh
+# Arch Linux system (packaging/lib/arch.sh, no root), the packages
+# packaging/ci/gate-in-arch installs, and bin/check as an ordinary user on a
+# copy of the tree. What differs from the workflow: here the system is Arch's
+# bootstrap tarball inside bubblewrap, there the archlinux container image.
+#
+#   packaging/ci/try-gate                the working tree as it is now
+#   packaging/ci/try-gate --commit REV   the commit REV
+#   packaging/ci/try-gate --paths "P..." HEAD (or --commit REV) with only
+#                                        those paths from the working tree
+#
+# Writes build/packaging/ci/: gate.log (pacman and bin/check), and the
+# copy with bin/check's own logs in source/build/check-ci/logs; pacman's
+# downloads stay in build/packaging/ci-pacman-cache for the next run. Needs what
+# packaging/aur/clean-build needs and about 6 GB of disk.
+set -eu
+
+ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
+PKG_BY=packaging/ci/try-gate
+. "$ROOT/packaging/lib/common.sh"
+. "$ROOT/packaging/lib/arch.sh"
+
+COMMIT=""
+PATHS=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --commit) [ $# -ge 2 ] || fail "--commit needs a revision"; COMMIT="$2"; shift 2 ;;
+        --paths) [ $# -ge 2 ] || fail "--paths needs a list of paths"; PATHS="$2"; shift 2 ;;
+        -h|--help) sed -n '2,16p' "$0"; exit 0 ;;
+        *) echo "$PKG_BY: unknown argument $1" >&2; exit 2 ;;
+    esac
+done
+[ -z "$PATHS" ] || COMMIT="${COMMIT:-HEAD}"
+[ "$(id -u)" != 0 ] || fail "run this as yourself, not as root"
+for tool in bwrap unshare curl tar zstd git; do
+    command -v "$tool" >/dev/null 2>&1 || fail "$tool is missing"
+done
+
+packaging_claim
+workdir_claim --by "$PKG_BY" --within "$PKG_DIR" "$PKG_DIR/ci"
+workdir_clean --by "$PKG_BY" --within "$PKG_DIR" "$WORKDIR"
+WORK="$WORKDIR"
+workdir_claim --by "$PKG_BY" --within "$PKG_DIR" "$PKG_DIR/ci-pacman-cache"
+CACHE="$WORKDIR"
+LOG="$WORK/gate.log"
+: >"$LOG"
+SYSTEM=arch-gate
+
+step "a fresh Arch system (log: build/packaging/ci/gate.log)"
+arch_unpack "$SYSTEM" "$LOG"
+system_root "$SYSTEM" \
+    --bind "$CACHE" /var/cache/pacman/pkg \
+    --ro-bind "$ROOT/packaging/ci/gate-in-arch" /opt/gate-in-arch \
+    --setenv BUILDER_UID "$(id -u)" \
+    -- /bin/sh /opt/gate-in-arch install >>"$LOG" 2>&1 || fail "packaging/ci/gate-in-arch install failed; see $LOG"
+tail -n 1 "$LOG"
+
+step "the tree"
+tree_snapshot "$WORK/source" "$COMMIT" "$PATHS"
+echo "$SNAPSHOT_WHAT"
+
+step "bin/check as an ordinary user in the system"
+status=0
+system_user "$SYSTEM" \
+    --tmpfs /home/builder --bind "$WORK/source" /home/builder/tavern \
+    --setenv HOME /home/builder --setenv USER builder \
+    --chdir /home/builder/tavern \
+    -- /bin/sh packaging/ci/gate-in-arch run >>"$LOG" 2>&1 || status=$?
+sed -n '/^bin\/check summary:/,$p' "$LOG"
+system_delete "$SYSTEM"
+[ "$status" = 0 ] || fail "bin/check failed in the Arch system (status $status); logs in build/packaging/ci/source/build/check-ci/logs"
+echo "$PKG_BY: OK"

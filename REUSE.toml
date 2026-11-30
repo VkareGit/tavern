@@ -1,0 +1,52 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright and licence of every file, for the files that cannot carry an
+# SPDX line of their own (images, JSON, recorded data) and the copyright
+# for those that carry only their licence line. REUSE Specification 3.3,
+# https://reuse.software/spec-3.3/: when several tables match a file, the
+# last one in this file counts; "closest" (the default) lets a file's own
+# SPDX lines win, "override" ignores them. Checked by `reuse lint`, a stage
+# of bin/check (tools/get-tool reuse installs the tool).
+version = 1
+
+# Everything in the repository is the project's own work, licensed as
+# LICENSE says, unless a table below says otherwise: the code, scripts,
+# documents, translations, test data made for the tests, and the icon and
+# illustrations under design/ (drawn for Tavern; src/app's resource files
+# compile them into the program).
+[[annotations]]
+path = "**"
+SPDX-FileCopyrightText = "2026 Pawel Smietana"
+SPDX-License-Identifier = "GPL-3.0-or-later"
+
+# The AUR recipes and their generated metadata are package sources, which
+# Arch asks to be 0BSD (RFC 40,
+# https://rfc.archlinux.page/0040-license-package-sources/); their LICENSE
+# files hold Arch's 0BSD text.
+[[annotations]]
+path = ["packaging/aur/tavern/**", "packaging/aur/tavern-git/**"]
+SPDX-FileCopyrightText = "2026 Pawel Smietana"
+SPDX-License-Identifier = "0BSD"
+
+# Not the project's: small pieces of Unity's own data, kept so the offline
+# tests can read the real formats. api-6000.3.11f1.json is the answer of
+# Unity's public release API for version 6000.3.11f1
+# (https://services.api.unity.com/unity/editor/release/v1/releases?version=6000.3.11f1);
+# xar-head.bin, xar-toc.xml and cpio-head.cpio are the header, the table of
+# contents and the first entries of the payload of the "Linux Build Support
+# (Mono)" module package of that version, as Unity's download service serves
+# it (src/unity/releaseapi.h, tests/unity/tst_unity.cpp). Unity grants no
+# licence for them; see LICENSES/LicenseRef-Unity-Excerpt.txt.
+[[annotations]]
+path = "tests/unity/data/**"
+precedence = "override"
+SPDX-FileCopyrightText = "Unity Technologies"
+SPDX-License-Identifier = "LicenseRef-Unity-Excerpt"
+
+# Files that mention an SPDX line in their text, not as their own header
+# (a generator that writes the line into the C sources it makes, and notes
+# that quote it in a sentence); their licence is the project's, as above.
+[[annotations]]
+path = ["stubs/tests/fields_table.py", "backlog/**"]
+precedence = "override"
+SPDX-FileCopyrightText = "2026 Pawel Smietana"
+SPDX-License-Identifier = "GPL-3.0-or-later"

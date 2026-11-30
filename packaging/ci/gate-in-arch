@@ -1,0 +1,48 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The whole gate (bin/check) on a fresh Arch Linux system: what the "check"
+# workflow (.github/workflows/check.yml) runs in an archlinux container, and
+# what packaging/ci/try-gate runs here in Arch's bootstrap system, so the
+# workflow's recipe is tried before it is pushed.
+#
+#   packaging/ci/gate-in-arch install   as the system's root: pacman installs
+#                                       the packages below and makes the user
+#                                       "builder" (BUILDER_UID, default 1000)
+#   packaging/ci/gate-in-arch run       as that user: bin/check into
+#                                       build/check-ci (TAVERN_CHECK_DIR)
+#
+# The packages: what pkgbuild/PKGBUILD builds with and depends on, and what
+# the tests and the gate's stages call (dbus-daemon and gio for the login
+# tests, the fonts the screenshots are measured with, clang and compiler-rt
+# for libFuzzer, desktop-file-utils and pacman's makepkg for the package
+# stage, reuse for the licence stage), as packaging/lib/build-system.sh lists
+# them for Debian and Ubuntu. Arch's package names:
+# https://archlinux.org/packages/
+set -eu
+
+PACKAGES="
+    base-devel git python
+    qt6-base qt6-declarative qt6-wayland qt6-webengine qt6-svg qt6-imageformats
+    libglvnd openssl zlib
+    dbus glib2 desktop-file-utils fontconfig ttf-liberation ttf-dejavu acl
+    clang compiler-rt llvm libarchive binutils procps-ng sqlite
+    reuse
+"
+
+ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
+case "${1:-}" in
+    install)
+        [ "$(id -u)" = 0 ] || { echo "gate-in-arch install: run as the system's root" >&2; exit 1; }
+        # shellcheck disable=SC2086 # one package per word
+        pacman -Syu --noconfirm --needed $PACKAGES
+        uid="${BUILDER_UID:-1000}"
+        getent passwd builder >/dev/null || useradd --uid "$uid" --create-home --user-group builder
+        echo "installed $(pacman -Q | wc -l) packages; user builder ($(id -u builder))"
+        ;;
+    run)
+        [ "$(id -u)" != 0 ] || { echo "gate-in-arch run: run as an ordinary user (makepkg refuses root)" >&2; exit 1; }
+        export QT_QPA_PLATFORM=offscreen
+        TAVERN_CHECK_DIR="$ROOT/build/check-ci" exec "$ROOT/bin/check"
+        ;;
+    *) sed -n '2,20p' "$0"; exit 2 ;;
+esac

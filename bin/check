@@ -12,6 +12,8 @@
 #   3. sanitize  clean build and the same tests under AddressSanitizer and
 #                UndefinedBehaviorSanitizer (separate build directory)
 #   +  package   bin/install --lint: PKGBUILD, desktop entry, packaged files
+#   +  aur       packaging/aur/generate --check: the AUR recipes up to date
+#   +  reuse     reuse lint (REUSE.toml, LICENSES/); SKIP without the tool
 #   +  killtest  tests/install/kill-test --rounds 5 (KILL_ROUNDS) against the
 #                clean build
 #   +  gametest  only with GAME_TEST=1: stubs/game-test, the game started
@@ -200,6 +202,27 @@ if stage package "$ROOT/bin/install" --lint; then
     report package PASS "$(tail -n 1 "$LOGS/package.log") (${elapsed}s)"
 else
     report package FAIL "pkgbuild/ does not hold together; see bin/install --lint"
+fi
+
+# The AUR recipes are generated from one template and pkgbuild/PKGBUILD's
+# shared block (packaging/aur/generate); they must be what the generator
+# makes of the tree now.
+if stage aur python3 -I "$ROOT/packaging/aur/generate" --check; then
+    report aur PASS "$(tail -n 1 "$LOGS/aur.log") (${elapsed}s)"
+else
+    report aur FAIL "packaging/aur is out of date; run packaging/aur/generate"
+fi
+
+# Every file's copyright and licence (REUSE.toml, LICENSES/), with the REUSE
+# tool from PATH or from build/tools (tools/get-tool reuse).
+REUSE_TOOL="$(command -v reuse || true)"
+[ -n "$REUSE_TOOL" ] || [ ! -x "$ROOT/build/tools/reuse/bin/reuse" ] || REUSE_TOOL="$ROOT/build/tools/reuse/bin/reuse"
+if [ -z "$REUSE_TOOL" ]; then
+    report reuse SKIP "the reuse tool is not installed; tools/get-tool reuse puts it in build/tools"
+elif stage reuse "$REUSE_TOOL" --root "$ROOT" lint; then
+    report reuse PASS "$(sed -n 's/^\* Files with license information: //p' "$LOGS/reuse.log") files with copyright and licence, REUSE 3.3 (${elapsed}s)"
+else
+    report reuse FAIL "reuse lint: $(grep -m1 -i 'not compliant' "$LOGS/reuse.log" || echo 'see the log')"
 fi
 
 # The kill test, a short run: SIGKILL at random moments of a first

@@ -1,0 +1,172 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Builds the files of a Tavern release into build/release/VERSION, after
+# checking that the version agrees everywhere. Creates no tag and pushes
+# nothing: at the end it prints the git commands that publish the release.
+#
+#   bin/release VERSION              the release itself: the tree must be
+#                                    clean; built from the tag vVERSION when
+#                                    it exists (it must be HEAD), else from
+#                                    HEAD, which the printed commands then tag
+#   bin/release VERSION --dry-run    the same from HEAD (or --commit REV),
+#                                    with or without a tag and on a tree with
+#                                    changes, to try everything before a release
+#   options: --commit REV (with --dry-run: build REV instead of HEAD),
+#            --no-appimage (leave the AppImage out, to try the rest quickly;
+#            not for a release)
+#
+# What must agree: VERSION, TAVERN_VERSION in packaging/project.env (the one
+# place the version is written; the program, the Arch recipes and the
+# AppImage read it), a section "## VERSION - YYYY-MM-DD" in CHANGELOG.md
+# (Keep a Changelog, https://keepachangelog.com/en/1.1.0/) and the tag
+# vVERSION. The file and the changelog are read from the commit being built,
+# not from the working tree.
+#
+# The files, in build/release/VERSION:
+#   tavern-VERSION.tar.gz            the sources, exactly what
+#                                    `git archive --format=tar.gz
+#                                    --prefix=tavern-VERSION/ vVERSION` gives
+#                                    (git-archive(1)); the AUR recipe's
+#                                    checksum is this file's
+#   Tavern-VERSION-x86_64.AppImage   bin/package-appimage --commit REV
+#   SHA256SUMS                       sha256sum(1) of the two
+#   release-notes.md                 the version's section of CHANGELOG.md
+#
+# The release workflow (.github/workflows/release.yml) runs this same script
+# on the tag after it is pushed and attaches these files to the release.
+set -eu
+
+ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
+BY=bin/release
+fail() { echo "$BY: $*" >&2; exit 1; }
+step() { printf '\n== %s\n' "$*"; }
+
+VERSION=""
+DRY_RUN=0
+COMMIT=""
+APPIMAGE=1
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --dry-run) DRY_RUN=1; shift ;;
+        --commit) [ $# -ge 2 ] || fail "--commit needs a revision"; COMMIT="$2"; shift 2 ;;
+        --no-appimage) APPIMAGE=0; shift ;;
+        -h|--help) sed -n '2,36p' "$0"; exit 0 ;;
+        -*) echo "$BY: unknown argument $1" >&2; exit 2 ;;
+        *) [ -z "$VERSION" ] || fail "one version only"; VERSION="$1"; shift ;;
+    esac
+done
+[ -n "$VERSION" ] || { sed -n '2,36p' "$0"; exit 2; }
+# Semantic Versioning's core form (https://semver.org/spec/v2.0.0.html);
+# no pre-release or build part, which pacman would order differently.
+printf '%s\n' "$VERSION" | grep -Eqx '(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)' ||
+    fail "$VERSION is not a version of the form X.Y.Z"
+[ "$DRY_RUN" = 1 ] || [ -z "$COMMIT" ] || fail "--commit only with --dry-run; a release is built from its tag or HEAD"
+command -v git >/dev/null 2>&1 || fail "git is missing"
+git -C "$ROOT" rev-parse --git-dir >/dev/null 2>&1 || fail "$ROOT is not a git checkout"
+TAG="v$VERSION"
+
+step "what is built"
+HEAD_COMMIT="$(git -C "$ROOT" rev-parse --verify HEAD^{commit})"
+TAG_COMMIT="$(git -C "$ROOT" rev-parse --verify --quiet "refs/tags/$TAG^{commit}" || true)"
+if [ "$DRY_RUN" = 1 ]; then
+    REVISION="$(git -C "$ROOT" rev-parse --verify --quiet "${COMMIT:-HEAD}^{commit}")" || fail "${COMMIT:-HEAD} is not a commit"
+    echo "dry run: commit $REVISION${TAG_COMMIT:+ (tag $TAG is $TAG_COMMIT)}"
+    changes="$(git -C "$ROOT" status --porcelain --untracked-files=normal | wc -l)"
+    [ "$changes" = 0 ] || echo "the working tree has $changes changed or untracked paths; they are not in the build (a release would refuse)"
+else
+    changes="$(git -C "$ROOT" status --porcelain --untracked-files=normal)"
+    [ -z "$changes" ] || fail "the working tree is not clean (git status); a release is built only from committed files:
+$changes"
+    if [ -n "$TAG_COMMIT" ]; then
+        [ "$TAG_COMMIT" = "$HEAD_COMMIT" ] || fail "tag $TAG is $TAG_COMMIT, HEAD is $HEAD_COMMIT; check out the tag first"
+        [ "$(git -C "$ROOT" cat-file -t "refs/tags/$TAG")" = tag ] ||
+            fail "tag $TAG is a lightweight tag; make it annotated (git tag -a), as git describe and the -git recipe expect"
+        echo "tag $TAG, commit $HEAD_COMMIT"
+    else
+        echo "commit $HEAD_COMMIT (HEAD); no tag $TAG yet, the commands at the end make it"
+    fi
+    REVISION="$HEAD_COMMIT"
+fi
+
+step "the version agrees"
+envfile="$(git -C "$ROOT" show "$REVISION:packaging/project.env" 2>/dev/null)" ||
+    fail "commit $REVISION has no packaging/project.env"
+in_file="$(printf '%s\n' "$envfile" | sed -n 's/^TAVERN_VERSION=//p')"
+[ "$in_file" = "$VERSION" ] || fail "packaging/project.env says TAVERN_VERSION=$in_file, not $VERSION"
+URL="$(printf '%s\n' "$envfile" | sed -n 's/^TAVERN_REPOSITORY_URL=//p')"
+[ -n "$URL" ] || fail "packaging/project.env has no TAVERN_REPOSITORY_URL"
+changelog="$(git -C "$ROOT" show "$REVISION:CHANGELOG.md" 2>/dev/null)" || fail "commit $REVISION has no CHANGELOG.md"
+# The version's section: from its heading to the next "## " heading.
+escaped="$(printf '%s' "$VERSION" | sed 's/\./\\./g')"
+heading="$(printf '%s\n' "$changelog" | grep -Ex "## $escaped - [0-9]{4}-[0-9]{2}-[0-9]{2}" || true)"
+[ -n "$heading" ] || fail "CHANGELOG.md has no section \"## $VERSION - YYYY-MM-DD\""
+notes="$(printf '%s\n' "$changelog" | awk -v h="$heading" '
+    $0 == h { on = 1; next }
+    on && /^## / { exit }
+    on { print }' | sed -e '/./,$!d')"
+[ -n "$(printf '%s' "$notes" | tr -d '[:space:]')" ] || fail "the section $heading of CHANGELOG.md is empty"
+echo "packaging/project.env: $VERSION; CHANGELOG.md: $heading; tag: $TAG"
+
+. "$ROOT/tools/workdir.sh"
+workdir_claim --by "$BY" --within "$ROOT/build" "$ROOT/build/release"
+workdir_claim --by "$BY" --within "$ROOT/build/release" "$ROOT/build/release/$VERSION"
+workdir_clean --by "$BY" --within "$ROOT/build/release" "$WORKDIR"
+OUT="$WORKDIR"
+
+step "source archive"
+ARCHIVE="tavern-$VERSION.tar.gz"
+# A commit and an annotated tag on it give the same bytes: the archive
+# carries the commit's id and its time, not the tag's (git-archive(1)).
+git -C "$ROOT" archive --format=tar.gz --prefix="tavern-$VERSION/" -o "$OUT/$ARCHIVE" "$REVISION"
+echo "$ARCHIVE: $(du -h "$OUT/$ARCHIVE" | cut -f1), commit $(gzip -dc "$OUT/$ARCHIVE" | git get-tar-commit-id)"
+
+APPIMAGE_NAME="Tavern-$VERSION-x86_64.AppImage"
+if [ "$APPIMAGE" = 1 ]; then
+    step "AppImage (bin/package-appimage --commit $REVISION)"
+    "$ROOT/bin/package-appimage" --commit "$REVISION"
+    built="$ROOT/build/packaging/$APPIMAGE_NAME"
+    [ -f "$built" ] || fail "bin/package-appimage made no $APPIMAGE_NAME"
+    cp "$built" "$OUT/$APPIMAGE_NAME"
+    chmod 755 "$OUT/$APPIMAGE_NAME"
+else
+    step "AppImage left out (--no-appimage)"
+fi
+
+step "checksums and notes"
+(cd "$OUT" && sha256sum -- "$ARCHIVE" $( [ "$APPIMAGE" = 0 ] || echo "$APPIMAGE_NAME" ) >SHA256SUMS)
+cat "$OUT/SHA256SUMS"
+printf '%s\n' "$notes" >"$OUT/release-notes.md"
+echo "release-notes.md: $(wc -l <"$OUT/release-notes.md") lines from CHANGELOG.md"
+
+step "made build/release/$VERSION"
+ls -l "$OUT" | sed 1d
+
+if [ "$DRY_RUN" = 1 ]; then
+    echo
+    echo "Dry run: nothing to publish. A release is: bin/release $VERSION on a clean tree."
+    exit 0
+fi
+
+SUM="$(sed -n "s/  $ARCHIVE\$//p" "$OUT/SHA256SUMS")"
+echo
+echo "Nothing was tagged or pushed. To publish $TAG:"
+echo
+if [ -z "$TAG_COMMIT" ]; then
+    echo "  git tag -a $TAG -m 'Tavern $VERSION' $REVISION"
+fi
+echo "  git push origin HEAD:main"
+echo "  git push origin $TAG"
+echo
+echo "The pushed tag starts .github/workflows/release.yml, which builds these"
+echo "files again from the tag and publishes them at:"
+echo "  $URL/releases/tag/$TAG"
+echo "Without the workflow, publish the files built here (GitHub CLI):"
+echo "  gh release create $TAG --verify-tag --title 'Tavern $VERSION' \\"
+echo "      --notes-file build/release/$VERSION/release-notes.md \\"
+echo "      build/release/$VERSION/$ARCHIVE$( [ "$APPIMAGE" = 0 ] || echo " build/release/$VERSION/$APPIMAGE_NAME") \\"
+echo "      build/release/$VERSION/SHA256SUMS"
+echo
+echo "Then point the AUR recipe at the published archive (its SHA-256 is in the"
+echo "release's SHA256SUMS; built here it is $SUM):"
+echo "  packaging/aur/generate --release $VERSION --sha256 SHA256-FROM-THE-RELEASE"
+echo "  git commit -m 'Build the AUR package from $VERSION' packaging/aur"

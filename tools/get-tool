@@ -1,0 +1,66 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Puts a checking tool the gate can use into build/tools, pinned, without
+# root and without touching the system:
+#
+#   tools/get-tool reuse        build/tools/reuse/bin/reuse: the REUSE tool
+#                               (https://reuse.software/) in its own Python
+#                               virtual environment, from PyPI
+#   tools/get-tool actionlint   build/tools/actionlint/actionlint: the
+#                               GitHub Actions workflow checker
+#                               (https://github.com/rhysd/actionlint)
+#
+# Where the pins come from (read 2026-11-30):
+#   - reuse 6.3.0 (released 2026-10-30, Python >= 3.10) and the SHA-256 of
+#     its wheel: https://pypi.org/pypi/reuse/json. Its own dependencies are
+#     whatever pip resolves for that version; their versions are listed in
+#     build/tools/reuse/installed.txt.
+#   - actionlint 1.7.12: the SHA-256 that the release's
+#     actionlint_1.7.12_checksums.txt lists for the linux_amd64 tarball,
+#     https://github.com/rhysd/actionlint/releases/tag/v1.7.12
+set -eu
+
+ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
+BY=tools/get-tool
+fail() { echo "$BY: $*" >&2; exit 1; }
+
+REUSE_VERSION=6.3.0
+REUSE_WHEEL_SHA256=be6b598aa6d5cdf44af0da265572a72f0adcd30033857af874fd8607188259c1
+ACTIONLINT_VERSION=1.7.12
+ACTIONLINT_URL="https://github.com/rhysd/actionlint/releases/download/v$ACTIONLINT_VERSION/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+ACTIONLINT_SHA256=8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+
+[ $# = 1 ] || { sed -n '2,13p' "$0"; exit 2; }
+. "$ROOT/tools/workdir.sh"
+workdir_claim --by "$BY" --within "$ROOT/build" "$ROOT/build/tools"
+TOOLS="$WORKDIR"
+
+case "$1" in
+    reuse)
+        workdir_claim --by "$BY" --within "$TOOLS" "$TOOLS/reuse"
+        workdir_clean --by "$BY" --within "$TOOLS" "$WORKDIR"
+        dir="$WORKDIR"
+        python3 -m venv "$dir" || fail "python3 cannot make a virtual environment (python3 -m venv)"
+        # The wheel first, checked against its pinned sum, then installed
+        # with its dependencies.
+        "$dir/bin/pip" download --quiet --disable-pip-version-check --no-deps --only-binary=:all: --dest "$dir/wheel" "reuse==$REUSE_VERSION"
+        wheel="$dir/wheel/reuse-$REUSE_VERSION-py3-none-any.whl"
+        [ -f "$wheel" ] || fail "pip did not fetch reuse-$REUSE_VERSION-py3-none-any.whl"
+        got="$(sha256sum "$wheel" | cut -d' ' -f1)"
+        [ "$got" = "$REUSE_WHEEL_SHA256" ] || fail "the reuse wheel has SHA-256 $got, pinned is $REUSE_WHEEL_SHA256"
+        "$dir/bin/pip" install --quiet --disable-pip-version-check "$wheel"
+        "$dir/bin/pip" freeze >"$dir/installed.txt"
+        echo "$("$dir/bin/reuse" --version | head -n 1) in build/tools/reuse/bin/reuse"
+        ;;
+    actionlint)
+        workdir_claim --by "$BY" --within "$TOOLS" "$TOOLS/actionlint"
+        workdir_clean --by "$BY" --within "$TOOLS" "$WORKDIR"
+        dir="$WORKDIR"
+        curl -fsSL --retry 3 --proto '=https' -o "$dir/actionlint.tar.gz" "$ACTIONLINT_URL" || fail "cannot download $ACTIONLINT_URL"
+        got="$(sha256sum "$dir/actionlint.tar.gz" | cut -d' ' -f1)"
+        [ "$got" = "$ACTIONLINT_SHA256" ] || fail "actionlint's tarball has SHA-256 $got, pinned is $ACTIONLINT_SHA256"
+        tar -xzf "$dir/actionlint.tar.gz" -C "$dir" actionlint
+        echo "actionlint $("$dir/actionlint" -version | head -n 1) in build/tools/actionlint/actionlint"
+        ;;
+    *) fail "unknown tool $1 (reuse or actionlint)" ;;
+esac

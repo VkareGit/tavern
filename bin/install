@@ -43,8 +43,8 @@ lint() {
     # Parses the PKGBUILD the way makepkg does, without building.
     srcinfo="$(cd "$ROOT/pkgbuild" && makepkg --printsrcinfo)" || fail "makepkg cannot read pkgbuild/PKGBUILD"
     pkgver="$(printf '%s\n' "$srcinfo" | sed -n 's/^\tpkgver = //p')"
-    version="$(sed -n 's/.*version\[\] = "\(.*\)";/\1/p' "$ROOT/src/engine/version.h")"
-    [ "$pkgver" = "$version" ] || fail "pkgbuild/PKGBUILD has pkgver $pkgver, src/engine/version.h says $version"
+    version="$(sed -n 's/^TAVERN_VERSION=//p' "$ROOT/packaging/project.env")"
+    [ "$pkgver" = "$version" ] || fail "pkgbuild/PKGBUILD has pkgver $pkgver, packaging/project.env says $version"
     for file in LICENSE design/icon/tavern.svg design/icon/tavern-symbolic.svg; do
         [ -f "$ROOT/$file" ] || fail "the package installs $file, which is missing"
     done

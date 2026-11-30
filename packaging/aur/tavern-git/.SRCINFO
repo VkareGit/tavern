@@ -1,0 +1,28 @@
+pkgbase = tavern-git
+	pkgdesc = Unofficial Hearthstone launcher; downloads the game from Blizzard's servers on first run
+	pkgver = 0.1.0
+	pkgrel = 1
+	url = https://github.com/VkareGit/tavern
+	arch = x86_64
+	license = GPL-3.0-or-later
+	makedepends = gcc
+	makedepends = make
+	makedepends = python
+	makedepends = git
+	depends = glibc
+	depends = libgcc
+	depends = libstdc++
+	depends = qt6-base
+	depends = qt6-declarative
+	depends = qt6-wayland
+	depends = qt6-webengine
+	depends = openssl
+	depends = zlib
+	depends = hicolor-icon-theme
+	provides = tavern=0.1.0
+	conflicts = tavern
+	options = !lto
+	source = tavern::git+https://github.com/VkareGit/tavern.git
+	sha256sums = SKIP
+
+pkgname = tavern-git

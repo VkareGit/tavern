@@ -1,0 +1,197 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Builds the AUR recipes (packaging/aur/tavern, packaging/aur/tavern-git) in
+# a clean Arch Linux system and checks them with namcap, without root and
+# without a container engine.
+#
+#   packaging/aur/clean-build                build both recipes
+#   packaging/aur/clean-build tavern         only one (tavern or tavern-git)
+#   options: --commit REV    build the commit REV of this checkout instead of
+#                            the working tree as it is now
+#            --paths "P..."  with --commit (default HEAD): those paths taken
+#                            from the working tree, the rest from the commit,
+#                            to try one change while others are unfinished
+#
+# The system: Arch's official bootstrap tarball (pinned in
+# packaging/lib/arch.sh), unpacked fresh for every recipe under
+# build/packaging/systems/arch-aur and entered with bubblewrap in a user
+# namespace, as packaging/lib/common.sh does for the other distributions.
+# In it, as its root, pacman installs base-devel and the recipe's declared
+# depends and makedepends, nothing else; then makepkg runs as an ordinary
+# user (the invoking user's id) that sees nothing of this machine but the
+# recipe, the sources and the output directory. A package that builds only
+# because of something this machine has installed fails there. Afterwards
+# namcap (installed only then) checks the PKGBUILD and the built package,
+# and the package's program is run without a display.
+#
+# The sources: the public address does not exist yet, so the recipes are
+# generated with it replaced (packaging/aur/generate --out --url
+# file:///srv/tavern): /srv/tavern.git is a bare copy of this checkout with
+# the tree to build as one commit tagged v<version> (made in a scratch clone,
+# never in this checkout), and /srv/tavern/releases/download/v<version>/
+# holds that tag's source archive made the way bin/release makes it. The
+# recipes in packaging/aur differ from the ones built only in that address
+# and the archive's checksum.
+#
+# Writes build/packaging/aur/: <recipe>.log, <recipe>.namcap.txt, the
+# packages in packages/, and pacman's package cache in pacman-cache/ (kept,
+# so a second run downloads only what changed). Needs bwrap, unshare with
+# --map-auto (/etc/subuid, /etc/subgid), curl, tar with zstd, git, python3
+# and about 3 GB of disk.
+set -eu
+
+ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
+PKG_BY=packaging/aur/clean-build
+. "$ROOT/packaging/lib/common.sh"
+. "$ROOT/packaging/lib/arch.sh"
+
+COMMIT=""
+PATHS=""
+RECIPES=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --commit) [ $# -ge 2 ] || fail "--commit needs a revision"; COMMIT="$2"; shift 2 ;;
+        --paths) [ $# -ge 2 ] || fail "--paths needs a list of paths"; PATHS="$2"; shift 2 ;;
+        tavern|tavern-git) RECIPES="$RECIPES $1"; shift ;;
+        -h|--help) sed -n '2,40p' "$0"; exit 0 ;;
+        *) echo "$PKG_BY: unknown argument $1" >&2; exit 2 ;;
+    esac
+done
+RECIPES="${RECIPES:-tavern tavern-git}"
+[ -z "$PATHS" ] || COMMIT="${COMMIT:-HEAD}"
+
+[ "$(id -u)" != 0 ] || fail "run this as yourself, not as root"
+for tool in bwrap unshare curl tar zstd git python3 sha256sum; do
+    command -v "$tool" >/dev/null 2>&1 || fail "$tool is missing"
+done
+grep -q "^$(id -un):" /etc/subuid 2>/dev/null || fail "/etc/subuid has no range for $(id -un); pacman in the system needs one"
+
+packaging_claim
+workdir_claim --by "$PKG_BY" --within "$PKG_DIR" "$PKG_DIR/aur"
+AUR_DIR="$WORKDIR"
+workdir_claim --by "$PKG_BY" --within "$AUR_DIR" "$AUR_DIR/pacman-cache"
+CACHE="$WORKDIR"
+workdir_claim --by "$PKG_BY" --within "$AUR_DIR" "$AUR_DIR/work"
+WORK="$WORKDIR"
+# As the namespace's root: makepkg leaves its package directories without
+# read permission for their owner.
+as_mapped_root python3 -I "$ROOT/tools/workdir.py" clean --by "$PKG_BY" --within "$AUR_DIR" "$WORK" >/dev/null ||
+    fail "cannot empty $WORK"
+workdir_claim --by "$PKG_BY" --within "$AUR_DIR" "$AUR_DIR/packages"
+workdir_clean --by "$PKG_BY" --within "$AUR_DIR" "$WORKDIR"
+PACKAGES="$WORKDIR"
+
+step "the sources as the public repository would serve them"
+VERSION="$(sed -n 's/^TAVERN_VERSION=//p' "$ROOT/packaging/project.env")"
+[ -n "$VERSION" ] || fail "no TAVERN_VERSION in packaging/project.env"
+mkdir -p "$WORK/srv/tavern/releases/download/v$VERSION"
+SNAP="$WORK/snapshot"
+tree_snapshot "$SNAP" "$COMMIT" "$PATHS"
+git -C "$SNAP" -c user.name="clean build" -c user.email="clean-build@localhost" \
+    tag -a -f -m "Tavern $VERSION" "v$VERSION" >/dev/null
+git clone --quiet --bare --no-hardlinks "$SNAP" "$WORK/srv/tavern.git"
+ARCHIVE="$WORK/srv/tavern/releases/download/v$VERSION/tavern-$VERSION.tar.gz"
+git -C "$SNAP" archive --format=tar.gz --prefix="tavern-$VERSION/" -o "$ARCHIVE" "v$VERSION"
+SUM="$(sha256_of "$ARCHIVE")"
+echo "$SNAPSHOT_WHAT, as $(git -C "$SNAP" rev-parse --short=12 HEAD) tagged v$VERSION; archive $SUM"
+python3 -I "$ROOT/packaging/aur/generate" --out "$WORK/recipes" --url file:///srv/tavern --version "$VERSION" --sha256 "$SUM" >/dev/null
+echo "recipes generated with the address file:///srv/tavern in build/packaging/aur/work/recipes"
+
+# The dependencies a recipe declares, from its .SRCINFO.
+declared() {
+    sed -n 's/^\t\(make\)\{0,1\}depends = //p' "$1/.SRCINFO" | sed 's/[<>=].*//' | sort -u | tr '\n' ' '
+}
+
+SYSTEM=arch-aur
+failures=0
+for recipe in $RECIPES; do
+    LOG="$AUR_DIR/$recipe.log"
+    : >"$LOG"
+    step "$recipe: a fresh Arch system (log: build/packaging/aur/$recipe.log)"
+    arch_unpack "$SYSTEM" "$LOG"
+    deps="$(declared "$WORK/recipes/$recipe")"
+    echo "pacman installs: base-devel $deps"
+    if ! system_root "$SYSTEM" \
+        --bind "$CACHE" /var/cache/pacman/pkg \
+        --setenv DEPS "$deps" --setenv BUILD_UID "$(id -u)" --setenv BUILD_GID "$(id -g)" \
+        -- /bin/sh -c '
+            set -eu
+            # shellcheck disable=SC2086 # one package per word
+            pacman -Syu --noconfirm --needed base-devel $DEPS
+            echo "== installed"
+            pacman -Q
+            echo "builder:x:$BUILD_UID:$BUILD_GID:builder:/home/builder:/bin/bash" >>/etc/passwd
+            echo "builder:x:$BUILD_GID:" >>/etc/group' >>"$LOG" 2>&1; then
+        echo "FAIL: pacman could not prepare the system; see the log"
+        failures=$((failures + 1))
+        continue
+    fi
+    echo "the system holds $(sed -n '/^== installed$/,$p' "$LOG" | grep -c ' ') packages (listed in the log)"
+
+    workdir_claim --by "$PKG_BY" --within "$WORK" "$WORK/$recipe"
+    RUN="$WORKDIR"
+    mkdir -p "$RUN/recipe" "$RUN/src" "$RUN/build" "$RUN/out"
+    cp "$WORK/recipes/$recipe/PKGBUILD" "$RUN/recipe/"
+    step "$recipe: makepkg as an ordinary user"
+    if ! system_user "$SYSTEM" \
+        --ro-bind "$WORK/srv" /srv \
+        --bind "$RUN" /work \
+        --tmpfs /home/builder --setenv HOME /home/builder --setenv USER builder \
+        --setenv SRCDEST /work/src --setenv BUILDDIR /work/build --setenv PKGDEST /work/out \
+        --chdir /work/recipe \
+        -- makepkg --noconfirm >>"$LOG" 2>&1; then
+        echo "FAIL: makepkg failed; the end of the log:"
+        tail -n 30 "$LOG"
+        failures=$((failures + 1))
+        continue
+    fi
+    (cd "$RUN/out" && ls)
+    cp "$RUN/out"/*.pkg.tar.* "$PACKAGES/"
+    MAIN="$(cd "$RUN/out" && ls ./*.pkg.tar.zst | grep -v -- '-debug-' | head -n 1)"
+    MAIN="${MAIN#./}"
+
+    step "$recipe: namcap and a run of the packaged program"
+    system_root "$SYSTEM" --bind "$CACHE" /var/cache/pacman/pkg -- \
+        pacman -S --noconfirm --needed namcap >>"$LOG" 2>&1 || fail "cannot install namcap in the system"
+    mkdir -p "$RUN/check/root"
+    tar -xf "$RUN/out/$MAIN" -C "$RUN/check/root" usr
+    system_user "$SYSTEM" \
+        --ro-bind "$RUN" /work \
+        --ro-bind "$ROOT/packaging/aur/$recipe/PKGBUILD" /recipe/PKGBUILD \
+        --tmpfs /home/builder --setenv HOME /home/builder \
+        -- /bin/sh -c '
+            echo "== namcap PKGBUILD (the recipe in packaging/aur, with the real address)"
+            namcap /recipe/PKGBUILD
+            echo "== namcap PKGBUILD (the recipe built here)"
+            namcap /work/recipe/PKGBUILD
+            for package in /work/out/*.pkg.tar.zst; do
+                echo "== namcap $(basename "$package")"
+                namcap "$package"
+            done' >"$AUR_DIR/$recipe.namcap.txt" 2>&1 || true
+    sed 's/^/  /' "$AUR_DIR/$recipe.namcap.txt"
+    # The program from the package, on the system with only its declared
+    # dependencies: its version, and that it finds the stand-ins beside it.
+    if system_user "$SYSTEM" \
+        --ro-bind "$RUN/check/root/usr/lib/tavern" /usr/lib/tavern \
+        --symlink ../lib/tavern/tavern /usr/bin/tavern \
+        --tmpfs /home/builder --setenv HOME /home/builder \
+        --setenv XDG_CONFIG_HOME /home/builder/config --setenv XDG_DATA_HOME /home/builder/data \
+        --setenv XDG_CACHE_HOME /home/builder/cache \
+        -- /bin/sh -c 'tavern version && tavern folder --json' >"$RUN/check/run.txt" 2>&1 &&
+        grep -q '"standIns":"/usr/lib/tavern/stubs"' "$RUN/check/run.txt"; then
+        echo "packaged program: $(head -n 1 "$RUN/check/run.txt"), stand-ins found in /usr/lib/tavern/stubs"
+    else
+        echo "FAIL: the packaged program did not run:"
+        cat "$RUN/check/run.txt"
+        failures=$((failures + 1))
+    fi
+done
+
+system_delete "$SYSTEM"
+step "packages in build/packaging/aur/packages"
+ls -l "$PACKAGES" | sed 1d
+if [ "$failures" -gt 0 ]; then
+    echo "$PKG_BY: FAILED ($failures)"
+    exit 1
+fi
+echo "$PKG_BY: OK ($RECIPES built in a clean Arch system from $SNAPSHOT_WHAT)"
