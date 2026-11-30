@@ -15,7 +15,7 @@ version = 1
 # compile them into the program).
 [[annotations]]
 path = "**"
-SPDX-FileCopyrightText = "2026 Pawel Smietana"
+SPDX-FileCopyrightText = "Pawel Smietana"
 SPDX-License-Identifier = "GPL-3.0-or-later"
 
 # The AUR recipes and their generated metadata are package sources, which
@@ -24,7 +24,7 @@ SPDX-License-Identifier = "GPL-3.0-or-later"
 # files hold Arch's 0BSD text.
 [[annotations]]
 path = ["packaging/aur/tavern/**", "packaging/aur/tavern-git/**"]
-SPDX-FileCopyrightText = "2026 Pawel Smietana"
+SPDX-FileCopyrightText = "Pawel Smietana"
 SPDX-License-Identifier = "0BSD"
 
 # The README's screenshots: the project's own window, drawn by its own tests
@@ -32,7 +32,7 @@ SPDX-License-Identifier = "0BSD"
 # design/. Named here so that is said, not only implied by the table above.
 [[annotations]]
 path = "docs/screenshots/**"
-SPDX-FileCopyrightText = "2026 Pawel Smietana"
+SPDX-FileCopyrightText = "Pawel Smietana"
 SPDX-License-Identifier = "GPL-3.0-or-later"
 
 # Files that mention an SPDX line in their text, not as their own header
@@ -41,5 +41,5 @@ SPDX-License-Identifier = "GPL-3.0-or-later"
 [[annotations]]
 path = ["stubs/tests/fields_table.py"]
 precedence = "override"
-SPDX-FileCopyrightText = "2026 Pawel Smietana"
+SPDX-FileCopyrightText = "Pawel Smietana"
 SPDX-License-Identifier = "GPL-3.0-or-later"
