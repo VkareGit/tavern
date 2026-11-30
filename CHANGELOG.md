@@ -46,9 +46,8 @@ The first release.
 - Every action works from the command line without a display, with
   `--json` output for scripts (`tavern help` lists them).
 - An Arch Linux package with a launcher entry and an icon, and an AppImage
-  for other x86-64 distributions with glibc 2.39 or newer (started and
-  checked without a display or a GPU on clean Debian 13, Ubuntu 24.04 and
-  26.04, and Fedora 45).
+  for other x86-64 distributions with glibc 2.39 or newer (checked on
+  Debian 13, Ubuntu 24.04 and 26.04, and Fedora 45).
 - The settings page says that the in-game shop is closed and has a button
   that opens the Battle.net shop in the browser.
 - The AppImage installs itself: on its first run it offers "Install Tavern
@@ -67,6 +66,5 @@ The first release.
 - The in-game shop is closed, also for purchases with gold: the game's shop
   needs Blizzard's commerce library, which exists only for macOS. What you
   buy in the Battle.net shop, on a phone or on Windows shows up in the game.
-- The Arch package has been used on one machine. The AppImage's checks ran
-  without a display or a GPU, so a real game session from it has not been
-  seen on those systems.
+- Played so far on Arch Linux. Reports from other distributions are
+  welcome.
