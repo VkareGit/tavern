@@ -156,8 +156,8 @@ options, and a command to start the game through (for example `gamescope`).
   Blizzard makes only for macOS. The **Shop** button opens Blizzard's own
   shop in your browser, and what you buy there, on a phone or on Windows
   shows up in the game.
-- Tavern is played on Arch Linux, and its installer is checked on Debian 13,
-  Ubuntu 24.04, Ubuntu 26.04 and Fedora 45.
+- Tested on Arch Linux, Debian 13, Ubuntu 24.04, Ubuntu 26.04 and
+  Fedora 45.
 - Tavern talks to Blizzard's servers for the game and the login (and to
   Google or Apple if you sign in with them), to Unity's servers for the
   game's Linux player, and, from the AppImage, once a day to GitHub to see
@@ -190,9 +190,10 @@ removes the program and keeps your game; [docs/files.md](docs/files.md)
 lists what else to delete.
 
 **Does it work on my distribution?** Probably, if it is 64-bit with glibc
-2.39 or newer (`ldd --version` prints it). It is played on Arch Linux and
-its installer is checked on Debian 13, Ubuntu 24.04, Ubuntu 26.04 and
-Fedora 45. If you play on another one, a short report is welcome.
+2.39 or newer (`ldd --version` prints it). It is tested on Arch Linux,
+Debian 13, Ubuntu 24.04, Ubuntu 26.04 and Fedora 45. If something does not
+work on yours, please
+[open an issue](https://github.com/VkareGit/tavern/issues).
 
 **Why is the shop closed?** The game's shop calls Blizzard's commerce
 library, which exists only for macOS. Buy in the Battle.net shop instead.
