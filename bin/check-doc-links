@@ -1,0 +1,75 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Says whether every relative link, anchor and image of README.md and
+# docs/*.md leads somewhere: the file or directory exists, and an anchor
+# (#part) names a heading of the file it points into. Addresses with a
+# scheme (https:, mailto:) are not fetched. Status 1 and one line per broken
+# link if any is broken. A stage of bin/check.
+#
+#   bin/check-doc-links
+#
+# Anchors are made from headings as GitHub makes them (its gfm heading ids,
+# as rendered on github.com): lower case, every character that is not a
+# letter, digit, space, '-' or '_' dropped, spaces turned into '-', and a
+# repeated heading numbered -1, -2 and so on. Text inside ``` fences and
+# `code spans` is not read as links.
+set -eu
+
+ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
+exec python3 -I - "$ROOT" <<'PYTHON'
+import glob, os, re, sys
+from urllib.parse import unquote
+
+root = sys.argv[1]
+files = [os.path.join(root, "README.md")] + sorted(glob.glob(os.path.join(root, "docs", "*.md")))
+
+def prose(path):
+    """The file's lines outside ``` fences, with code spans blanked."""
+    out, fenced = [], False
+    with open(path, encoding="utf-8") as f:
+        for number, line in enumerate(f, 1):
+            if line.lstrip().startswith("```"):
+                fenced = not fenced
+                continue
+            if not fenced:
+                out.append((number, re.sub(r"`[^`]*`", "", line)))
+    return out
+
+anchors_of = {}
+def anchors(path):
+    if path not in anchors_of:
+        seen, found = {}, set()
+        for _, line in prose(path):
+            m = re.match(r"\s{0,3}#{1,6}\s+(.*?)\s*#*\s*$", line)
+            if not m:
+                continue
+            text = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", m.group(1))
+            slug = re.sub(r"[^\w\- ]", "", text.lower()).replace(" ", "-")
+            n = seen.get(slug, 0)
+            seen[slug] = n + 1
+            found.add(slug if n == 0 else f"{slug}-{n}")
+        anchors_of[path] = found
+    return anchors_of[path]
+
+link = re.compile(r"!?\[[^\]]*\]\(\s*<?([^)\s>]+)>?(?:\s+\"[^\"]*\")?\s*\)|^\s*\[[^\]]+\]:\s*(\S+)")
+broken, count = [], 0
+for path in files:
+    shown = os.path.relpath(path, root)
+    for number, line in prose(path):
+        for m in link.finditer(line):
+            target = m.group(1) or m.group(2)
+            if re.match(r"[a-zA-Z][a-zA-Z0-9+.-]*:", target):
+                continue
+            count += 1
+            place, _, anchor = target.partition("#")
+            into = os.path.normpath(os.path.join(os.path.dirname(path), unquote(place))) if place else path
+            if not os.path.exists(into):
+                broken.append(f"{shown}:{number}: {target}: no such file")
+            elif anchor and (not into.endswith(".md") or unquote(anchor) not in anchors(into)):
+                broken.append(f"{shown}:{number}: {target}: no heading #{anchor} in {os.path.relpath(into, root)}")
+if broken:
+    print("\n".join(broken), file=sys.stderr)
+    print(f"bin/check-doc-links: {len(broken)} of {count} links lead nowhere", file=sys.stderr)
+    sys.exit(1)
+print(f"bin/check-doc-links: {count} relative links and images in {len(files)} files lead somewhere")
+PYTHON

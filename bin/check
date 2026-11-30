@@ -13,6 +13,10 @@
 #                UndefinedBehaviorSanitizer (separate build directory)
 #   +  package   bin/install --lint: PKGBUILD, desktop entry, packaged files
 #   +  aur       packaging/aur/generate --check: the AUR recipes up to date
+#   +  readme    bin/readme-screenshots --check: the README's pictures and
+#                legends match docs/screenshots/callouts.json
+#   +  links     bin/check-doc-links: every relative link, anchor and image
+#                of README.md and docs/*.md leads somewhere
 #   +  reuse     reuse lint (REUSE.toml, LICENSES/); SKIP without the tool
 #   +  killtest  tests/install/kill-test --rounds 5 (KILL_ROUNDS) against the
 #                clean build
@@ -211,6 +215,20 @@ if stage aur python3 -I "$ROOT/packaging/aur/generate" --check; then
     report aur PASS "$(tail -n 1 "$LOGS/aur.log") (${elapsed}s)"
 else
     report aur FAIL "packaging/aur is out of date; run packaging/aur/generate"
+fi
+
+# The README's pictures and their numbered legends come from one definition
+# (docs/screenshots/callouts.json); both must be what it says now.
+if stage readme "$ROOT/bin/readme-screenshots" --check; then
+    report readme PASS "$(tail -n 1 "$LOGS/readme.log" | sed 's/^bin\/readme-screenshots: //') (${elapsed}s)"
+else
+    report readme FAIL "the README's pictures are out of date; run bin/readme-screenshots"
+fi
+
+if stage links "$ROOT/bin/check-doc-links"; then
+    report links PASS "$(tail -n 1 "$LOGS/links.log" | sed 's/^bin\/check-doc-links: //') (${elapsed}s)"
+else
+    report links FAIL "$(tail -n 1 "$LOGS/links.log" | sed 's/^bin\/check-doc-links: //')"
 fi
 
 # Every file's copyright and licence (REUSE.toml, LICENSES/), with the REUSE

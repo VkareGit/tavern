@@ -1,0 +1,74 @@
+{
+  "comment": "The README's pictures and what is marked on them. bin/readme-screenshots makes each picture from the window's test state named here (tests/app/states.json, in English with the default accent), draws a ring around the items named by object name and, for a callout with a number, a numbered disc beside it, and writes the legend texts into README.md between <!-- picture:FILE --> and <!-- end picture:FILE -->. 'crop' keeps the columns from left to right, and rows around everything marked and the items in 'around' ('margin' pixels more), or from 'top' to 'bottom'. 'side' is where a number goes first if it fits: right, left, above, below, above-right, above-left, below-right, below-left. 'online': the picture shows Battle.net's real login page, so only bin/readme-screenshots --online makes it (it loads the page from Battle.net); the run without it leaves the committed picture as it is.",
+  "pictures": [
+    { "file": "main", "state": "ready",
+      "alt": "Tavern's main window: \"Ready to play\" with a yellow Play button, beside a painting of a tavern with a fire and cards on a table",
+      "callouts": [] },
+    { "file": "main-tour", "state": "ready",
+      "alt": "The main window with numbered marks on Play, the two status chips, Check files, Log out, Shop, Settings and the help button",
+      "callouts": [
+        {"number": 1, "items": ["primaryButton"], "side": "below", "text": "**Play** starts Hearthstone. When something is missing or out of date, the same button says **Install**, **Update** or **Log in** instead."},
+        {"number": 2, "items": ["gameStatus", "loginStatus"], "side": "above", "text": "The status chips: whether the game is installed and up to date, and whether you are logged in."},
+        {"number": 3, "items": ["verifyButton"], "side": "below", "text": "**Check files** looks for damaged or missing game files and downloads them again from Blizzard."},
+        {"number": 4, "items": ["logOutButton"], "side": "below", "text": "**Log out** deletes the saved Battle.net login from this computer."},
+        {"number": 5, "items": ["shopButton"], "side": "below", "text": "**Shop** opens Blizzard's own Battle.net shop in your browser."},
+        {"number": 6, "items": ["settingsButton"], "side": "below", "text": "**Settings** holds the region, the game's language, its display, graphics and sound, the Tavern folder, and more."},
+        {"number": 7, "items": ["shortcutsButton"], "side": "below", "text": "**?** lists the keyboard shortcuts: everything in the window works from the keyboard too."}
+      ] },
+    { "file": "step-install-tavern", "state": "first-run-install-offer",
+      "alt": "The first window of a downloaded Tavern: \"Welcome to Tavern\" and a yellow button, marked, to install Tavern on this computer, above a smaller one to just run it this time",
+      "crop": {"left": 0, "right": 600, "around": ["installStepHeadline", "installStepActions"], "margin": 24},
+      "callouts": [
+        {"items": ["installStepInstall"]}
+      ] },
+    { "file": "step-folder", "state": "first-run",
+      "alt": "The first-run page asking where Tavern keeps the game, proposing ~/Games/Tavern, with numbered marks on the folder card and the Continue button",
+      "crop": {"left": 0, "right": 600, "around": ["firstRunHeadline"], "margin": 24},
+      "callouts": [
+        {"number": 1, "items": ["folderCard"], "side": "right", "text": "The proposed folder, `~/Games/Tavern`, with the room the game needs and the room free there. **Choose another folder** picks a different one, on another disk if you like."},
+        {"number": 2, "items": ["firstRunButton"], "side": "right", "text": "**Continue** with this folder. Tavern checks it first and says plainly if it will not do."}
+      ] },
+    { "file": "step-installing", "state": "installing-40",
+      "alt": "The main window while Hearthstone downloads: a progress card at 40 percent with the speed, the files and the time left, and numbered marks on it, on Cancel and on Log in",
+      "crop": {"left": 0, "right": 600, "around": ["headline"], "margin": 24},
+      "callouts": [
+        {"number": 1, "items": ["progress"], "side": "right", "text": "How far the download is, how fast it goes and about how long is left."},
+        {"number": 2, "items": ["primaryButton"], "side": "below", "text": "**Cancel** stops it. Nothing is lost: the next start goes on where it stopped."},
+        {"number": 3, "items": ["logInButton"], "side": "right", "text": "**Log in** while you wait."}
+      ] },
+    { "file": "step-login", "state": "login-page", "online": true,
+      "alt": "Tavern's login view with Battle.net's own login page inside the window on the right, and on the left a button to log in with the system browser and a help button about Google and Apple accounts, all numbered",
+      "callouts": [
+        {"number": 1, "items": ["loginPanel"], "side": "left", "text": "Battle.net's own login page, loaded from Battle.net and shown inside Tavern's window."},
+        {"number": 2, "items": ["systemBrowserButton"], "side": "left", "text": "**Log in with the system browser** opens the same page in your browser instead; Tavern moves on by itself when you finish there."},
+        {"number": 3, "items": ["helpButton"], "side": "left", "text": "Help for Google, Apple and other sign-ins."}
+      ] },
+    { "file": "step-playing", "state": "running",
+      "alt": "The main window while the game runs: \"Hearthstone is running\", the status chips and a Stop button",
+      "crop": {"left": 0, "right": 600, "around": ["headline", "actions"], "margin": 24},
+      "callouts": [] },
+    { "file": "settings-game", "state": "settings",
+      "alt": "The top of the Settings page with numbered marks on the region, the game language, the update switch and the shop button",
+      "crop": {"left": 120, "right": 840, "top": 0, "bottom": 480},
+      "callouts": [
+        {"number": 1, "items": ["regionChoice"], "side": "left", "text": "**Region**: the Battle.net region your account plays in."},
+        {"number": 2, "items": ["localeChoice"], "side": "left", "text": "**Game language**: the language of the cards and menus."},
+        {"number": 3, "items": ["updateBeforePlayingSwitch"], "side": "left", "text": "**Update before playing**: look for a new version each time you press Play."},
+        {"number": 4, "items": ["openShopButton"], "side": "right", "text": "**Open the Battle.net shop** in your browser; the shop inside the game is closed."}
+      ] },
+    { "file": "settings-folder", "state": "settings-folder",
+      "alt": "The Game folder section of Settings with numbered marks on the Tavern folder and the Move button",
+      "crop": {"left": 120, "right": 840, "around": ["folderSection"], "margin": 16},
+      "callouts": [
+        {"number": 1, "items": ["currentFolder"], "side": "above", "text": "The Tavern folder: the game, its own settings, your saved login and the download store, together."},
+        {"number": 2, "items": ["moveFolderButton"], "side": "left", "text": "**Move…** puts it somewhere else, on the same disk or another one, without downloading the game again."}
+      ] },
+    { "file": "settings-this-tavern", "state": "settings-this-tavern-installed",
+      "alt": "The About section of Settings with numbered marks on the switch that looks for a newer Tavern and the button that removes Tavern from this computer",
+      "crop": {"left": 120, "right": 840, "around": ["thisTavernRow", "tavernReleaseRow"], "margin": 16},
+      "callouts": [
+        {"number": 1, "items": ["tavernReleaseSwitch"], "side": "left", "text": "**Tell me when a new version of Tavern is out**: once a day, the AppImage asks GitHub whether there is one."},
+        {"number": 2, "items": ["thisTavernRemove"], "side": "left", "text": "**Remove Tavern from this computer…** asks whether to keep the game, then removes exactly what the install wrote."}
+      ] }
+  ]
+}

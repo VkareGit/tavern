@@ -1,29 +1,62 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Makes the README's screenshots again from the window's own tests, so they
-# show the window as it is now.
+# Makes the README's pictures again from the window's own tests, so they
+# show the window as it is now, and writes their legends into README.md.
 #
-#   bin/readme-screenshots              build into build/readme-screenshots, write docs/screenshots/
+#   bin/readme-screenshots              build into build/readme-screenshots, write docs/screenshots/ and README.md
+#                                       (every picture but the one of Battle.net's login page, which stays as it is)
+#   bin/readme-screenshots --online     the same, and the login page's picture too: needs the network and bwrap
 #   bin/readme-screenshots --dir DIR    build elsewhere under build/
+#   bin/readme-screenshots --check      build nothing: say whether the pictures and the README's legends
+#                                       are what docs/screenshots/callouts.json asks for (status 1 if not)
 #
-# The pictures come from tests/app (layoutOfEveryState, row "en default"):
-# the window offscreen, in English, with the default accent, driven by the
-# fake backend through the states of tests/app/states.json. Every name,
-# number and folder in them is made up there; the login is the tests' own
-# stand-in page, not Battle.net's. The row also runs its layout and contrast
-# checks, so a picture is only copied when they pass.
+# What is pictured and marked is docs/screenshots/callouts.json: for each
+# picture, a state of tests/app/states.json, the items to ring (by object
+# name), the numbers beside them and the legend's text. tests/app
+# (layoutOfEveryState, row "en default") puts the window offscreen in each
+# state, in English with the default accent, driven by the fake backend:
+# every name, number and folder in the pictures is made up there. The row
+# also runs its layout and contrast checks, so a picture is only copied when
+# they pass.
 #
-# Which state becomes which file is the list below. Each copy is made
-# smaller with oxipng, or else optipng, when one is installed; without either
-# the files are copied as they are.
+# A picture marked "online" (the login step) shows Battle.net's own login
+# page, which only Battle.net serves, so only --online makes it: tests/app's
+# realLoginPicture opens the login view as `tavern open` does, waits until
+# the page has loaded and stopped changing, and saves it. Nothing is typed,
+# clicked or sent in the page, and no consent banner is dismissed (a banner
+# the page shows stays in the picture, as a person would see it). The test
+# runs under bwrap with the whole file system read-only except one throwaway
+# directory, which is its HOME, XDG directories and TMPDIR, so it cannot
+# reach a saved login or cookies of this computer nor leave anything
+# behind; afterwards every file in that directory must be one the run is
+# known to make (the pictures, Qt's QML cache and Chromium's empty NSS
+# store), and the directory is removed. LANG is en_US, so the page is
+# English. Without --online the committed picture is kept as it is, and
+# --check compares it with its definition like every other. tests/app/callouts.cpp draws the rings and numbers from where the
+# items are on screen, and keeps the picture's entry of the definition in
+# the PNG's "Tavern-Callouts" text chunk.
+#
+# README.md holds each picture between <!-- picture:FILE --> and
+# <!-- end picture:FILE -->: the image with its alt text and, for a picture
+# with numbers, the numbered legend. This script writes those blocks;
+# --check compares them, and each PNG's text chunk, with the definition (the
+# text and the items, not the pixels, which differ between font versions).
+#
+# Each copy is made smaller with oxipng, or else optipng, when one is
+# installed (keeping the text chunk); without either the files are copied
+# as they are.
 set -eu
 
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 DIR="$ROOT/build/readme-screenshots"
+CHECK=0
+ONLINE=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --dir) DIR="$2"; shift 2 ;;
-        -h|--help) sed -n '2,18p' "$0"; exit 0 ;;
+        --check) CHECK=1; shift ;;
+        --online) ONLINE=1; shift ;;
+        -h|--help) sed -n '2,47p' "$0"; exit 0 ;;
         *) echo "bin/readme-screenshots: unknown argument $1" >&2; exit 2 ;;
     esac
 done
@@ -32,14 +65,150 @@ case "$DIR" in
     *) DIR="$PWD/$DIR" ;;
 esac
 OUT="$ROOT/docs/screenshots"
-. "$ROOT/tools/workdir.sh"
+DEFINITION="$OUT/callouts.json"
 
-# state in tests/app/states.json -> file in docs/screenshots
-SHOTS="ready:main
-installing-40:installing
-first-run:first-run
-settings:settings
-login-page:login"
+# The legends and the check, in one place: `definition` looks at the
+# definition alone, `blocks` writes README.md's picture blocks, `check`
+# compares them and the pictures with the definition.
+legends() {
+    python3 -I - "$1" "$ROOT" <<'PYTHON'
+import json, os, re, struct, sys, zlib
+
+mode, root = sys.argv[1], sys.argv[2]
+definition_path = os.path.join(root, "docs/screenshots/callouts.json")
+readme_path = os.path.join(root, "README.md")
+problems = []
+
+with open(definition_path, encoding="utf-8") as f:
+    pictures = json.load(f)["pictures"]
+with open(os.path.join(root, "tests/app/states.json"), encoding="utf-8") as f:
+    states = {s["name"] for s in json.load(f)["states"]}
+
+files = [p["file"] for p in pictures]
+for name in sorted({n for n in files if files.count(n) > 1}):
+    problems.append(f"callouts.json: the picture {name} is defined twice")
+for p in pictures:
+    where = f"callouts.json, {p.get('file')}"
+    if not re.fullmatch(r"[a-z0-9-]+", p.get("file", "")):
+        problems.append(f"{where}: a file name of lower-case letters, digits and dashes is needed")
+    if p.get("state") not in states:
+        problems.append(f"{where}: no state {p.get('state')!r} in tests/app/states.json")
+    if not isinstance(p.get("online", False), bool):
+        problems.append(f"{where}: 'online' is true or false")
+    if not p.get("alt", "").strip():
+        problems.append(f"{where}: no alt text")
+    numbers = [c.get("number", 0) for c in p["callouts"] if c.get("number", 0)]
+    if numbers != list(range(1, len(numbers) + 1)):
+        problems.append(f"{where}: the numbers are {numbers}, not 1 to {len(numbers)} in order")
+    for c in p["callouts"]:
+        if not c.get("items"):
+            problems.append(f"{where}: a callout names no item")
+        if c.get("number", 0) and not c.get("text", "").strip():
+            problems.append(f"{where}: number {c['number']} has no legend text")
+
+if mode == "definition":
+    sys.exit("\n".join(problems) if problems else 0)
+
+def block(p):
+    lines = [f"<!-- picture:{p['file']} -->",
+             f"![{p['alt']}](docs/screenshots/{p['file']}.png)"]
+    legend = [c for c in p["callouts"] if c.get("number", 0)]
+    if legend:
+        lines.append("")
+        lines += [f"{c['number']}. {c['text']}" for c in legend]
+    lines.append(f"<!-- end picture:{p['file']} -->")
+    return "\n".join(lines)
+
+with open(readme_path, encoding="utf-8") as f:
+    readme = f.read()
+pattern = re.compile(r"<!-- picture:([a-z0-9-]+) -->.*?<!-- end picture:\1 -->", re.S)
+found = [m.group(1) for m in pattern.finditer(readme)]
+for name in files:
+    if found.count(name) != 1:
+        problems.append(f"README.md: the picture {name} is there {found.count(name)} times, not once")
+for name in sorted(set(found) - set(files)):
+    problems.append(f"README.md: the picture {name} is not in callouts.json")
+by_file = {p["file"]: p for p in pictures}
+
+def text_chunks(path):
+    """The PNG's text chunks (tEXt, zTXt, iTXt) by keyword."""
+    with open(path, "rb") as f:
+        data = f.read()
+    if data[:8] != b"\x89PNG\r\n\x1a\n":
+        raise ValueError("not a PNG")
+    chunks, at = {}, 8
+    while at + 8 <= len(data):
+        length, kind = struct.unpack(">I4s", data[at:at + 8])
+        body = data[at + 8:at + 8 + length]
+        at += 12 + length
+        if kind == b"tEXt":
+            key, _, text = body.partition(b"\0")
+            chunks[key.decode("latin-1")] = text.decode("latin-1")
+        elif kind == b"zTXt":
+            key, _, rest = body.partition(b"\0")
+            chunks[key.decode("latin-1")] = zlib.decompress(rest[1:]).decode("latin-1")
+        elif kind == b"iTXt":
+            key, _, rest = body.partition(b"\0")
+            compressed, rest = rest[0], rest[2:]
+            _language, _, rest = rest.partition(b"\0")
+            _translated, _, text = rest.partition(b"\0")
+            chunks[key.decode("latin-1")] = (zlib.decompress(text) if compressed else text).decode("utf-8")
+        elif kind == b"IEND":
+            break
+    return chunks
+
+if mode == "blocks":
+    if problems:
+        sys.exit("\n".join(problems))
+    readme = pattern.sub(lambda m: block(by_file[m.group(1)]), readme)
+    with open(readme_path + ".new", "w", encoding="utf-8") as f:
+        f.write(readme)
+    os.replace(readme_path + ".new", readme_path)
+    print(f"README.md: {len(files)} picture blocks written from docs/screenshots/callouts.json")
+    sys.exit(0)
+
+for m in pattern.finditer(readme):
+    name = m.group(1)
+    if name in by_file and m.group(0) != block(by_file[name]):
+        problems.append(f"README.md: the block of {name} is not what callouts.json says")
+shots = os.path.join(root, "docs/screenshots")
+for p in pictures:
+    path = os.path.join(shots, p["file"] + ".png")
+    if not os.path.exists(path):
+        problems.append(f"docs/screenshots/{p['file']}.png is missing")
+        continue
+    try:
+        record = text_chunks(path).get("Tavern-Callouts")
+    except (OSError, ValueError, zlib.error) as error:
+        problems.append(f"docs/screenshots/{p['file']}.png cannot be read: {error}")
+        continue
+    if record is None:
+        problems.append(f"docs/screenshots/{p['file']}.png says nothing of what it marks")
+    elif json.loads(record) != p:
+        problems.append(f"docs/screenshots/{p['file']}.png was made from another version of its entry in callouts.json")
+for name in sorted(os.listdir(shots)):
+    if name.endswith(".png") and name[:-4] not in files:
+        problems.append(f"docs/screenshots/{name} is not in callouts.json")
+if problems:
+    print("\n".join(problems), file=sys.stderr)
+    print("bin/readme-screenshots: out of date; run bin/readme-screenshots", file=sys.stderr)
+    sys.exit(1)
+print(f"bin/readme-screenshots: {len(files)} pictures and their legends match callouts.json")
+PYTHON
+}
+
+if [ "$CHECK" = 1 ]; then
+    legends check
+    exit
+fi
+if [ "$ONLINE" = 1 ] && ! command -v bwrap >/dev/null 2>&1; then
+    echo "bin/readme-screenshots: --online needs bwrap (bubblewrap) to keep the real login page away from this computer's files" >&2
+    exit 1
+fi
+
+. "$ROOT/tools/workdir.sh"
+# The definition holds together before anything is built.
+legends definition
 
 BUILD_LOG="$(mktemp "$(workdir_temp)/tavern-readme-build.XXXXXX")"
 "$ROOT/bin/build" --dir "$DIR" >"$BUILD_LOG" 2>&1 || {
@@ -60,27 +229,71 @@ mkdir -p "$SHOTDIR"
 # (tst_app also sets these itself before the application exists).
 unset DISPLAY WAYLAND_DISPLAY QT_QPA_PLATFORMTHEME QT_STYLE_OVERRIDE QT_IM_MODULE
 export QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software
-if ! TAVERN_APP_SCREENSHOTS="$SHOTDIR" "$DIR/tests/app/tst_app" "layoutOfEveryState:en default" >"$SHOTDIR/test.log" 2>&1; then
+if ! TAVERN_APP_SCREENSHOTS="$SHOTDIR" TAVERN_APP_CALLOUTS="$DEFINITION" \
+        "$DIR/tests/app/tst_app" "layoutOfEveryState:en default" >"$SHOTDIR/test.log" 2>&1; then
     grep -E '^(FAIL|   )' "$SHOTDIR/test.log" >&2 || tail -n 30 "$SHOTDIR/test.log" >&2
     echo "bin/readme-screenshots: the window's test failed; nothing was copied (log: $SHOTDIR/test.log)" >&2
     exit 1
 fi
 
+# Neither tool drops the text chunk unless told to.
 if command -v oxipng >/dev/null 2>&1; then
-    shrink() { oxipng --quiet --opt 4 --strip safe "$1"; }
+    shrink() { oxipng --quiet --opt 4 "$1"; }
 elif command -v optipng >/dev/null 2>&1; then
-    shrink() { optipng -quiet -o5 -strip all "$1"; }
+    shrink() { optipng -quiet -o5 "$1"; }
 else
     shrink() { :; }
     echo "bin/readme-screenshots: neither oxipng nor optipng is installed; copying the images as they are"
 fi
 
+# Battle.net's own login page, when asked for: in the sandbox described
+# above, from the throwaway directory DIR/readme-online.
+if [ "$ONLINE" = 1 ]; then
+    workdir_remove --by bin/readme-screenshots --within "$ROOT/build" --allow-root "$DIR" readme-online
+    THROWAWAY="$DIR/readme-online"
+    mkdir -p "$THROWAWAY/home" "$THROWAWAY/config" "$THROWAWAY/data" "$THROWAWAY/cache" "$THROWAWAY/state" \
+        "$THROWAWAY/runtime" "$THROWAWAY/tmp" "$THROWAWAY/shots"
+    chmod 700 "$THROWAWAY/runtime"
+    if ! bwrap --ro-bind / / --dev /dev --proc /proc --bind "$THROWAWAY" "$THROWAWAY" --die-with-parent \
+            env -i PATH=/usr/bin:/bin HOME="$THROWAWAY/home" XDG_CONFIG_HOME="$THROWAWAY/config" \
+            XDG_DATA_HOME="$THROWAWAY/data" XDG_CACHE_HOME="$THROWAWAY/cache" XDG_STATE_HOME="$THROWAWAY/state" \
+            XDG_RUNTIME_DIR="$THROWAWAY/runtime" TMPDIR="$THROWAWAY/tmp" \
+            LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 LANGUAGE=en BROWSER=false \
+            QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
+            TAVERN_APP_REAL_LOGIN=1 TAVERN_APP_SCREENSHOTS="$THROWAWAY/shots" TAVERN_APP_CALLOUTS="$DEFINITION" \
+            timeout 180 "$DIR/tests/app/tst_app" realLoginPicture >"$SHOTDIR/online.log" 2>&1; then
+        grep -E '^(FAIL|   )' "$SHOTDIR/online.log" >&2 || tail -n 30 "$SHOTDIR/online.log" >&2
+        echo "bin/readme-screenshots: the login page's picture failed; nothing was copied (log: $SHOTDIR/online.log)" >&2
+        exit 1
+    fi
+    grep -F 'real login page:' "$SHOTDIR/online.log" | sed 's/^.*real login page: /the login page: /'
+    unexpected="$(cd "$THROWAWAY" && find . -type f | sed 's|^\./||' |
+        grep -Ev '^(shots/.*\.png|cache/tst_app/qmlcache/[^/]+\.(qmlc|jsc)|home/\.pki/nssdb/(cert9\.db|key4\.db|pkcs11\.txt))$' || true)"
+    if [ -n "$unexpected" ]; then
+        printf '%s\n' "$unexpected" >&2
+        echo "bin/readme-screenshots: the login page left files nobody expected in $THROWAWAY (kept for a look)" >&2
+        exit 1
+    fi
+    mkdir -p "$SHOTDIR/callouts"
+    cp "$THROWAWAY"/shots/callouts/*.png "$SHOTDIR/callouts/"
+    workdir_remove --by bin/readme-screenshots --within "$ROOT/build" --allow-root "$DIR" readme-online
+fi
+
 mkdir -p "$OUT"
-printf '%s\n' "$SHOTS" | while IFS=: read -r state file; do
-    source="$SHOTDIR/en-default-$state.png"
+FILES="$(python3 -I -c 'import json, sys; print("\n".join(p["file"] for p in json.load(open(sys.argv[1]))["pictures"]))' "$DEFINITION")"
+MADE="$(python3 -I -c 'import json, sys; print("\n".join(p["file"] for p in json.load(open(sys.argv[1]))["pictures"] if sys.argv[2] == "1" or not p.get("online")))' "$DEFINITION" "$ONLINE")"
+for file in $MADE; do
+    source="$SHOTDIR/callouts/$file.png"
     [ -f "$source" ] || { echo "bin/readme-screenshots: the test wrote no $source" >&2; exit 1; }
     cp "$source" "$OUT/$file.png.new"
     shrink "$OUT/$file.png.new"
     mv "$OUT/$file.png.new" "$OUT/$file.png"
-    echo "docs/screenshots/$file.png  <- state $state ($(wc -c <"$OUT/$file.png") bytes)"
+    echo "docs/screenshots/$file.png ($(wc -c <"$OUT/$file.png") bytes)"
 done
+# Pictures the definition no longer names.
+for old in "$OUT"/*.png; do
+    name="$(basename "$old" .png)"
+    printf '%s\n' "$FILES" | grep -qx "$name" || { rm -f "$old"; echo "docs/screenshots/$name.png removed: no longer in callouts.json"; }
+done
+legends blocks
+legends check

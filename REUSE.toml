@@ -29,11 +29,23 @@ SPDX-License-Identifier = "0BSD"
 
 # The README's screenshots: the project's own window, drawn by its own tests
 # with made-up data (bin/readme-screenshots), with the illustration from
-# design/. Named here so that is said, not only implied by the table above.
+# design/. Named here so that is said, not only implied by the table above. The
+# login step's picture is the one exception, in the next table.
 [[annotations]]
 path = "docs/screenshots/**"
 SPDX-FileCopyrightText = "Pawel Smietana"
 SPDX-License-Identifier = "GPL-3.0-or-later"
+
+# The login step's picture: the project's own window with Battle.net's real
+# login page inside it (bin/readme-screenshots --online). The screenshot as a
+# whole is the project's own work under the project's licence; the page it
+# shows is Blizzard's. SPDX-FileComment is the comment field the REUSE tool's
+# own converter writes into REUSE.toml (reuse convert-dep5).
+[[annotations]]
+path = "docs/screenshots/step-login.png"
+SPDX-FileCopyrightText = "Pawel Smietana"
+SPDX-License-Identifier = "GPL-3.0-or-later"
+SPDX-FileComment = "Depicts Battle.net's login page as loaded from Battle.net; the page's design and marks are Blizzard Entertainment's."
 
 # Files that mention an SPDX line in their text, not as their own header
 # (a generator that writes the line into the C sources it makes); their
