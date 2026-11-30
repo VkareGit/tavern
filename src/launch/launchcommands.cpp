@@ -231,7 +231,9 @@ int runLaunchCommand(const QStringList &arguments, bool json, QTextStream &out, 
         lock.emplace(std::move(taken).value());
     }
 
-    const PreflightReport report = checkLaunchable(gameDir, LaunchPurpose::Play);
+    // --check changes nothing (third review T27): a missing token link is
+    // reported as present (the launch puts it back) but not put back.
+    const PreflightReport report = checkLaunchable(gameDir, LaunchPurpose::Play, checkOnly ? PreflightMode::Inspect : PreflightMode::Repair);
     QJsonObject result{{QStringLiteral("preflight"), toJson(report)}};
     if (!report.launchable())
         return fail(json, err, QStringLiteral("launch: the game cannot be started:\n%1").arg(describeProblems(report)).trimmed(),

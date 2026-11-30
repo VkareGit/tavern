@@ -233,10 +233,21 @@ Result<std::pair<Md5, qint64>> md5OfDescriptor(int fd, const QString &where)
     return std::pair{md5, offset};
 }
 
+// Whether the file open at `fd` is the download's alone (third review T21):
+// a regular file of this user with no other name, so writing to it changes
+// no file of anyone else's.
+bool ownPart(int fd)
+{
+    struct stat status{};
+    return ::fstat(fd, &status) == 0 && S_ISREG(status.st_mode) && status.st_nlink == 1 && status.st_uid == ::geteuid();
+}
+
 // Appends `body` to the .part file open at `fd` and syncs it, so a crash
 // after this point never loses or garbles the bytes counted as done.
 Status appendPart(int fd, const QString &part, const QByteArray &body)
 {
+    if (!ownPart(fd))
+        return ioError(part, QStringLiteral("got a second name during the download; nothing more is written to it"));
     const char *data = body.constData();
     qsizetype left = body.size();
     while (left > 0) {
@@ -259,7 +270,14 @@ Status appendPart(int fd, const QString &part, const QByteArray &body)
 class PartSink final : public net::BodySink {
 public:
     explicit PartSink(int fd) : m_fd(fd) {}
-    net::NetError begin(QString &message) override { return truncate(message); }
+    net::NetError begin(QString &message) override
+    {
+        if (!ownPart(m_fd)) {
+            message = QStringLiteral("the package's .part file got a second name; nothing more is written to it");
+            return net::NetError::FileError;
+        }
+        return truncate(message);
+    }
     net::NetError write(QByteArrayView bytes, QString &message) override
     {
         const char *data = bytes.data();
@@ -303,8 +321,17 @@ private:
     int m_fd;
 };
 
-// The path of the complete, verified package. A failure of the download
-// layer also sets `network` to its kind.
+// The complete, verified package: its path, for the messages, and the
+// descriptor it was hashed through, which the extraction reads (third
+// review T21: a package replaced at the name after the check cannot supply
+// other bytes). A failure of the download layer also sets `network` to its
+// kind.
+//
+// The .part file is the download's own (third review T21): a resume
+// appends only to a regular file of this user that has no other name; any
+// other file there loses that name (unlinked, so a file it shares its bytes
+// with is not touched) and the download starts in a new file made with
+// O_EXCL.
 //
 // Every file below the cache is reached through the handle on the
 // package's directory that makeDirectoriesBeneath checked, kept for the
@@ -312,8 +339,13 @@ private:
 // file are opened without following a link, a link or anything but a
 // regular file at either name is removed as itself (never what it names),
 // and the bytes are appended to, hashed from and renamed by that handle.
-Result<QString> obtainPackage(const PlayerPackage &package, const QString &cacheDir, const EnsureOptions &options,
-                              EnsureReport &report, net::NetError &network)
+struct VerifiedPackage {
+    QString path;
+    fs::Fd fd;
+};
+
+Result<VerifiedPackage> obtainPackage(const PlayerPackage &package, const QString &cacheDir, const EnsureOptions &options,
+                                      EnsureReport &report, net::NetError &network)
 {
     const QString dir = QDir(cacheDir).filePath(QLatin1String(playerCacheDirName) + QLatin1Char('/') + package.version);
     // The cache directory is made if missing, and everything below it
@@ -341,7 +373,7 @@ Result<QString> obtainPackage(const PlayerPackage &package, const QString &cache
                 if (md5 && md5->first == package.md5 && md5->second == package.size) {
                     say(options, QStringLiteral("using the package already downloaded: %1").arg(finalPath));
                     report.cacheReused = true;
-                    return finalPath;
+                    return VerifiedPackage{finalPath, std::move(cached)};
                 }
             }
         }
@@ -351,23 +383,33 @@ Result<QString> obtainPackage(const PlayerPackage &package, const QString &cache
     }
 
     qint64 done = 0;
+    fs::Fd partFd;
     if (fs::statAt(here, partName, status)) {
-        if (S_ISREG(status.st_mode) && status.st_size <= package.size)
+        const bool own = S_ISREG(status.st_mode) && status.st_nlink == 1 && status.st_uid == ::geteuid() && status.st_size <= package.size;
+        if (own)
             done = qint64(status.st_size);
-        else if (const Status removed = fs::removeAt(here, partName, part); !removed)
-            return removed.error();
+        if (own && done > 0) {
+            // Opened without following a link, appended to through this
+            // descriptor only, and still the file looked at.
+            partFd = fs::Fd(fs::openBeneath(here, partName, O_RDWR | O_APPEND));
+            struct stat opened{};
+            if (!partFd.valid() || ::fstat(partFd.get(), &opened) != 0 || opened.st_ino != status.st_ino || opened.st_dev != status.st_dev
+                || qint64(opened.st_size) != done || !ownPart(partFd.get())) {
+                partFd.reset();
+                done = 0;
+            }
+        }
+        if (!partFd.valid()) {
+            if (S_ISREG(status.st_mode) && status.st_nlink > 1)
+                say(options, QStringLiteral("%1 is also another file's name; the download starts again in a file of its own").arg(part));
+            if (const Status removed = fs::removeAt(here, partName, part); !removed)
+                return removed.error();
+        }
     }
-    // Opened without following a link, appended to through this descriptor
-    // only.
-    fs::Fd partFd(fs::openBeneath(here, partName, O_RDWR | O_CREAT | O_APPEND, 0644));
-    if (!partFd.valid())
-        return fs::refusedPath(part, errno);
-    if (::fstat(partFd.get(), &status) != 0 || !S_ISREG(status.st_mode))
-        return ioError(part, QStringLiteral("is not a regular file"));
-    if (qint64(status.st_size) != done) {
-        // It changed between the look and the open: start again.
-        if (::ftruncate(partFd.get(), 0) != 0)
-            return ioError(part, QStringLiteral("cannot empty: ") + errnoText());
+    if (!partFd.valid()) {
+        partFd = fs::Fd(fs::openBeneath(here, partName, O_RDWR | O_CREAT | O_EXCL | O_APPEND, 0644));
+        if (!partFd.valid())
+            return errno == EEXIST ? ioError(part, QStringLiteral("appeared while the download started")) : fs::refusedPath(part, errno);
         done = 0;
     }
     if (done > 0) {
@@ -449,7 +491,7 @@ Result<QString> obtainPackage(const PlayerPackage &package, const QString &cache
         return ioError(part, QStringLiteral("was replaced during the download"));
     if (::renameat(here, partName.constData(), here, finalName.constData()) != 0)
         return ioError(finalPath, QStringLiteral("cannot rename the finished download: ") + errnoText());
-    return finalPath;
+    return VerifiedPackage{finalPath, std::move(partFd)};
 }
 
 // --- install ----------------------------------------------------------------
@@ -711,9 +753,9 @@ EnsureOutcome ensurePlayer(const QString &gameDir, const QString &cacheDir, cons
     QTemporaryDir staging(QDir(gameDir).filePath(QStringLiteral(".tavern-unity-staging-XXXXXX")));
     if (!staging.isValid())
         return failed(ioError(gameDir, QStringLiteral("cannot create a staging directory: ") + staging.errorString()));
-    auto files = extractPlayer(*download, staging.path(), options.extract);
+    auto files = extractPlayer(download->fd.get(), download->path, staging.path(), options.extract);
     if (!files)
-        return failed(files.error().within(*download));
+        return failed(files.error().within(download->path));
     say(options, QStringLiteral("extracted and verified %1 player files").arg(files->size()));
 
     // 6. Into place, marker last.

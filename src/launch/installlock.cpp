@@ -3,6 +3,7 @@
 
 #include "installlock.h"
 
+#include "dirhandle.h"
 #include "processref.h"
 
 #include <QDateTime>
@@ -15,6 +16,7 @@
 #include <cerrno>
 #include <csignal>
 #include <cstring>
+#include <utility>
 
 #include <fcntl.h>
 #include <sys/file.h>
@@ -26,7 +28,12 @@ namespace tavern::launch {
 namespace {
 
 constexpr qint64 maxRecordBytes = 64 * 1024;
-constexpr int acquireAttempts = 8;
+// A try is lost only when another Tavern removed or replaced the lock file
+// or its directory at that very moment. Each further try waits a little
+// longer (about half a second in all), so several Taverns taking and
+// releasing the lock in a tight loop cannot wear the tries out.
+constexpr int acquireAttempts = 64;
+constexpr useconds_t acquireBackoffStepMicroseconds = 250;
 
 QString errnoText()
 {
@@ -159,6 +166,88 @@ LaunchFailure lockRefusal(const QString &gameDir, const std::optional<LockHolder
     return makeLaunchFailure(LaunchError::InstallRunning, QStringLiteral("%1 is locked").arg(gameDir));
 }
 
+namespace {
+
+// The side directory, made when missing, opened beneath the game
+// directory's parent with links and mount points refused (third review
+// T4): the lock never follows a link or a mount at .<name>.tavern into
+// another directory. ENOENT from the side directory itself (removed by a
+// releasing holder between the two calls) is for the caller to retry.
+struct SideHandles {
+    fs::Fd parent;
+    fs::Fd side;
+};
+
+LaunchResult<SideHandles> openSide(const QString &gameDir, const QString &side, const QByteArray &sideName, bool &retry)
+{
+    retry = false;
+    const QString parentPath = QFileInfo(side).absolutePath();
+    SideHandles handles;
+    handles.parent = fs::Fd(::open(QFile::encodeName(parentPath).constData(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
+    if (!handles.parent.valid()) {
+        if (errno == ENOENT)
+            return makeLaunchFailure(LaunchError::FileError, QStringLiteral("cannot lock %1: the directory that holds it is not there").arg(gameDir));
+        return makeLaunchFailure(LaunchError::FileError, QStringLiteral("cannot open %1: %2").arg(parentPath, errnoText()));
+    }
+    // Only the side directory itself is made, never a directory above it:
+    // a folder moved or deleted meanwhile is not brought back empty by
+    // taking its lock.
+    if (::mkdirat(handles.parent.get(), sideName.constData(), 0755) != 0 && errno != EEXIST)
+        return makeLaunchFailure(LaunchError::FileError, QStringLiteral("cannot create %1: %2").arg(side, errnoText()));
+    handles.side = fs::Fd(fs::openBeneath(handles.parent.get(), sideName, O_RDONLY | O_DIRECTORY));
+    if (!handles.side.valid()) {
+        if (errno == ENOENT) {
+            retry = true;
+            return makeLaunchFailure(LaunchError::FileError, QString());
+        }
+        const Error refused = fs::refusedPath(side, errno);
+        return makeLaunchFailure(LaunchError::FileError, QStringLiteral("cannot lock %1: %2; it is left as it is").arg(gameDir, refused.message),
+                                 QStringLiteral("Make %1 a real directory of its own, or move it away.").arg(side));
+    }
+    return handles;
+}
+
+bool sameEntry(const struct stat &a, const struct stat &b)
+{
+    return a.st_dev == b.st_dev && a.st_ino == b.st_ino;
+}
+
+// A new lock file born with its record and already locked (third review
+// T20: an existing file without a record is never Tavern's): written as an
+// unnamed file (O_TMPFILE) and given the name "lock" only if the name is
+// free. -1 with `exists` when another file has the name now; -1 with
+// `unsupported` when the file system has no unnamed files (the caller then
+// creates the name with O_EXCL and writes the record at once).
+int createLockFile(int side, const QByteArray &record, bool &exists, bool &unsupported)
+{
+    exists = false;
+    unsupported = false;
+    const int fd = ::openat(side, ".", O_TMPFILE | O_RDWR | O_CLOEXEC, 0644);
+    if (fd < 0) {
+        unsupported = errno == EOPNOTSUPP || errno == EISDIR || errno == EINVAL;
+        return -1;
+    }
+    if (::flock(fd, LOCK_EX | LOCK_NB) != 0 || ::pwrite(fd, record.constData(), std::size_t(record.size()), 0) != record.size()) {
+        const int error = errno;
+        ::close(fd);
+        errno = error;
+        return -1;
+    }
+    const QByteArray self = "/proc/self/fd/" + QByteArray::number(fd);
+    if (::linkat(AT_FDCWD, self.constData(), side, "lock", AT_SYMLINK_FOLLOW) != 0) {
+        const int error = errno;
+        ::close(fd);
+        exists = error == EEXIST;
+        // No /proc to name the file through.
+        unsupported = error == ENOENT && ::access("/proc/self/fd", F_OK) != 0;
+        errno = error;
+        return -1;
+    }
+    return fd;
+}
+
+} // namespace
+
 LaunchResult<InstallLock> InstallLock::acquire(const QString &gameDir, LockPurpose purpose, const QString &command)
 {
     const QString side = sideDirectoryOf(gameDir);
@@ -166,22 +255,53 @@ LaunchResult<InstallLock> InstallLock::acquire(const QString &gameDir, LockPurpo
         return makeLaunchFailure(LaunchError::InvalidSetting, QStringLiteral("'%1' cannot be a game directory").arg(gameDir));
     const QString game = QDir::cleanPath(QDir(gameDir).absolutePath());
     const QString path = side + QLatin1String("/lock");
-    const QByteArray encoded = QFile::encodeName(path);
-    const QByteArray sideName = QFile::encodeName(side);
+    const QByteArray sideName = QFile::encodeName(QFileInfo(side).fileName());
+    LockHolder holder;
+    holder.purpose = purpose;
+    holder.pid = qint64(::getpid());
+    holder.command = command;
+    holder.since = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
     for (int attempt = 0; attempt < acquireAttempts; ++attempt) {
-        // Only the side directory itself is made, never a directory above
-        // it: a folder moved or deleted meanwhile is not brought back empty
-        // by taking its lock.
-        if (::mkdir(sideName.constData(), 0755) != 0 && errno != EEXIST) {
-            if (errno == ENOENT)
-                return makeLaunchFailure(LaunchError::FileError,
-                                         QStringLiteral("cannot lock %1: the directory that holds it is not there").arg(gameDir));
-            return makeLaunchFailure(LaunchError::FileError, QStringLiteral("cannot create %1: %2").arg(side, errnoText()));
-        }
-        const int fd = ::open(encoded.constData(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0644);
-        if (fd < 0) {
-            if (errno == ENOENT)
+        if (attempt > 0)
+            ::usleep(useconds_t(attempt) * acquireBackoffStepMicroseconds);
+        bool retry = false;
+        auto handles = openSide(gameDir, side, sideName, retry);
+        if (!handles) {
+            if (retry)
                 continue; // the side directory went away under us; make it again
+            return handles.failure();
+        }
+        const int sideFd = handles.value().side.get();
+        bool fresh = false;
+        int fd = ::openat(sideFd, "lock", O_RDWR | O_CLOEXEC | O_NOFOLLOW);
+        if (fd < 0 && errno == ENOENT) {
+            bool exists = false, unsupported = false;
+            fd = createLockFile(sideFd, recordOf(holder), exists, unsupported);
+            if (fd < 0 && unsupported) {
+                // No unnamed files here: the name with O_EXCL and the record
+                // at once (a Tavern killed in between leaves an empty file,
+                // which holds nothing to lose and is taken over).
+                fd = ::openat(sideFd, "lock", O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0644);
+                if (fd >= 0) {
+                    const QByteArray record = recordOf(holder);
+                    if (::flock(fd, LOCK_EX | LOCK_NB) != 0 || ::pwrite(fd, record.constData(), std::size_t(record.size()), 0) != record.size()) {
+                        ::unlinkat(sideFd, "lock", 0);
+                        ::close(fd);
+                        return makeLaunchFailure(LaunchError::FileError, QStringLiteral("cannot write %1: %2").arg(path, errnoText()));
+                    }
+                } else {
+                    exists = errno == EEXIST;
+                }
+            }
+            if (fd < 0) {
+                if (exists || errno == ENOENT)
+                    continue; // made by another meanwhile, or the directory went
+                return makeLaunchFailure(LaunchError::FileError, QStringLiteral("cannot create %1: %2").arg(path, errnoText()));
+            }
+            fresh = true;
+        } else if (fd < 0) {
+            if (errno == ENOENT)
+                continue;
             return makeLaunchFailure(LaunchError::FileError, QStringLiteral("cannot open %1: %2").arg(path, errnoText()));
         }
         // Only a regular file of this user can be a lock this Tavern wrote
@@ -192,73 +312,84 @@ LaunchResult<InstallLock> InstallLock::acquire(const QString &gameDir, LockPurpo
             return makeLaunchFailure(LaunchError::FileError, QStringLiteral("%1 is not a lock file Tavern made; it is left as it is").arg(path),
                                      QStringLiteral("Move it out of %1 and try again.").arg(side));
         }
-        if (::flock(fd, LOCK_EX | LOCK_NB) != 0) {
+        if (!fresh && ::flock(fd, LOCK_EX | LOCK_NB) != 0) {
             const int error = errno;
-            const auto holder = parseRecord(readAllFrom(fd));
+            const auto current = parseRecord(readAllFrom(fd));
             ::close(fd);
             if (error == EWOULDBLOCK)
-                return lockRefusal(game, holder);
+                return lockRefusal(game, current);
             errno = error;
             return makeLaunchFailure(LaunchError::FileError, QStringLiteral("cannot lock %1: %2").arg(path, errnoText()));
         }
-        // Still the file at the path? A holder that released it unlinked it.
-        struct stat locked{}, named{};
-        if (::fstat(fd, &locked) != 0 || ::lstat(encoded.constData(), &named) != 0 || locked.st_ino != named.st_ino
-            || locked.st_dev != named.st_dev) {
+        // Still the file at the name, in the directory at the side
+        // directory's name? A holder that released it unlinked both.
+        struct stat locked{}, named{}, sideHeld{}, sideNamed{};
+        if (::fstat(fd, &locked) != 0 || ::fstatat(sideFd, "lock", &named, AT_SYMLINK_NOFOLLOW) != 0 || !sameEntry(locked, named)
+            || ::fstat(sideFd, &sideHeld) != 0 || ::fstatat(handles.value().parent.get(), sideName.constData(), &sideNamed, AT_SYMLINK_NOFOLLOW) != 0
+            || !sameEntry(sideHeld, sideNamed)) {
             ::close(fd);
             continue;
         }
-        // Ownership before any change (second review R4): the file is new
-        // or empty (a Tavern killed between creating and writing it), or it
-        // holds a record a Tavern wrote. Other bytes are someone's own file
-        // under this name; it is neither truncated nor removed.
-        const QByteArray bytes = readAllFrom(fd);
-        const auto previous = parseRecord(bytes);
-        if (!previous && !bytes.trimmed().isEmpty()) {
-            ::close(fd);
-            return makeLaunchFailure(LaunchError::FileError,
-                                     QStringLiteral("%1 is not a lock record Tavern wrote; it is left as it is").arg(path),
-                                     QStringLiteral("Move it out of %1 and try again.").arg(side));
-        }
-        if (previous && gameStillRunning(*previous)) {
-            // The Tavern that started it is gone; the game is not. The record
-            // stays as it is.
-            ::close(fd);
-            return lockRefusal(game, previous);
+        std::optional<LockHolder> previous;
+        if (!fresh) {
+            // Ownership before any change (second review R4, third review
+            // T20): the file holds a record a Tavern wrote, or nothing at
+            // all (an earlier Tavern killed between creating and writing
+            // it: there is nothing in it to lose). Other bytes, whitespace
+            // too, are someone's own file under this name; it is neither
+            // truncated nor removed.
+            const QByteArray bytes = readAllFrom(fd);
+            previous = parseRecord(bytes);
+            if (!previous && !bytes.isEmpty()) {
+                ::close(fd);
+                return makeLaunchFailure(LaunchError::FileError,
+                                         QStringLiteral("%1 is not a lock record Tavern wrote; it is left as it is").arg(path),
+                                         QStringLiteral("Move it out of %1 and try again.").arg(side));
+            }
+            if (previous && gameStillRunning(*previous)) {
+                // The Tavern that started it is gone; the game is not. The
+                // record stays as it is.
+                ::close(fd);
+                return lockRefusal(game, previous);
+            }
         }
         InstallLock lock;
         lock.m_fd = fd;
         lock.m_path = path;
         lock.m_side = side;
+        lock.m_sideName = sideName;
         lock.m_tookOver = previous;
-        lock.m_holder.purpose = purpose;
-        lock.m_holder.pid = qint64(::getpid());
-        lock.m_holder.command = command;
-        lock.m_holder.since = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
-        if (auto written = lock.writeRecord(); !written)
-            return written.failure();
+        lock.m_holder = holder;
+        // The lock keeps its own copies of the handles, for the release.
+        lock.m_parentFd = ::fcntl(handles.value().parent.get(), F_DUPFD_CLOEXEC, 0);
+        lock.m_sideFd = ::fcntl(sideFd, F_DUPFD_CLOEXEC, 0);
+        if (!fresh)
+            if (auto written = lock.writeRecord(); !written)
+                return written.failure();
         return lock;
     }
     return makeLaunchFailure(LaunchError::FileError, QStringLiteral("%1 kept changing while Tavern tried to lock it").arg(path));
 }
 
 InstallLock::InstallLock(InstallLock &&other) noexcept
-    : m_fd(other.m_fd), m_path(std::move(other.m_path)), m_side(std::move(other.m_side)), m_holder(std::move(other.m_holder)),
-      m_tookOver(std::move(other.m_tookOver))
+    : m_fd(std::exchange(other.m_fd, -1)), m_parentFd(std::exchange(other.m_parentFd, -1)), m_sideFd(std::exchange(other.m_sideFd, -1)),
+      m_path(std::move(other.m_path)), m_side(std::move(other.m_side)), m_sideName(std::move(other.m_sideName)),
+      m_holder(std::move(other.m_holder)), m_tookOver(std::move(other.m_tookOver))
 {
-    other.m_fd = -1;
 }
 
 InstallLock &InstallLock::operator=(InstallLock &&other) noexcept
 {
     if (this != &other) {
         release();
-        m_fd = other.m_fd;
+        m_fd = std::exchange(other.m_fd, -1);
+        m_parentFd = std::exchange(other.m_parentFd, -1);
+        m_sideFd = std::exchange(other.m_sideFd, -1);
         m_path = std::move(other.m_path);
         m_side = std::move(other.m_side);
+        m_sideName = std::move(other.m_sideName);
         m_holder = std::move(other.m_holder);
         m_tookOver = std::move(other.m_tookOver);
-        other.m_fd = -1;
     }
     return *this;
 }
@@ -285,36 +416,50 @@ LaunchStatus InstallLock::setGameProcess(qint64 pid)
     return writeRecord();
 }
 
+void InstallLock::closeHandles()
+{
+    for (int *fd : {&m_fd, &m_sideFd, &m_parentFd}) {
+        if (*fd >= 0)
+            ::close(*fd);
+        *fd = -1;
+    }
+}
+
 void InstallLock::release()
 {
     if (m_fd < 0)
         return;
-    // Only the file this lock holds: an entry that took the name since
-    // (second review R4) stays.
-    const QByteArray path = QFile::encodeName(m_path);
-    struct stat held{}, named{};
-    if (::fstat(m_fd, &held) == 0 && ::lstat(path.constData(), &named) == 0 && held.st_dev == named.st_dev && held.st_ino == named.st_ino)
-        ::unlink(path.constData());
+    // Only the file this lock holds, through the handles it was taken
+    // with: an entry that took the name since (second review R4) stays,
+    // and a side directory that took the side directory's name too.
+    struct stat held{}, named{}, side{}, sideNamed{};
+    if (::fstat(m_fd, &held) == 0 && ::fstatat(m_sideFd, "lock", &named, AT_SYMLINK_NOFOLLOW) == 0 && sameEntry(held, named))
+        ::unlinkat(m_sideFd, "lock", 0);
     ::close(m_fd);
     m_fd = -1;
     // Only when empty: the installer's staged tree and cache live there too.
-    ::rmdir(QFile::encodeName(m_side).constData());
+    if (::fstat(m_sideFd, &side) == 0 && ::fstatat(m_parentFd, m_sideName.constData(), &sideNamed, AT_SYMLINK_NOFOLLOW) == 0
+        && sameEntry(side, sideNamed))
+        ::unlinkat(m_parentFd, m_sideName.constData(), AT_REMOVEDIR);
+    closeHandles();
 }
 
 void InstallLock::leaveForGame()
 {
     if (m_fd < 0)
         return;
-    ::close(m_fd);
-    m_fd = -1;
+    closeHandles();
 }
 
 std::optional<LockHolder> currentLockHolder(const QString &gameDir)
 {
-    const QString path = lockPathOf(gameDir);
-    if (path.isEmpty())
+    const QString side = sideDirectoryOf(gameDir);
+    if (side.isEmpty())
         return std::nullopt;
-    const int fd = ::open(QFile::encodeName(path).constData(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    // Read the way acquire reaches it: no link, no mount at the side
+    // directory (third review T4).
+    const fs::Fd parent(::open(QFile::encodeName(QFileInfo(side).absolutePath()).constData(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
+    const int fd = parent.valid() ? fs::openBeneath(parent.get(), QFile::encodeName(QFileInfo(side).fileName()) + "/lock", O_RDONLY) : -1;
     if (fd < 0)
         return std::nullopt;
     const auto holder = parseRecord(readAllFrom(fd));

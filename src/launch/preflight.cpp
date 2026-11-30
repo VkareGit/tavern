@@ -153,7 +153,7 @@ LaunchStatus checkClientConfig(const QString &gameDir, PreflightReport &report)
 
 } // namespace
 
-PreflightReport checkLaunchable(const QString &gameDirectory, LaunchPurpose purpose)
+PreflightReport checkLaunchable(const QString &gameDirectory, LaunchPurpose purpose, PreflightMode mode)
 {
     PreflightReport report;
     report.gameDirectory = QDir::cleanPath(gameDirectory);
@@ -192,11 +192,13 @@ PreflightReport checkLaunchable(const QString &gameDirectory, LaunchPurpose purp
     add(report, checkClientConfig(gameDir, report));
 
     // Saved is not enough: the game reads <game>/token (second review
-    // R13). Tavern's own link, when it went missing, is put back; anything
-    // else at that name is reported and left alone.
-    const auto reach = game::ensureTokenReachable(gameDir);
+    // R13). Tavern's own link, when it went missing, is put back (Repair
+    // only); anything else at that name is reported, for every purpose, and
+    // left alone.
+    const auto reach = mode == PreflightMode::Repair ? game::ensureTokenReachable(gameDir) : game::inspectTokenReach(gameDir);
     report.tokenPresent = reach && reach.value() != game::TokenReach::None;
-    if (purpose == LaunchPurpose::Play && !reach)
+    report.tokenLinkMissing = reach && reach.value() == game::TokenReach::LinkMissing;
+    if (!reach)
         report.problems.push_back(makeLaunchFailure(LaunchError::TokenMissing,
                                                     QStringLiteral("the saved login cannot reach the game: %1").arg(reach.failure().message),
                                                     QStringLiteral("Move that entry out of the game directory, then log in again.")));

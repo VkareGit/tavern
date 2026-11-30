@@ -51,7 +51,10 @@
 // install was made; the rows of origin "blizzard" must be exactly that many.
 // So a selection that matched nothing (0, a genuine empty install) differs
 // from a list that lost its rows. A state without the field (written
-// before) must list at least one of the game's files.
+// before) must list at least one of the game's files; one that lists none
+// is read again without the row rules (readInstallState, checkRows) and
+// is sound when the recorded build's plan selects nothing for its "only"
+// (third review T22).
 
 #include <QList>
 #include <QString>
@@ -125,11 +128,19 @@ QString statePath(const QString &gameDir);
 // The state of `gameDir`; nullopt when it has none (a first install, or a
 // directory Tavern did not make). A file that is there but does not parse is
 // an error: the caller decides whether to treat the directory as unknown.
-Result<std::optional<InstallState>> readInstallState(const QString &gameDir);
+//
+// `checkRows` false skips the rules on the number and kind of the rows (the
+// count of "selectedFiles", at least one game file in a state without it,
+// the player's files of a state that names Unity) and keeps every other
+// rule: the recorded selection, build and region of a state whose rows were
+// lost are known apart from them (third review T22). tavern verify reads a
+// state that fails those rules this way, and decides against the recorded
+// build's plan whether rows were lost or the selection is genuinely empty.
+Result<std::optional<InstallState>> readInstallState(const QString &gameDir, bool checkRows = true);
 Status writeInstallState(const QString &gameDir, const InstallState &state);
 
 QByteArray serializeState(const InstallState &state);
-Result<InstallState> parseState(QByteArrayView bytes);
+Result<InstallState> parseState(QByteArrayView bytes, bool checkRows = true);
 
 // The largest state file read; the recorded build needs 0.8 MB.
 inline constexpr qint64 maxStateBytes = qint64(32) << 20;

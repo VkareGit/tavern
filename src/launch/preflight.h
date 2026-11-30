@@ -33,7 +33,17 @@
 //                 own without a token, so it never needs or reads one.
 //
 // It reads about 100 MB (the player files, the stand-ins and the managed
-// DLLs, the latter mapped and only their tables touched) and writes nothing.
+// DLLs, the latter mapped and only their tables touched). In Repair mode the
+// one thing it may write is Tavern's own link to a saved login, when it is
+// missing (game/tokenplace.h ensureTokenReachable, under the token lock).
+// Inspect mode writes nothing and takes no lock (third review T27): it is
+// for the checks that promise to change nothing, tavern verify --no-repair
+// and tavern launch --check; a missing link is reported in tokenLinkMissing.
+//
+// The token's reach is a problem for every purpose when something that is
+// not Tavern's stands at <game>/token (second review R13: the self-test and
+// the installer's up-to-date decision see it too); a login that is merely
+// absent is one only for Play.
 
 #include <QString>
 
@@ -44,6 +54,8 @@
 namespace tavern::launch {
 
 enum class LaunchPurpose : quint8 { Play, SelfTest };
+
+enum class PreflightMode : quint8 { Repair, Inspect };
 
 struct PreflightReport {
     QString gameDirectory;
@@ -58,11 +70,14 @@ struct PreflightReport {
     // token file (put back by the check when it was missing) or a token
     // file of the earlier rule (game/tokenplace.h ensureTokenReachable).
     bool tokenPresent = false;
+    // Inspect only: a login is saved, but the link to it is missing (the
+    // launch and a repair put it back).
+    bool tokenLinkMissing = false;
     std::vector<LaunchFailure> problems;
 
     bool launchable() const { return problems.empty(); }
 };
 
-PreflightReport checkLaunchable(const QString &gameDirectory, LaunchPurpose purpose);
+PreflightReport checkLaunchable(const QString &gameDirectory, LaunchPurpose purpose, PreflightMode mode = PreflightMode::Repair);
 
 } // namespace tavern::launch

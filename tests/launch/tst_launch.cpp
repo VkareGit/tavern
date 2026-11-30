@@ -38,6 +38,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QRandomGenerator>
+#include <QScopeGuard>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
@@ -53,6 +54,7 @@
 #include <vector>
 
 #include <fcntl.h>
+#include <sys/file.h>
 #include <functional>
 #include <sched.h>
 #include <sys/mount.h>
@@ -92,6 +94,11 @@ QByteArray readAll(const QString &path)
 }
 
 constexpr QFile::Permissions executable = QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner;
+
+QByteArray currentUser()
+{
+    return game::currentGameUser().value().name().toUtf8();
+}
 
 game::GameProfile profileFor(const QString &gameDir, const QString &home, const char *user = "test-user")
 {
@@ -1176,6 +1183,117 @@ private slots:
         QCOMPARE(readAll(lockPathOf(game)), foreign);
     }
 
+    void aLockFileWithoutARecordIsNotTaverns()
+    {
+        // Third review T20: a file "lock" that holds no lock record, only
+        // whitespace, is someone's own file: neither truncated nor removed.
+        // A file of no bytes (an earlier Tavern killed between making and
+        // writing it) holds nothing to lose and is taken over. A new lock
+        // holds its record from the moment it has its name.
+        QTemporaryDir root;
+        const QString game = root.filePath(QStringLiteral("hs"));
+        QVERIFY(QDir().mkpath(sideDirectoryOf(game)));
+        const QByteArray blank = "  \n\t\n";
+        writeFile(lockPathOf(game), blank);
+        {
+            auto refused = InstallLock::acquire(game, LockPurpose::Install, QStringLiteral("tavern install"));
+            QVERIFY2(!refused.ok(), "a file of whitespace was taken as the lock");
+            QCOMPARE(refused.failure().kind, LaunchError::FileError);
+        }
+        QCOMPARE(readAll(lockPathOf(game)), blank);
+        writeFile(lockPathOf(game), QByteArray());
+        {
+            auto taken = InstallLock::acquire(game, LockPurpose::Install, QStringLiteral("tavern install"));
+            QVERIFY2(taken.ok(), taken.ok() ? "" : qPrintable(taken.failure().message));
+        }
+        QVERIFY(!QFileInfo::exists(lockPathOf(game)));
+        // Born with its record: no moment shows an empty file at the name.
+        std::atomic<bool> stop{false};
+        std::atomic<int> emptySeen{0}, seen{0};
+        std::thread watcher([&] {
+            const QByteArray path = QFile::encodeName(lockPathOf(game));
+            while (!stop) {
+                const int fd = ::open(path.constData(), O_RDONLY | O_CLOEXEC);
+                if (fd < 0)
+                    continue;
+                struct stat status{};
+                if (::fstat(fd, &status) == 0) {
+                    ++seen;
+                    if (status.st_size == 0)
+                        ++emptySeen;
+                }
+                ::close(fd);
+            }
+        });
+        for (int i = 0; i < 300; ++i) {
+            auto held = InstallLock::acquire(game, LockPurpose::Install, QStringLiteral("tavern install"));
+            QVERIFY(held.ok());
+        }
+        stop = true;
+        watcher.join();
+        QVERIFY(seen.load() > 0);
+        QCOMPARE(emptySeen.load(), 0);
+    }
+
+    void theLockGoesNoFurtherThanItsSideDirectory()
+    {
+        // Third review T4, the lock's half: the side directory is a link to
+        // a directory of mine, or a mount point. The lock is refused and
+        // nothing is made, truncated or removed in that directory.
+        QTemporaryDir root;
+        const QString game = root.filePath(QStringLiteral("games/hs"));
+        const QString mine = root.filePath(QStringLiteral("mine"));
+        writeFile(mine + QStringLiteral("/letter.txt"), "dear\n");
+        QVERIFY(QDir().mkpath(root.filePath(QStringLiteral("games"))));
+        QVERIFY(QFile::link(mine, sideDirectoryOf(game)));
+        {
+            auto refused = InstallLock::acquire(game, LockPurpose::Install, QStringLiteral("tavern install"));
+            QVERIFY2(!refused.ok(), "the lock followed a link at the side directory");
+            QVERIFY(!QFileInfo::exists(mine + QStringLiteral("/lock")));
+        }
+        QCOMPARE(QDir(mine).entryList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot), QStringList{QStringLiteral("letter.txt")});
+        QVERIFY(QFileInfo(sideDirectoryOf(game)).isSymLink());
+        QVERIFY(!currentLockHolder(game));
+
+        // A bind mount there (in a mount namespace of a child process).
+        QVERIFY(QFile::remove(sideDirectoryOf(game)));
+        QVERIFY(QDir().mkpath(sideDirectoryOf(game)));
+        const QByteArray mountPoint = QFile::encodeName(sideDirectoryOf(game));
+        const QByteArray source = QFile::encodeName(mine);
+        const QByteArray gamePath = QFile::encodeName(game);
+        const uid_t uid = ::getuid();
+        const gid_t gid = ::getgid();
+        const pid_t child = ::fork();
+        QVERIFY(child >= 0);
+        if (child == 0) {
+            auto put = [](const char *path, const QByteArray &text) {
+                const int fd = ::open(path, O_WRONLY | O_CLOEXEC);
+                const bool done = fd >= 0 && ::write(fd, text.constData(), std::size_t(text.size())) == text.size();
+                if (fd >= 0)
+                    ::close(fd);
+                return done;
+            };
+            if (::unshare(CLONE_NEWUSER | CLONE_NEWNS) != 0 || !put("/proc/self/setgroups", "deny")
+                || !put("/proc/self/uid_map", QByteArray::number(uid) + ' ' + QByteArray::number(uid) + " 1")
+                || !put("/proc/self/gid_map", QByteArray::number(gid) + ' ' + QByteArray::number(gid) + " 1")
+                || ::mount(nullptr, "/", nullptr, MS_REC | MS_PRIVATE, nullptr) != 0
+                || ::mount(source.constData(), mountPoint.constData(), nullptr, MS_BIND, nullptr) != 0)
+                ::_exit(77);
+            auto lock = InstallLock::acquire(QFile::decodeName(gamePath), LockPurpose::Install, QStringLiteral("tavern install"));
+            struct stat status{};
+            const bool made = ::stat((source + "/lock").constData(), &status) == 0;
+            ::_exit(lock.ok() ? 1 : made ? 2 : 0);
+        }
+        int status = 0;
+        while (::waitpid(child, &status, 0) < 0 && errno == EINTR) {
+        }
+        const int code = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+        if (code == 77)
+            QSKIP("this system does not let a user make a mount namespace");
+        QCOMPARE(code, 0);
+        QCOMPARE(QDir(mine).entryList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot), QStringList{QStringLiteral("letter.txt")});
+    }
+
     void theLockMakesNothingAboveItsSideDirectory()
     {
         // A folder that is not there (moved away, deleted) is not made
@@ -1212,7 +1330,9 @@ private slots:
         QVERIFY(tavern::test::writeGameVersion(game, "6000.3.11f1"));
         auto token = game::tokenFromCallback("blizzard-hearthstone://localhost:0/?ST=EU-FICTIONAL-LINK");
         QVERIFY(token.ok());
-        QVERIFY(game::writeTokenFile(profileFor(game, root.path()), token.value()).ok());
+        // Saved for this process's user: only a file that decrypts for it
+        // is a login the game reads (second review R13).
+        QVERIFY(game::writeTokenFile(profileFor(game, root.path(), currentUser().constData()), token.value()).ok());
         const QString link = game + QStringLiteral("/token");
         QVERIFY(QFile::remove(link));
         auto tokenProblems = [](const PreflightReport &report) {
@@ -1235,6 +1355,73 @@ private slots:
         QVERIFY(!report.tokenPresent);
         QCOMPARE(tokenProblems(report).size(), 1);
         QCOMPARE(QFile::symLinkTarget(link), root.filePath(QStringLiteral("other")));
+    }
+
+    void aLoginReachesTheGameOnlyWhenItDecrypts()
+    {
+        // Second review R13, the rest: a file of a token's size that does
+        // not decrypt to a login of this user is no saved login, at either
+        // place; and something that is not Tavern's at <game>/token is a
+        // problem for the self-test too (the installer's up-to-date
+        // decision and verify use that check).
+        QTemporaryDir root;
+        const QString game = makeFakeGame(root.path(), "exit 0\n");
+        QVERIFY(tavern::test::writeGameVersion(game, "6000.3.11f1"));
+        const QString link = game + QStringLiteral("/token");
+        const auto tokenProblems = [](const PreflightReport &report) {
+            QStringList found;
+            for (const LaunchFailure &problem : report.problems)
+                if (problem.kind == LaunchError::TokenMissing)
+                    found << problem.message;
+            return found;
+        };
+        // Beside the game directory, 32 bytes of nothing, with Tavern's link.
+        writeFile(game::tokenStorePath(game), QByteArray(32, 'x'));
+        QVERIFY(QFile::link(QString::fromUtf8(game::tokenLinkText(game)), link));
+        PreflightReport report = checkLaunchable(game, LaunchPurpose::Play);
+        QVERIFY2(!report.tokenPresent, "32 bytes that decrypt to nothing were taken for a login");
+        QCOMPARE(tokenProblems(report).size(), 1);
+        // In the game directory, the same.
+        QVERIFY(QFile::remove(link));
+        QVERIFY(QFile::remove(game::tokenStorePath(game)));
+        writeFile(link, QByteArray(32, 'x'));
+        report = checkLaunchable(game, LaunchPurpose::Play);
+        QVERIFY2(!report.tokenPresent, "32 bytes that decrypt to nothing were taken for a login");
+        QCOMPARE(tokenProblems(report).size(), 1);
+        QCOMPARE(readAll(link), QByteArray(32, 'x'));
+        // A link of someone else's: a problem for the self-test as well.
+        QVERIFY(QFile::remove(link));
+        writeFile(root.filePath(QStringLiteral("other")), "not the login\n");
+        QVERIFY(QFile::link(root.filePath(QStringLiteral("other")), link));
+        report = checkLaunchable(game, LaunchPurpose::SelfTest);
+        QCOMPARE(tokenProblems(report).size(), 1);
+        QCOMPARE(QFile::symLinkTarget(link), root.filePath(QStringLiteral("other")));
+    }
+
+    void anInspectionChangesNothing()
+    {
+        // Third review T27: the check of tavern verify --no-repair and
+        // tavern launch --check reports a missing token link without
+        // putting it back, and does not wait for the token lock.
+        QTemporaryDir root;
+        const QString game = makeFakeGame(root.path(), "exit 0\n");
+        QVERIFY(tavern::test::writeGameVersion(game, "6000.3.11f1"));
+        auto token = game::tokenFromCallback("blizzard-hearthstone://localhost:0/?ST=EU-FICTIONAL-INSPECT");
+        QVERIFY(token.ok());
+        QVERIFY(game::writeTokenFile(profileFor(game, root.path(), currentUser().constData()), token.value()).ok());
+        const QString link = game + QStringLiteral("/token");
+        QVERIFY(QFile::remove(link));
+        const int held = ::open(QFile::encodeName(root.path()).constData(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        QVERIFY(held >= 0 && ::flock(held, LOCK_EX) == 0);
+        const auto release = qScopeGuard([held] { ::close(held); });
+        for (const LaunchPurpose purpose : {LaunchPurpose::Play, LaunchPurpose::SelfTest}) {
+            const PreflightReport report = checkLaunchable(game, purpose, PreflightMode::Inspect);
+            QVERIFY(report.tokenPresent);
+            QVERIFY(report.tokenLinkMissing);
+            for (const LaunchFailure &problem : report.problems)
+                QVERIFY2(problem.kind != LaunchError::TokenMissing, qPrintable(problem.message));
+            QVERIFY2(!QFileInfo(link).isSymLink(), "an inspection put the link back");
+        }
     }
 
     void aClientConfigMustMatchTheInstall()

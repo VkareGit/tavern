@@ -100,6 +100,9 @@ namespace testing {
 // For the tests only: skip openat2 and take the walk by hand, as on a kernel
 // without it.
 inline bool handWalkOnly = false;
+// For the tests only: take the mount id from /proc only, as on a kernel
+// with neither statx's STATX_MNT_ID nor name_to_handle_at's mount id.
+inline bool procMountIdOnly = false;
 } // namespace testing
 
 inline Error ioError(const QString &what, int error)
@@ -169,8 +172,9 @@ inline Result<Fd> openDirectory(const QString &path, bool noFollow = false)
 // STATX_MNT_ID (Linux 5.8), else the mount id name_to_handle_at(2) reports
 // (Linux 2.6.39; also where the file system has no file handles, which then
 // fails with EOPNOTSUPP but still sets it on the kernels that know it, so
-// only a value it changed is used). False when neither gives one.
-inline bool mountIdOf(int fd, quint64 &id)
+// only a value it changed is used), else the mnt_id of /proc/self/fdinfo
+// (proc(5), Linux 3.15). False when none gives one.
+inline bool kernelMountIdOf(int fd, quint64 &id)
 {
     struct statx extended{};
     if (::statx(fd, "", AT_EMPTY_PATH | AT_SYMLINK_NOFOLLOW, STATX_MNT_ID, &extended) == 0 && (extended.stx_mask & STATX_MNT_ID)) {
@@ -188,6 +192,34 @@ inline bool mountIdOf(int fd, quint64 &id)
         return true;
     }
     return false;
+}
+
+// The "mnt_id:" line of /proc/self/fdinfo/<fd> (Linux 3.15; third review,
+// R3): so st_dev, blind to a bind mount of the same file system, is left
+// only where /proc is not there either.
+inline bool procMountIdOf(int fd, quint64 &id)
+{
+    const QByteArray name = "/proc/self/fdinfo/" + QByteArray::number(fd);
+    const int info = ::open(name.constData(), O_RDONLY | O_CLOEXEC);
+    if (info < 0)
+        return false;
+    char text[1024];
+    const ssize_t length = ::read(info, text, sizeof text - 1);
+    ::close(info);
+    if (length <= 0)
+        return false;
+    for (const QByteArray &line : QByteArray(text, length).split('\n'))
+        if (line.startsWith("mnt_id:")) {
+            bool ok = false;
+            id = line.mid(7).trimmed().toULongLong(&ok);
+            return ok;
+        }
+    return false;
+}
+
+inline bool mountIdOf(int fd, quint64 &id)
+{
+    return (!testing::procMountIdOnly && kernelMountIdOf(fd, id)) || procMountIdOf(fd, id);
 }
 
 // Whether `inner` (opened below `outer`) is on the same mount: the mount

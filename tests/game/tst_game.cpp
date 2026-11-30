@@ -34,12 +34,14 @@
 
 #include <chrono>
 #include <concepts>
+#include <future>
 #include <memory>
 #include <thread>
 #include <ostream>
 #include <type_traits>
 
 #include <fcntl.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -237,6 +239,10 @@ private slots:
     void logoutAndLoginKeepOneOrder();
     void logoutRefusesAForeignLink();
     void logoutRemovesTokensOfTheEarlierLimit();
+    // Task 77 (third review T13, T19; second review R19, the rest).
+    void adoptionAndLoginRecogniseTheFileBesideTheGame();
+    void aLoginThatWaitedForAMovedFolderChangesNothing();
+    void aLogoutThatStopsHalfWaySaysWhatWent();
     void longestTokenFitsTheStandIn();
     void noTokenInAnyEmittedString();
 
@@ -1057,6 +1063,143 @@ void TestGame::logoutRemovesTokensOfTheEarlierLimit()
     GameDir game;
     QVERIFY(writeRaw(game.store(), encryptPlain(QByteArray(4097, 'A'), user)));
     QCOMPARE(tokenFileKind(game.path, user), TokenFileKind::Other);
+}
+
+void TestGame::adoptionAndLoginRecogniseTheFileBesideTheGame()
+{
+    // Third review T19: the name beside the game directory holds something
+    // that is not a login of this user (a file of mine, bytes of a token's
+    // size, someone else's token, a link) while <game>/token is a valid
+    // login of the earlier rule. Neither adoption nor login changes either
+    // place, whichever of the two files is newer, and both say what is in
+    // the way.
+    const QString user = QStringLiteral("fixture-11");
+    const QByteArray legacyToken = tokenFile(QStringLiteral("EU-FICTIONAL-LEGACY"), user);
+    QTemporaryDir elsewhere;
+    const QString victim = elsewhere.filePath(QStringLiteral("victim"));
+    QVERIFY(writeRaw(victim, "a file of mine elsewhere\n"));
+    const QList<QByteArray> foreigns{QByteArray("my own notes\n"), QByteArray(32, 'x'), tokenFile(QStringLiteral("EU-FICTIONAL-OTHER"), u"someone-else"),
+                                     QByteArray()};
+    for (const QByteArray &foreign : foreigns) {
+        for (const bool legacyNewer : {true, false}) {
+            GameDir game;
+            const QString legacy = tokenFilePath(game.path);
+            const bool link = foreign.isEmpty();
+            QVERIFY(link ? QFile::link(victim, game.store()) : writeRaw(game.store(), foreign));
+            QVERIFY(writeRaw(legacy, legacyToken));
+            setMtime(legacyNewer ? game.store() : legacy, 3600);
+            const auto unchanged = [&] {
+                return readAll(legacy) == legacyToken && !isSymlink(legacy) && isSymlink(game.store()) == link
+                       && (link ? readAll(victim) == "a file of mine elsewhere\n" : readAll(game.store()) == foreign);
+            };
+            const QString label = QStringLiteral("%1, %2 newer").arg(link ? QStringLiteral("a link") : QString::fromLatin1(foreign.left(12).toHex()),
+                                                                     legacyNewer ? QStringLiteral("legacy") : QStringLiteral("beside"));
+            const auto adopted = adoptLegacyToken(game.path, user);
+            QVERIFY2(!adopted.ok(), qPrintable(label + QStringLiteral(": adopted over a file that is not a login")));
+            QCOMPARE(adopted.failure().kind, GameError::NotTavern);
+            QVERIFY2(adopted.failure().message.contains(game.store()), qPrintable(adopted.failure().message));
+            QVERIFY2(unchanged(), qPrintable(label + QStringLiteral(": the adoption changed a place")));
+            const auto login = storeToken(game.path, spanOf(tokenFile(QStringLiteral("EU-FICTIONAL-NEW"), user)), user);
+            QVERIFY2(!login.ok(), qPrintable(label + QStringLiteral(": a login replaced a file that is not a login")));
+            QCOMPARE(login.failure().kind, GameError::NotTavern);
+            QVERIFY2(unchanged(), qPrintable(label + QStringLiteral(": the login changed a place")));
+        }
+    }
+}
+
+void TestGame::aLoginThatWaitedForAMovedFolderChangesNothing()
+{
+    // Third review T13: a login waits for the token lock while the folder
+    // is moved; the mover holds the old folder's lock until the old
+    // contents are gone. Once the login has the lock it must not write into
+    // the old place: it fails with Moved, and the login in the folder's new
+    // place is the one it was. Moved by a rename, by a rename with a new
+    // empty folder under the old name, and by a copy whose old contents
+    // were removed.
+    const QString user = QStringLiteral("fixture-11");
+    for (const QString &how : {QStringLiteral("renamed"), QStringLiteral("renamed, the name made again"), QStringLiteral("emptied")}) {
+        QTemporaryDir root;
+        const QString folder = root.filePath(QStringLiteral("folder"));
+        const QString game = folder + QStringLiteral("/hs");
+        const QString moved = root.filePath(QStringLiteral("moved"));
+        QVERIFY(QDir().mkpath(game));
+        QVERIFY(storeToken(game, spanOf(tokenFile(QStringLiteral("EU-FICTIONAL-A"), user)), user).ok());
+        const QByteArray before = readAll(tokenStorePath(game));
+        // The mover's lock on the old folder.
+        const int held = ::open(QFile::encodeName(folder).constData(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        QVERIFY(held >= 0 && ::flock(held, LOCK_EX) == 0);
+        std::promise<void> waiting;
+        auto waited = waiting.get_future();
+        bool told = false;
+        GameStatus stored;
+        std::thread login;
+        {
+            const CheckpointScope scope([&](QStringView point) {
+                if (point == u"locking" && !told) {
+                    told = true;
+                    waiting.set_value();
+                }
+            });
+            login = std::thread([&] { stored = storeToken(game, spanOf(tokenFile(QStringLiteral("EU-FICTIONAL-B"), user)), user); });
+            waited.wait_for(std::chrono::seconds(2));
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            if (how == QLatin1String("emptied")) {
+                QVERIFY(QDir().mkpath(moved));
+                QVERIFY(QDir().rename(game, moved + QStringLiteral("/hs")));
+                QVERIFY(QDir().rename(tokenStorePath(game), tokenStorePath(moved + QStringLiteral("/hs"))));
+            } else {
+                QVERIFY(QDir().rename(folder, moved));
+                if (how != QLatin1String("renamed"))
+                    QVERIFY(QDir().mkpath(game));
+            }
+            ::flock(held, LOCK_UN);
+            ::close(held);
+            login.join();
+        }
+        QVERIFY2(!stored.ok(), qPrintable(how + QStringLiteral(": the login acted on the old place")));
+        QCOMPARE(nameOf(stored.failure().kind), QStringLiteral("moved"));
+        QVERIFY2(stored.failure().message.contains(QStringLiteral("moved")), qPrintable(stored.failure().message));
+        QCOMPARE(readAll(tokenStorePath(moved + QStringLiteral("/hs"))), before);
+        QVERIFY2(!QFileInfo::exists(tokenStorePath(game)), qPrintable(how + QStringLiteral(": a token was written into the old place")));
+    }
+}
+
+void TestGame::aLogoutThatStopsHalfWaySaysWhatWent()
+{
+    // Second review R19, the rest: logout finds a login in both places and
+    // removes the one beside the game directory, but cannot remove the one
+    // in it. The message must say that the first one is gone, not that
+    // nothing was removed.
+    if (::geteuid() == 0)
+        QSKIP("running as root: permissions do not stop the removal");
+    const QString user = QStringLiteral("fixture-11");
+    for (const bool viaFile : {false, true}) {
+        GameDir game;
+        QVERIFY(writeRaw(game.store(), tokenFile(QStringLiteral("EU-FICTIONAL-BESIDE"), user)));
+        QVERIFY(writeRaw(tokenFilePath(game.path), tokenFile(QStringLiteral("EU-FICTIONAL-IN"), user)));
+        QVERIFY(::chmod(QFile::encodeName(game.path).constData(), 0500) == 0);
+        const auto restore = qScopeGuard([&game] { ::chmod(QFile::encodeName(game.path).constData(), 0700); });
+        QString message;
+        if (viaFile) {
+            const auto removed = removeTokenFile(game.path, user);
+            QVERIFY(!removed.ok());
+            message = removed.failure().message;
+        } else {
+            QVERIFY(qEnvironmentVariableIsSet("USER"));
+            const QString current = qEnvironmentVariable("USER");
+            QVERIFY(writeRaw(game.store(), tokenFile(QStringLiteral("EU-FICTIONAL-BESIDE"), current)));
+            ::chmod(QFile::encodeName(game.path).constData(), 0700);
+            QVERIFY(writeRaw(tokenFilePath(game.path), tokenFile(QStringLiteral("EU-FICTIONAL-IN"), current)));
+            ::chmod(QFile::encodeName(game.path).constData(), 0500);
+            const auto removed = forgetToken(game.path);
+            QVERIFY(!removed.ok());
+            message = removed.failure().message;
+        }
+        QVERIFY(!QFileInfo::exists(game.store()));
+        QVERIFY(QFileInfo::exists(tokenFilePath(game.path)));
+        QVERIFY2(message.contains(game.store()) && message.contains(QStringLiteral("was removed")) && !message.contains(QStringLiteral("nothing was removed")),
+                 qPrintable(message));
+    }
 }
 
 // --- Task 31 ------------------------------------------------------------

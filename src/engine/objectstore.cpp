@@ -233,6 +233,24 @@ bool isOwnMarkerPart(int root, const QByteArray &name)
     return got >= 0 && got <= expected.size() && expected.startsWith(QByteArrayView(bytes.constData(), got));
 }
 
+// The earlier store's lock file: a regular file of a few bytes, the
+// process number of its last holder (digits and a newline, "?" when unknown).
+bool isEarlierLock(int root)
+{
+    struct stat status{};
+    if (!fs::statAt(root, lockName, status) || !S_ISREG(status.st_mode) || status.st_size > 64)
+        return false;
+    fs::Fd lock(::openat(root, lockName, O_RDONLY | O_CLOEXEC | O_NOFOLLOW));
+    char text[65] = {};
+    const ssize_t got = lock.valid() ? ::read(lock.get(), text, 64) : -1;
+    if (got < 0)
+        return false;
+    for (ssize_t i = 0; i < got; ++i)
+        if (!((text[i] >= '0' && text[i] <= '9') || text[i] == '\n' || text[i] == '?'))
+            return false;
+    return true;
+}
+
 // A store from before the marker: only its own names at the top, each of
 // its type, and every entry below shaped like what the store writes there.
 // And positive evidence, not only the absence of strangers (second review
@@ -251,16 +269,8 @@ bool looksLikeEarlierStore(int root, const QList<QByteArray> &names)
         if (!fs::statAt(root, name, status))
             return false;
         if (name == lockName) {
-            if (!S_ISREG(status.st_mode) || status.st_size > 64)
+            if (!isEarlierLock(root))
                 return false;
-            fs::Fd lock(::openat(root, lockName, O_RDONLY | O_CLOEXEC | O_NOFOLLOW));
-            char text[65] = {};
-            const ssize_t got = lock.valid() ? ::read(lock.get(), text, 64) : -1;
-            if (got < 0)
-                return false;
-            for (ssize_t i = 0; i < got; ++i)
-                if (!((text[i] >= '0' && text[i] <= '9') || text[i] == '\n' || text[i] == '?'))
-                    return false;
             continue;
         }
         if (!S_ISDIR(status.st_mode))
@@ -341,9 +351,18 @@ Result<Recognised> recognise(int root, const QString &path)
         return names.error();
     // What an interrupted first marking left is the store's own; the
     // writable open removes it once the marker is in place.
+    const QByteArray earlierPart = QByteArray(storeMarkerName) + ".part";
+    const bool earlierMarking = names->contains(earlierPart) && isOwnMarkerPart(root, earlierPart);
     names->removeIf([root](const QByteArray &name) { return isOwnMarkerPart(root, name); });
     if (names->isEmpty())
         return Recognised::Empty;
+    // Third review T24: the Tavern before the per-writer part names wrote
+    // the lock first, then "tavern-store.json.part", the marker, the areas.
+    // Killed in the part, it left exactly the lock (its process number)
+    // and a beginning of the marker under that one name: its own first
+    // marking. A numeric lock without that part stays no evidence (R11).
+    if (earlierMarking && *names == QList<QByteArray>{QByteArray(lockName)} && isEarlierLock(root))
+        return Recognised::Earlier;
     if (looksLikeEarlierStore(root, *names))
         return Recognised::Earlier;
     return makeError(ErrorKind::Unsupported,

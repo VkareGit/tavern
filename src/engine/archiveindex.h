@@ -91,6 +91,12 @@ private:
 // The length of the footer of every index this profile reads.
 inline constexpr qsizetype archiveIndexFooterSize = 28;
 
+// The number of entries the footer of `data` counts, read without any of
+// the checks above (nullopt when it is shorter than a footer): for a budget
+// applied before an index is parsed or kept (third review T23). An index
+// whose entries differ from this count does not parse.
+std::optional<quint32> archiveIndexEntryCount(QByteArrayView data);
+
 // Reads a whole index fetched by the name `archive`. A wrong name or
 // checksum is a Mismatch, a broken layout Malformed, another variant
 // Unsupported.

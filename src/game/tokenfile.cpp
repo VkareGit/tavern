@@ -235,17 +235,30 @@ GameResult<bool> removeTokenFile(const QString &gameDirectory, QStringView userN
     // What was removed, not what was found: the result says whether a
     // login was taken away.
     bool removed = false;
+    // Second review R19, the rest: when the second of two cannot go, the
+    // message says that the first one did.
+    QStringList gone;
+    const auto partly = [&gone](Failure failure) {
+        if (!gone.isEmpty()) {
+            failure.message.replace(QLatin1StringView("; nothing was removed"), QString());
+            failure.message += QStringLiteral("; %1 was removed, so the login is gone from there").arg(gone.join(QLatin1StringView(", ")));
+        }
+        return failure;
+    };
     for (const Found &one : found) {
         const QString path = one.place.directory + u'/' + QFile::decodeName(one.place.name);
         // The name still names the file just checked.
         struct stat named {};
         if (::fstatat(one.directory->get(), one.place.name.constData(), &named, AT_SYMLINK_NOFOLLOW) != 0
             || named.st_dev != one.info.st_dev || named.st_ino != one.info.st_ino)
-            return notTavern(path, "replaced while it was checked");
-        if (::unlinkat(one.directory->get(), one.place.name.constData(), 0) == 0)
+            return partly(notTavern(path, "replaced while it was checked"));
+        if (::unlinkat(one.directory->get(), one.place.name.constData(), 0) == 0) {
             removed = true;
-        else if (errno != ENOENT)
-            return makeFailure(GameError::FileError, path + QLatin1StringView(": cannot remove: ") + errnoText(errno));
+            gone.append(path);
+        } else if (errno != ENOENT) {
+            return partly(makeFailure(GameError::FileError, path + QLatin1StringView(": cannot remove: ") + errnoText(errno)
+                                                                + QLatin1StringView("; nothing was removed")));
+        }
     }
     // The link stays: it leads nowhere now, which reads as no token.
     return removed;

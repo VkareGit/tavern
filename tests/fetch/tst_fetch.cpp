@@ -22,6 +22,8 @@
 #include <QTemporaryDir>
 #include <QtTest>
 
+#include <sys/resource.h>
+
 #include <zlib.h>
 
 #include "archivelocator.h"
@@ -272,6 +274,7 @@ private slots:
     // Task 67 (review drafts 38 and 50).
     void indexesHaveATotalBudget();
     void theIndexBudgetIsChargedWhileTheBytesArrive();
+    void theIndexBudgetsHoldBeforeAnythingIsReadOrKept();
     void theVersionTablesComeOverHttps();
 
 private:
@@ -753,6 +756,46 @@ void TestFetch::theVersionTablesComeOverHttps()
     // The tables' paths on that service are the ones the recording has:
     // {base}/{product}/{versions,cdns}, base .../v2/products.
     QCOMPARE(defaults.patchService.front().path(), QStringLiteral("/v2/products"));
+}
+
+void TestFetch::theIndexBudgetsHoldBeforeAnythingIsReadOrKept()
+{
+    // Third review T23. The entry budget: a batch whose indexes list more
+    // entries than are left is refused before any of it is parsed or put
+    // into the store. The byte budget: an index in the store larger than
+    // what is left is refused before it is read into memory (a 512 MiB one
+    // here; the process's peak memory shows whether it was read).
+    serveRecording(*m_server);
+    const QList<Md5> archives = {*md5FromHex(u"01a1eb34da1545335a6de51713f60a47"), *md5FromHex(u"76ac32f6a96482834d4b2e5e55a117cd"),
+                                 *md5FromHex(u"839fbe893e28e1e82cd1b8f22b45821c")};
+    NetworkSourceOptions entries = optionsFor(*m_server);
+    entries.maxIndexEntriesTotal = 10;
+    const auto tooMany = NetworkSource(entries, &*m_store).locateArchives(archives);
+    QVERIFY(!tooMany);
+    QCOMPARE(tooMany.error().kind, ErrorKind::TooLarge);
+    QCOMPARE(m_store->usage()->index.objects, 0);
+
+    const QString stored = m_store->pathOf(StoreArea::Index, archives.at(0));
+    QVERIFY(QDir().mkpath(QFileInfo(stored).absolutePath()));
+    {
+        QFile file(stored);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QVERIFY(file.resize(qint64(512) << 20));
+    }
+    QVERIFY(m_store->contains(StoreArea::Index, archives.at(0)));
+    NetworkSourceOptions bytes = optionsFor(*m_server);
+    bytes.maxIndexBytesTotal = 40000;
+    bytes.maxObjectBytes = qint64(1) << 30;
+    struct rusage before{};
+    ::getrusage(RUSAGE_SELF, &before);
+    const auto overBudget = NetworkSource(bytes, &*m_store).locateArchives({archives.at(0)});
+    struct rusage after{};
+    ::getrusage(RUSAGE_SELF, &after);
+    QVERIFY(!overBudget);
+    QCOMPARE(overBudget.error().kind, ErrorKind::TooLarge);
+    const long grownKiB = after.ru_maxrss - before.ru_maxrss;
+    QVERIFY2(grownKiB < 128 * 1024, qPrintable(QStringLiteral("the stored index was read: the peak grew by %1 KiB").arg(grownKiB)));
+    QVERIFY(QFile::remove(stored));
 }
 
 QTEST_GUILESS_MAIN(TestFetch)

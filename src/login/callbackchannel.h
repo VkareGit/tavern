@@ -158,6 +158,10 @@ public:
     // listening; under it the socket is
     // bound without removing anything first, and a socket file in the way is
     // removed only when nothing listens on it (one a crashed Tavern left).
+    // Third review T20: a new lock file holds a small record from the moment
+    // it has its name; a file at that name holding anything else is not
+    // Tavern's and is left as it is (listen fails), and close() removes the
+    // name only while it is still the file this listener locked.
     bool listen(const QString &path, QString *error);
     // Stops listening; removes the socket file only if it is still the one
     // this listener bound (the same device and inode).

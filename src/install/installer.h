@@ -23,12 +23,20 @@
 //                 .tavern/staging.json names the build and the transaction,
 //                 so an interrupted run of the same build resumes where it
 //                 stopped; it is made as S/incoming-<transaction> and renamed,
-//                 so it never exists without its marker
+//                 so it never exists without its marker; made 0700, so the
+//                 links to the live files it holds are reachable by no one
+//                 else until the switch gives its root G's own mode and
+//                 access lists (third review T25); the run holds a handle on
+//                 it from then on, and the switch publishes only that tree
+//                 (third review T8)
 //   S/previous/   only between the two renames of the fallback below
 //   S/discard-<transaction>/  a tree being deleted (set aside first, so a
 //                 deletion killed half way leaves a name bound to its
 //                 transaction)
-//   S/cache/      the Unity package while it downloads (ensurePlayer)
+//   S/cache/      the Unity package while it downloads (ensurePlayer); made
+//                 0700 by the installer with S/cache/install-id, the record's
+//                 install id, the one proof that it is the install's (third
+//                 review T8); an empty one is anyone's to remove
 //
 // Everything in S and the switch itself go through handles on the parent
 // and on S (src/engine/dirhandle.h): no step follows a symbolic link or
@@ -82,7 +90,9 @@
 //    Right before the switch (after step 4, still under the lock) the live
 //    tree is read again and wins over what was carried from it (second
 //    review R1): every entry Tavern does not manage (not planned, not in the
-//    old state, not one of its parts or the files it writes) that was
+//    old state, not one of its parts or the files it writes, each by its
+//    exact path: nothing under .tavern or among the stand-ins is Tavern's
+//    for its place alone, third review T7) that was
 //    replaced or added since is carried again, and what was deleted since
 //    is deleted from S/next; the root's own mode and access lists go onto
 //    S/next's root, which takes G's place (R7). Only what changed is flushed
@@ -97,7 +107,11 @@
 //    the record says the transaction replaces, by its identity (second
 //    review R2): G is checked before the switch and the displaced tree after
 //    it (a directory that took G's name meanwhile is exchanged or renamed
-//    back and the run fails), and only that tree is deleted.
+//    back and the run fails), and only that tree is deleted. The tree
+//    switched in must be the staged one, by the identity of the handle the
+//    run made or proved it through (third review T8): S/next is checked
+//    before each rename and G after it, and a rename that moved another
+//    tree is undone.
 // 6. The store is pruned to the new build's metadata: no game content stays.
 // 7. Still under the lock, what is positively this transaction's goes from
 //    S (S/next with its marker, or of an earlier interrupted transaction
@@ -133,7 +147,12 @@
 // between the fallback's two renames, so G is missing and S/previous holds
 // a whole install (its state parses and every file it lists is there with
 // its size); it is renamed back to G, which deletes nothing. When S/previous
-// is not such a tree, the run stops and says to move it back by hand.
+// is not such a tree, the run stops and says to move it back by hand. When
+// S/next is left beside it with a staging marker (the staged tree of that
+// switch; the third review's rest of R12), a record naming that marker's
+// transaction and the install just moved back is written, and the run goes
+// on as for any recorded transaction: it resumes S/next for the same build
+// or discards it; S/next without a marker stops the run, named.
 //
 // The install makes G's parent when it is missing (a first install into a
 // new folder); the lock makes nothing above S (src/launch/installlock.h).
@@ -314,7 +333,12 @@ InstallOutcome installGame(const InstallSettings &settings);
 
 struct VerifySettings {
     // The same fields as an install; region, locale, only and the build come
-    // from the state.
+    // from the state. Also from a state that lost rows (it fails only the
+    // rules on its rows, installstate.h): then the files to check are the
+    // recorded build's plan for the recorded selection, and a state from
+    // before "selectedFiles" that lists no file of the game is sound when
+    // that plan selects nothing (third review T22). The settings' own are
+    // used only when there is no readable state at all.
     InstallSettings install;
     // Hash every file instead of trusting an unchanged size and time.
     bool deep = false;
@@ -323,7 +347,9 @@ struct VerifySettings {
     // holds the game directory's lock (purpose Repair), so it is refused
     // while the game runs from the directory; without it nothing is locked
     // (the check only reads, and the directory is a complete tree at every
-    // moment).
+    // moment), and the launch check only inspects (third review T27: a
+    // missing token link is reported as the problem "token-link", not put
+    // back, and the token lock is not taken).
     bool repair = true;
 };
 

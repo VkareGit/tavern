@@ -81,7 +81,7 @@ QByteArray serializeState(const InstallState &state)
     return QJsonDocument(root).toJson(QJsonDocument::Compact) + '\n';
 }
 
-Result<InstallState> parseState(QByteArrayView bytes)
+Result<InstallState> parseState(QByteArrayView bytes, bool checkRows)
 {
     QJsonParseError error{};
     const QJsonDocument document = QJsonDocument::fromJson(bytes.toByteArray(), &error);
@@ -165,6 +165,8 @@ Result<InstallState> parseState(QByteArrayView bytes)
     // What the kind of install implies.
     // A list that lost rows is not an install with less to check (second
     // review R14).
+    if (!checkRows)
+        return state;
     if (state.selectedFiles >= 0 && blizzard != state.selectedFiles)
         return malformed(QStringLiteral("it lists %1 of the %2 files of the game its selection holds").arg(blizzard).arg(state.selectedFiles));
     if (state.selectedFiles < 0 && blizzard == 0)
@@ -174,7 +176,7 @@ Result<InstallState> parseState(QByteArrayView bytes)
     return state;
 }
 
-Result<std::optional<InstallState>> readInstallState(const QString &gameDir)
+Result<std::optional<InstallState>> readInstallState(const QString &gameDir, bool checkRows)
 {
     const QString path = statePath(gameDir);
     const FileStat stat = statPath(path);
@@ -187,7 +189,7 @@ Result<std::optional<InstallState>> readInstallState(const QString &gameDir)
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly))
         return makeError(ErrorKind::Io, QStringLiteral("install state: cannot read %1: %2").arg(path, file.errorString()));
-    auto state = parseState(file.read(maxStateBytes));
+    auto state = parseState(file.read(maxStateBytes), checkRows);
     if (!state)
         return state.error().within(path);
     return std::optional<InstallState>(std::move(*state));

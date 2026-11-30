@@ -84,7 +84,8 @@ namespace testing {
 // For the tests only: called at named moments of the token's operations
 // ("stored": login has written the token file and not yet placed the link;
 // "checked": logout has checked what it will remove and not yet removed
-// it), with the token lock held, so a test can run another operation there.
+// it), with the token lock held, so a test can run another operation there;
+// and "locking", right before TokenLock::take waits for the lock.
 inline std::function<void(QStringView)> tokenCheckpoint;
 } // namespace testing
 
@@ -121,6 +122,14 @@ inline QByteArray tokenLinkText(const QString &gameDirectory)
 // by every function below that changes something; exposed for logout
 // (tokenfile.cpp). NotFound when the directory that holds the game
 // directory does not exist.
+//
+// Once it has the lock it proves the place (third review T13): the
+// directory it locked must still be the one the path names, and must still
+// hold the game directory when it held it before the wait. A folder move
+// holds this lock on the old folder until the old contents are gone, so a
+// login or logout that waited for it would otherwise act on the old place:
+// it fails with Moved instead, having changed nothing, and the caller
+// resolves the folder again.
 class TokenLock {
 public:
     static GameResult<TokenLock> take(const QString &gameDirectory);
@@ -147,7 +156,9 @@ GameStatus placeTokenLink(const QString &directory, const QString &gameDirectory
 // currentGameUser()). A newer token file beside the game directory is kept
 // (see above). Nothing to do when <game>/token is absent or a link; a file
 // there that is not this user's token, or a directory or other entry, is
-// left where it is (NotTavern).
+// left where it is (NotTavern). So is everything when the name beside the
+// game directory holds anything but a login of this user (third review
+// T19): neither place is changed.
 GameStatus adoptLegacyToken(const QString &gameDirectory);
 GameStatus adoptLegacyToken(const QString &gameDirectory, QStringView userName);
 
@@ -155,6 +166,8 @@ GameStatus adoptLegacyToken(const QString &gameDirectory, QStringView userName);
 // then, when the game directory exists, makes its "token" the link (a
 // regular token file of `userName` there is replaced by it, as is a link;
 // anything else there is refused before anything is written, NotTavern).
+// The token file it replaces must be a login of `userName` too (third
+// review T19): anything else at that name is left alone, NotTavern.
 // Never creates the game directory. The form without a user name takes
 // this process's user.
 GameStatus storeToken(const QString &gameDirectory, std::span<const unsigned char> encrypted);
@@ -190,11 +203,21 @@ enum class TokenReach : quint8 {
     // A login was saved beside the game directory but the link was missing;
     // it has been put back.
     Repaired,
+    // inspectTokenReach only: a login is saved beside the game directory
+    // but the link is missing; nothing was put back.
+    LinkMissing,
 };
 
 // The answer, putting back a missing link (Tavern's own; under the token
 // lock). Something else at <game>/token (another link, a directory, a file
-// that is not a token) is not replaced: NotTavern, saying what is there.
+// that is not a login of this user) is not replaced: NotTavern, saying
+// what is there. A file counts as a saved login only when it decrypts to a
+// token for this process's user (second review R13), at either place.
 GameResult<TokenReach> ensureTokenReachable(const QString &gameDirectory);
+
+// The same answer for a check that changes nothing (third review T27:
+// tavern verify --no-repair, tavern launch --check): no lock is taken and a
+// missing link is reported as LinkMissing, not put back.
+GameResult<TokenReach> inspectTokenReach(const QString &gameDirectory);
 
 } // namespace tavern::game

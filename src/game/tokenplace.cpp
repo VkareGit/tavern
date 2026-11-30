@@ -111,6 +111,49 @@ void checkpoint(QStringView point)
         testing::tokenCheckpoint(point);
 }
 
+// What stands at one of the token's two places (third review T19: the
+// same recognition for login, adoption, logout and the launch check).
+enum class Entry : quint8 {
+    Absent,
+    // <game>/token as Tavern's own link (only where a game is named).
+    TavernLink,
+    // Any other symbolic link.
+    OtherLink,
+    // A regular file of this user that decrypts to a token for the user.
+    Token,
+    // Anything else: a directory, a file of other bytes or another user.
+    Other,
+};
+
+struct Found {
+    Entry entry = Entry::Absent;
+    struct stat info{};
+};
+
+// `linkGame`: the game directory whose link is expected at `path` (empty
+// for the token file beside it, where no link is Tavern's).
+GameResult<Found> classify(const QString &path, QStringView userName, const QString &linkGame = {})
+{
+    Found found;
+    if (::lstat(native(path).constData(), &found.info) != 0) {
+        if (errno == ENOENT)
+            return found;
+        return fileFailure(path, "cannot inspect", errno);
+    }
+    if (S_ISLNK(found.info.st_mode)) {
+        found.entry = !linkGame.isEmpty() && isTokenLink(path, linkGame) ? Entry::TavernLink : Entry::OtherLink;
+        return found;
+    }
+    struct stat read{};
+    if (S_ISREG(found.info.st_mode) && savedTokenAt(path, userName, read) && sameFile(read, found.info)) {
+        found.entry = Entry::Token;
+        found.info = read;
+        return found;
+    }
+    found.entry = Entry::Other;
+    return found;
+}
+
 GameResult<QString> currentUserName()
 {
     auto user = currentGameUser();
@@ -152,19 +195,40 @@ GameStatus placeLink(const QString &directory, const QString &gameDirectory, con
 
 GameResult<TokenLock> TokenLock::take(const QString &gameDirectory)
 {
-    const QString parent = QFileInfo(tokenplace_detail::cleanAbsolute(gameDirectory)).absolutePath();
+    const QFileInfo game(tokenplace_detail::cleanAbsolute(gameDirectory));
+    const QString parent = game.absolutePath();
+    const QByteArray gameName = native(game.fileName());
     const int fd = ::open(native(parent).constData(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (fd < 0) {
         if (errno == ENOENT)
             return makeFailure(GameError::NotFound, parent + QLatin1StringView(": the directory does not exist"));
         return fileFailure(parent, "cannot open", errno);
     }
+    // The game directory as it is in the directory this waits for.
+    struct stat before{};
+    const bool gameBefore = ::fstatat(fd, gameName.constData(), &before, AT_SYMLINK_NOFOLLOW) == 0 && S_ISDIR(before.st_mode);
+    checkpoint(u"locking");
     while (::flock(fd, LOCK_EX) != 0) {
         if (errno == EINTR)
             continue;
         const int error = errno;
         ::close(fd);
         return fileFailure(parent, "cannot lock for the login token", error);
+    }
+    // Third review T13: a folder move holds this lock on the old folder
+    // until its old contents are gone, so a waiter that gets it afterwards
+    // must not act on the old place. The directory locked must still be
+    // the one the path names, and still hold the game directory it held.
+    struct stat held{}, named{}, after{};
+    const bool samePlace = ::fstat(fd, &held) == 0 && ::stat(native(parent).constData(), &named) == 0 && held.st_dev == named.st_dev
+                           && held.st_ino == named.st_ino;
+    const bool gameStill = !gameBefore || (::fstatat(fd, gameName.constData(), &after, AT_SYMLINK_NOFOLLOW) == 0 && S_ISDIR(after.st_mode));
+    if (!samePlace || !gameStill) {
+        ::close(fd);
+        return makeFailure(GameError::Moved, parent + QLatin1StringView(": the folder was moved while this waited for its login lock (")
+                                                 + (samePlace ? game.fileName() + QLatin1StringView(" is no longer in it")
+                                                              : QStringLiteral("the path now names another directory or none"))
+                                                 + QLatin1StringView("); nothing was changed. Try again in the folder's new place"));
     }
     return TokenLock(fd);
 }
@@ -213,22 +277,21 @@ GameStatus adoptLegacyToken(const QString &gameDirectory, QStringView userName)
         return {};
     if (!S_ISREG(status.st_mode))
         return leftAlone(legacy, "is not a token file");
-    // Recognised before anything changes.
+    // Both places recognised before anything changes (third review T19).
     struct stat read{};
     const auto bytes = savedTokenAt(legacy, userName, read);
     if (!bytes)
         return leftAlone(legacy, "is not a login Tavern saved for this user (move it out of the game directory and log in again)");
     const QString store = tokenStorePath(game);
-    struct stat beside{};
-    bool write = true;
-    if (::lstat(native(store).constData(), &beside) == 0) {
-        if (!S_ISREG(beside.st_mode) || beside.st_uid != ::geteuid())
-            return leftAlone(store, "is not a token file Tavern wrote");
-        // The newer of the two is the login (tokenplace.h).
-        write = newer(read, beside);
-    } else if (errno != ENOENT) {
-        return fileFailure(store, "cannot inspect", errno);
-    }
+    const auto beside = classify(store, userName);
+    if (!beside)
+        return beside.failure();
+    if (beside->entry != Entry::Absent && beside->entry != Entry::Token)
+        return makeFailure(GameError::NotTavern, store + QLatin1StringView(" is not a login Tavern saved for this user; neither it nor ") + legacy
+                                                     + QLatin1StringView(" was changed (move it out of ") + QFileInfo(store).absolutePath()
+                                                     + QLatin1StringView(" and run again)"));
+    // The newer of the two is the login (tokenplace.h).
+    const bool write = beside->entry == Entry::Absent || newer(read, beside->info);
     // A new file, 0600 from its first byte, never the old one renamed with
     // its old mode.
     if (write)
@@ -268,6 +331,14 @@ GameStatus storeToken(const QString &gameDirectory, std::span<const unsigned cha
             return leftAlone(legacy, "is not a login Tavern saved for this user (move it out of the game directory and log in again)");
         replacing = read;
     }
+    // The file beside the game directory too (third review T19): only a
+    // login Tavern saved for this user is replaced.
+    const QString store = tokenStorePath(game);
+    const auto beside = classify(store, userName);
+    if (!beside)
+        return beside.failure();
+    if (beside->entry != Entry::Absent && beside->entry != Entry::Token)
+        return leftAlone(store, "is not a login Tavern saved for this user (move it away and log in again)");
     if (const GameStatus written = writeFileAtomically(tokenStorePath(game), encrypted, 0600); !written)
         return written;
     checkpoint(u"stored");
@@ -288,64 +359,107 @@ GameStatus forgetToken(const QString &gameDirectory)
             return {};
         return lock.failure();
     }
-    // Both places are recognised before either is removed.
+    // Both places are recognised before either is removed, with the check
+    // logout makes (a login of this user that decrypts).
     QList<QString> remove;
     const QString store = tokenStorePath(game);
-    struct stat status{};
-    if (::lstat(native(store).constData(), &status) == 0) {
-        if (!tokenplace_detail::looksLikeToken(status) || status.st_uid != ::geteuid())
-            return leftAlone(store, "is not a token Tavern wrote");
+    const auto beside = classify(store, user.value());
+    if (!beside)
+        return beside.failure();
+    if (beside->entry == Entry::Token)
         remove.append(store);
-    }
+    else if (beside->entry != Entry::Absent)
+        return leftAlone(store, "is not a token Tavern wrote");
     const QString legacy = legacyPath(game);
-    if (::lstat(native(legacy).constData(), &status) == 0) {
-        if (S_ISLNK(status.st_mode)) {
-            if (!isTokenLink(legacy, game))
-                return leftAlone(legacy, "is a link Tavern did not make");
-        } else {
-            struct stat read{};
-            if (!savedTokenAt(legacy, user.value(), read))
-                return leftAlone(legacy, "is not a token Tavern wrote");
-            remove.append(legacy);
+    const auto inGame = classify(legacy, user.value(), game);
+    if (!inGame)
+        return inGame.failure();
+    if (inGame->entry == Entry::Token)
+        remove.append(legacy);
+    else if (inGame->entry == Entry::OtherLink)
+        return leftAlone(legacy, "is a link Tavern did not make");
+    else if (inGame->entry == Entry::Other)
+        return leftAlone(legacy, "is not a token Tavern wrote");
+    // Second review R19, the rest: a failure after one removal says what
+    // was removed.
+    QStringList removed;
+    for (const QString &path : std::as_const(remove)) {
+        if (::unlink(native(path).constData()) == 0 || errno == ENOENT) {
+            removed.append(path);
+            continue;
         }
+        const int error = errno;
+        Failure failure = fileFailure(path, "cannot remove", error);
+        failure.message += removed.isEmpty() ? QStringLiteral("; nothing was removed")
+                                             : QStringLiteral("; %1 was removed, so the login is gone from there").arg(removed.join(QLatin1String(", ")));
+        return failure;
     }
-    for (const QString &path : std::as_const(remove))
-        if (::unlink(native(path).constData()) != 0 && errno != ENOENT)
-            return fileFailure(path, "cannot remove", errno);
     return {};
 }
 
-GameResult<TokenReach> ensureTokenReachable(const QString &gameDirectory)
+namespace {
+
+// ensureTokenReachable, and with `repair` false inspectTokenReach: the
+// same answer without the lock and without putting anything back.
+GameResult<TokenReach> reachOf(const QString &gameDirectory, bool repair)
 {
     const QString game = tokenplace_detail::cleanAbsolute(gameDirectory);
     struct stat status{};
     if (::stat(native(game).constData(), &status) != 0 || !S_ISDIR(status.st_mode))
         return TokenReach::None;
-    const auto lock = TokenLock::take(game);
-    if (!lock)
-        return lock.failure();
+    const auto user = currentUserName();
+    if (!user)
+        return user.failure();
+    std::optional<TokenLock> lock;
+    if (repair) {
+        auto taken = TokenLock::take(game);
+        if (!taken)
+            return taken.failure();
+        lock.emplace(std::move(taken).value());
+    }
+    // Reachable means a file that decrypts to a login of this user (second
+    // review R13), not merely a file of a token's size.
+    const auto beside = classify(tokenStorePath(game), user.value());
+    if (!beside)
+        return beside.failure();
+    const bool saved = beside->entry == Entry::Token;
     const QString legacy = legacyPath(game);
-    struct stat beside{};
-    const bool saved = ::lstat(native(tokenStorePath(game)).constData(), &beside) == 0 && tokenplace_detail::looksLikeToken(beside);
-    if (::lstat(native(legacy).constData(), &status) != 0) {
-        if (errno != ENOENT)
-            return fileFailure(legacy, "cannot inspect", errno);
+    const auto inGame = classify(legacy, user.value(), game);
+    if (!inGame)
+        return inGame.failure();
+    switch (inGame->entry) {
+    case Entry::Absent:
         if (!saved)
             return TokenReach::None;
+        if (!repair)
+            return TokenReach::LinkMissing;
         // Tavern's own link is gone (a tree copied by hand, a cleaning
         // tool): put back, no new login needed.
         if (const GameStatus placed = placeLink(game, game); !placed)
             return placed.failure();
         return TokenReach::Repaired;
-    }
-    if (S_ISLNK(status.st_mode)) {
-        if (!isTokenLink(legacy, game))
-            return leftAlone(legacy, "is a link Tavern did not make, so the game would not read the saved login");
+    case Entry::TavernLink:
         return saved ? TokenReach::Reachable : TokenReach::None;
-    }
-    if (tokenplace_detail::looksLikeToken(status))
+    case Entry::Token:
         return TokenReach::Reachable;
-    return leftAlone(legacy, "is not a token file, so the game would not read the saved login");
+    case Entry::OtherLink:
+        return leftAlone(legacy, "is a link Tavern did not make, so the game would not read the saved login");
+    case Entry::Other:
+        break;
+    }
+    return leftAlone(legacy, "is not a login Tavern saved for this user, so the game would not read the saved login");
+}
+
+} // namespace
+
+GameResult<TokenReach> ensureTokenReachable(const QString &gameDirectory)
+{
+    return reachOf(gameDirectory, true);
+}
+
+GameResult<TokenReach> inspectTokenReach(const QString &gameDirectory)
+{
+    return reachOf(gameDirectory, false);
 }
 
 } // namespace tavern::game

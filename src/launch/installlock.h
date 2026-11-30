@@ -39,8 +39,20 @@
 //
 // The descriptor is close-on-exec: the game never inherits it.
 //
+// The side directory is opened beneath the game directory's parent with
+// symbolic links and mount points refused (third review T4): a link or a
+// mount at .<name>.tavern is left as it is and the acquire fails. A new lock
+// file is born with its record and already locked (an unnamed file given
+// its name only when the name is free, O_TMPFILE and linkat(2)), so a file
+// at that name that holds no record (other bytes, whitespace) was not made
+// by this Tavern and is never truncated or removed (third review T20); a
+// file of no bytes at all, which an earlier Tavern killed between creating
+// and writing it left, holds nothing to lose and is taken over.
+//
 // Releasing unlinks the file while it is still locked, then closes it, and
-// removes the side directory if nothing else is in it. A process that opened
+// removes the side directory if nothing else is in it; both through the
+// handles the lock was taken with, and only while the names still hold the
+// file and the directory it locked. A process that opened
 // the old file just before the unlink gets a lock on a file that has no name
 // any more; acquire checks that the locked file is still the one at the
 // path and starts again otherwise.
@@ -122,10 +134,16 @@ public:
 private:
     InstallLock() = default;
     LaunchStatus writeRecord();
+    void closeHandles();
 
     int m_fd = -1;
+    // The game directory's parent and the side directory as the lock was
+    // taken through them (third review T4); the release goes through them.
+    int m_parentFd = -1;
+    int m_sideFd = -1;
     QString m_path;
     QString m_side;
+    QByteArray m_sideName;
     LockHolder m_holder;
     std::optional<LockHolder> m_tookOver;
 };

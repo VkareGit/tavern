@@ -7,6 +7,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
+#include <QJsonObject>
 #include <QLocalServer>
 #include <QLocalSocket>
 #include <QLoggingCategory>
@@ -304,6 +305,67 @@ bool someoneListens(const QByteArray &path)
     return connected || (error != ECONNREFUSED && error != ENOENT);
 }
 
+// The lock file's record (third review T20): written into every lock this
+// listener makes, before the file has its name, so an existing file is
+// this Tavern's only when it holds it (or nothing at all: the lock files of
+// earlier Tavern windows were empty, and an empty file holds nothing to
+// lose).
+QByteArray lockRecord()
+{
+    return QByteArrayLiteral("{\"kind\":\"tavern-login-lock\",\"pid\":") + QByteArray::number(qint64(::getpid())) + "}\n";
+}
+
+bool isLockRecord(const QByteArray &bytes)
+{
+    if (bytes.isEmpty())
+        return true;
+    const QJsonObject root = QJsonDocument::fromJson(bytes).object();
+    return root.value(QLatin1String("kind")).toString() == QLatin1String("tavern-login-lock") && root.value(QLatin1String("pid")).toInteger() > 0;
+}
+
+QByteArray readLock(int fd)
+{
+    QByteArray bytes(4097, Qt::Uninitialized);
+    const ssize_t got = ::pread(fd, bytes.data(), std::size_t(bytes.size()), 0);
+    bytes.truncate(got > 0 ? got : 0);
+    return bytes;
+}
+
+// A new lock named `name` in `directory`, born with its record and locked:
+// an unnamed file (O_TMPFILE) linked to the name only when it is free, else
+// the name made with O_EXCL and written at once. -1 with EEXIST when a file
+// has the name now.
+int createLock(int directory, const QByteArray &name)
+{
+    const QByteArray record = lockRecord();
+    int fd = ::openat(directory, ".", O_TMPFILE | O_RDWR | O_CLOEXEC, 0600);
+    if (fd >= 0) {
+        const QByteArray self = "/proc/self/fd/" + QByteArray::number(fd);
+        if (::flock(fd, LOCK_EX | LOCK_NB) == 0 && ::pwrite(fd, record.constData(), std::size_t(record.size()), 0) == record.size()
+            && ::linkat(AT_FDCWD, self.constData(), directory, name.constData(), AT_SYMLINK_FOLLOW) == 0)
+            return fd;
+        const int error = errno;
+        ::close(fd);
+        if (error == EEXIST || ::access("/proc/self/fd", F_OK) == 0) {
+            errno = error;
+            return -1;
+        }
+    } else if (errno != EOPNOTSUPP && errno != EISDIR && errno != EINVAL) {
+        return -1;
+    }
+    fd = ::openat(directory, name.constData(), O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
+    if (fd < 0)
+        return -1;
+    if (::flock(fd, LOCK_EX | LOCK_NB) != 0 || ::pwrite(fd, record.constData(), std::size_t(record.size()), 0) != record.size()) {
+        const int error = errno;
+        ::unlinkat(directory, name.constData(), 0);
+        ::close(fd);
+        errno = error;
+        return -1;
+    }
+    return fd;
+}
+
 } // namespace
 
 bool CallbackListener::listen(const QString &path, QString *error)
@@ -323,29 +385,62 @@ bool CallbackListener::listen(const QString &path, QString *error)
     // Who owns the name: the window that holds this lock. Another window
     // waiting for its own login keeps it, and its socket.
     const QByteArray lockPath = native + ".lock";
+    const QByteArray lockName = QFile::encodeName(QFileInfo(path).fileName()) + ".lock";
+    const int directory = ::open(QFile::encodeName(QFileInfo(path).absolutePath()).constData(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (directory < 0)
+        return fail(QStringLiteral("cannot open %1: %2").arg(QFileInfo(path).absolutePath(), QString::fromLocal8Bit(std::strerror(errno))));
     int lock = -1;
     for (int attempt = 0; attempt < 8 && lock < 0; ++attempt) {
-        const int fd = ::open(lockPath.constData(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600);
-        if (fd < 0)
-            return fail(QStringLiteral("cannot open %1: %2").arg(QFile::decodeName(lockPath), QString::fromLocal8Bit(std::strerror(errno))));
+        bool fresh = false;
+        int fd = ::openat(directory, lockName.constData(), O_RDWR | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+        if (fd < 0 && errno == ENOENT) {
+            fd = createLock(directory, lockName);
+            if (fd < 0 && (errno == EEXIST || errno == ENOENT))
+                continue;
+            fresh = fd >= 0;
+        }
+        if (fd < 0) {
+            const int why = errno;
+            ::close(directory);
+            return fail(QStringLiteral("cannot open %1: %2").arg(QFile::decodeName(lockPath), QString::fromLocal8Bit(std::strerror(why))));
+        }
         struct stat held{};
         if (::fstat(fd, &held) != 0 || !S_ISREG(held.st_mode) || held.st_uid != ::getuid()) {
             ::close(fd);
+            ::close(directory);
             return fail(QStringLiteral("%1 is not a lock file of this user").arg(QFile::decodeName(lockPath)));
         }
-        if (::flock(fd, LOCK_EX | LOCK_NB) != 0) {
+        if (!fresh && ::flock(fd, LOCK_EX | LOCK_NB) != 0) {
             ::close(fd);
+            ::close(directory);
             return fail(QStringLiteral("another Tavern window is already waiting for a login"));
         }
         // Still the file at the name? A window that closed removed it
         // (close() below) after this one opened it: open it again.
         struct stat named{};
-        if (::lstat(lockPath.constData(), &named) != 0 || named.st_dev != held.st_dev || named.st_ino != held.st_ino) {
+        if (::fstatat(directory, lockName.constData(), &named, AT_SYMLINK_NOFOLLOW) != 0 || named.st_dev != held.st_dev
+            || named.st_ino != held.st_ino) {
             ::close(fd);
             continue;
         }
+        // Third review T20: a file at the name that holds anything but a
+        // lock record is someone's own; it is left as it is.
+        if (!fresh) {
+            if (!isLockRecord(readLock(fd))) {
+                ::close(fd);
+                ::close(directory);
+                return fail(QStringLiteral("%1 is not a lock file Tavern made; it is left as it is").arg(QFile::decodeName(lockPath)));
+            }
+            const QByteArray record = lockRecord();
+            if (::ftruncate(fd, 0) != 0 || ::pwrite(fd, record.constData(), std::size_t(record.size()), 0) != record.size()) {
+                ::close(fd);
+                ::close(directory);
+                return fail(QStringLiteral("cannot write %1").arg(QFile::decodeName(lockPath)));
+            }
+        }
         lock = fd;
     }
+    ::close(directory);
     if (lock < 0)
         return fail(QStringLiteral("%1 kept changing while Tavern tried to lock it").arg(QFile::decodeName(lockPath)));
     if (testing::listenerCheckpoint)
@@ -412,8 +507,14 @@ void CallbackListener::close()
     m_listenFd = -1;
     // The name is free for the next window once the socket is gone; the
     // lock file is removed while still held (listen() checks that the file
-    // it locked is the one at the name), so nothing is left behind.
-    ::unlink((native + ".lock").constData());
+    // it locked is the one at the name), so nothing is left behind. Only
+    // the file this listener holds (third review T20): an entry that took
+    // the name since stays.
+    struct stat lockHeld{}, lockNamed{};
+    const QByteArray lockPath = native + ".lock";
+    if (::fstat(m_lockFd, &lockHeld) == 0 && ::lstat(lockPath.constData(), &lockNamed) == 0 && lockHeld.st_dev == lockNamed.st_dev
+        && lockHeld.st_ino == lockNamed.st_ino)
+        ::unlink(lockPath.constData());
     ::close(m_lockFd);
     m_lockFd = -1;
     m_path.clear();

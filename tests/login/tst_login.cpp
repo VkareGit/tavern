@@ -951,6 +951,50 @@ private slots:
         QCOMPARE(QDir(run).entryList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot), QStringList());
     }
 
+    void aLockFileOfMineAtTheCallbackNameIsLeftAlone()
+    {
+        // Third review T20: a file of mine at the callback lock's name, with
+        // contents that are no lock record, is neither truncated nor
+        // removed: listen refuses. And close removes only the lock file it
+        // holds: an entry that took the name since stays.
+        const QString run = m_root + QStringLiteral("/run-lock-file");
+        QVERIFY(QDir().mkpath(run));
+        QVERIFY(QFile::setPermissions(run, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        const QString path = run + QStringLiteral("/tavern-login-callback");
+        const QString lockPath = path + QStringLiteral(".lock");
+        const QByteArray mine = "notes of mine\n";
+        const auto write = [](const QString &where, const QByteArray &bytes) {
+            QFile file(where);
+            return file.open(QIODevice::WriteOnly | QIODevice::Truncate) && file.write(bytes) == bytes.size();
+        };
+        const auto read = [](const QString &where) {
+            QFile file(where);
+            return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray("<none>");
+        };
+        for (const QByteArray &foreign : {mine, QByteArray("  \n")}) {
+            QVERIFY(write(lockPath, foreign));
+            login::CallbackListener listener([](QByteArray &) { return QJsonObject(); });
+            QString error;
+            QVERIFY2(!listener.listen(path, &error), "listened with a file of mine as its lock");
+            listener.close();
+            QCOMPARE(read(lockPath), foreign);
+        }
+        // An empty one (an earlier window's) is taken over.
+        QVERIFY(write(lockPath, QByteArray()));
+        {
+            login::CallbackListener listener([](QByteArray &) { return QJsonObject(); });
+            QString error;
+            QVERIFY2(listener.listen(path, &error), qPrintable(error));
+            QVERIFY(!read(lockPath).isEmpty());
+            // Replaced under it by a file of mine: close leaves that.
+            QVERIFY(write(run + QStringLiteral("/other"), mine));
+            QVERIFY(::rename(QFile::encodeName(run + QStringLiteral("/other")).constData(), QFile::encodeName(lockPath).constData()) == 0);
+            listener.close();
+        }
+        QCOMPARE(read(lockPath), mine);
+        QVERIFY(QFile::remove(lockPath));
+    }
+
     void callbackWithoutAWaitingWindowIsRefused()
     {
         auto harness = makeHarness(QStringLiteral("form"), false);

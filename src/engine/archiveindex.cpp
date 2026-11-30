@@ -67,6 +67,16 @@ std::optional<ArchiveIndexEntry> ArchiveIndex::find(const Md5 &encodingKey) cons
     return *found;
 }
 
+std::optional<quint32> archiveIndexEntryCount(QByteArrayView data)
+{
+    if (data.size() < archiveIndexFooterSize)
+        return std::nullopt;
+    // tocHash 8, version 1, reserved 2, five one-byte fields, then the count.
+    ByteReader reader(data.last(archiveIndexFooterSize).sliced(16, 4));
+    const auto count = reader.u32le();
+    return count ? std::optional<quint32>(*count) : std::nullopt;
+}
+
 Result<ArchiveIndex> parseArchiveIndex(QByteArrayView data, const Md5 &archive)
 {
     if (data.size() < archiveIndexFooterSize)

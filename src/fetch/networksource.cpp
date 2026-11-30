@@ -317,7 +317,13 @@ Result<ArchiveLocator> NetworkSource::locateArchives(const QList<Md5> &archives)
         QList<qsizetype> fetched;
         for (qsizetype i = start; i < end; ++i) {
             if (m_store && m_store->contains(StoreArea::Index, archives.at(i))) {
-                auto stored = m_store->read(StoreArea::Index, archives.at(i), m_options.maxObjectBytes);
+                // What is left of the budget is the most that is read
+                // (third review T23): a larger stored index is refused by
+                // its size, before its bytes are in memory.
+                const qint64 left = std::max<qint64>(0, budget.limit - budget.used);
+                auto stored = m_store->read(StoreArea::Index, archives.at(i), std::min(m_options.maxObjectBytes, left));
+                if (!stored && stored.error().kind == ErrorKind::TooLarge && left < m_options.maxObjectBytes)
+                    return makeError(ErrorKind::TooLarge, overBudget(budget.limit));
                 if (stored) {
                     ++m_storeHits;
                     budget.used += stored->size();
@@ -345,6 +351,18 @@ Result<ArchiveLocator> NetworkSource::locateArchives(const QList<Md5> &archives)
         for (std::size_t n = 0; n < outcomes.size(); ++n)
             if (!outcomes[n].ok())
                 return fromOutcome(outcomes[n], QStringLiteral("archive index %1").arg(toHex(archives.at(fetched.at(qsizetype(n))))));
+        // And the entries the batch's footers count, before any of it is
+        // parsed (the parse allocates per entry) or stored (third review
+        // T23). A proven footer is the archive's name, so its count is the
+        // index's or the index does not parse.
+        quint64 batchEntries = 0;
+        for (qsizetype i = start; i < end; ++i) {
+            const QByteArray body = bodies[i - start] ? *bodies[i - start] : sinks[std::size_t(fetched.indexOf(i))]->body();
+            batchEntries += archiveIndexEntryCount(body).value_or(0);
+        }
+        if (quint64(builder.entries()) + batchEntries > quint64(m_options.maxIndexEntriesTotal))
+            return makeError(ErrorKind::TooLarge, QStringLiteral("the archive indexes list more than %1 entries together")
+                                                      .arg(m_options.maxIndexEntriesTotal));
         for (std::size_t n = 0; n < outcomes.size(); ++n) {
             const qsizetype i = fetched.at(qsizetype(n));
             const QByteArray body = sinks[n]->body();

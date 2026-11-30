@@ -8,7 +8,9 @@
 # is wired into tavern.pro (task 63), the area is no longer built on its own:
 # the app library calls the engine, so it needs the whole build.
 #
-#   tests/app/run [--dir DIR] [--no-sanitize]   (default build/app; must be under build/)
+#   tests/app/run [--dir DIR] [--no-sanitize]   (default build/app; must be a
+#                                               work directory under build/;
+#                                               the logs are DIR/logs/*.log)
 set -u
 
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
@@ -25,6 +27,14 @@ case "$DIR" in
     /*) ;;
     *) DIR="$PWD/$DIR" ;;
 esac
+# The directory is checked before anything is written (third review T28):
+# it must be a work directory under build/ (tools/workdir.sh), and the logs
+# go inside it, never beside it.
+. "$ROOT/tools/workdir.sh"
+workdir_claim --by tests/app/run --within "$ROOT/build" "$DIR"
+DIR="$WORKDIR"
+LOGS="$DIR/logs"
+mkdir -p "$LOGS"
 
 # The project rule: nothing a test starts may open a window on the desktop.
 unset DISPLAY WAYLAND_DISPLAY QT_QPA_PLATFORMTHEME QT_STYLE_OVERRIDE QT_IM_MODULE
@@ -33,8 +43,8 @@ export TAVERN_TEST_ONLY="tst_app tst_realbackend"
 failed=""
 
 echo "== 1. build, test and screenshots"
-"$ROOT/bin/test" --dir "$DIR/normal" >"$DIR.normal.log" 2>&1 || failed="$failed test"
-grep -E '^(FAIL|Totals|bin/test)' "$DIR.normal.log"
+"$ROOT/bin/test" --dir "$DIR/normal" >"$LOGS/normal.log" 2>&1 || failed="$failed test"
+grep -E '^(FAIL|Totals|bin/test)' "$LOGS/normal.log"
 shots="$(find "$DIR/normal/screenshots" -name '*.png' 2>/dev/null | wc -l)"
 echo "screenshots: $shots in $DIR/normal/screenshots"
 # 17 states x 2 languages x 2 accents, the right-to-left one and the one at
@@ -45,8 +55,8 @@ if [ "$SANITIZE" = 1 ]; then
     echo "== 2. test with ASan and UBSan"
     export ASAN_OPTIONS="detect_leaks=1:abort_on_error=1:strict_string_checks=1:detect_stack_use_after_return=1"
     export UBSAN_OPTIONS="print_stacktrace=1:halt_on_error=1"
-    "$ROOT/bin/test" --dir "$DIR/sanitize" CONFIG+=tavern_sanitize >"$DIR.sanitize.log" 2>&1 || failed="$failed sanitize"
-    grep -E '^(FAIL|Totals|bin/test)|Sanitizer|runtime error' "$DIR.sanitize.log"
+    "$ROOT/bin/test" --dir "$DIR/sanitize" CONFIG+=tavern_sanitize >"$LOGS/sanitize.log" 2>&1 || failed="$failed sanitize"
+    grep -E '^(FAIL|Totals|bin/test)|Sanitizer|runtime error' "$LOGS/sanitize.log"
 fi
 
 if [ -n "$failed" ]; then

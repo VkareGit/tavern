@@ -60,7 +60,7 @@ echo keep >"$VICTIM/sentinel"
 echo keep >"$REPO/build/sentinel"
 for path in tavern.pro tools/workdir.py tools/workdir.sh bin/build bin/test bin/check bin/fuzz bin/install \
     stubs/build stubs/test stubs/game-test stubs/stubgen.py stubs/behaviour.toml stubs/imports stubs/runtime \
-    tests/install/kill-test tests/game/run tests/login/run tests/unity/run tests/launch/run; do
+    tests/install/kill-test tests/game/run tests/login/run tests/unity/run tests/launch/run tests/app/run; do
     mkdir -p "$REPO/$(dirname "$path")"
     cp -R "$ROOT/$path" "$REPO/$path"
 done
@@ -117,6 +117,14 @@ refused "link among the components leading outside" "component $B/via is a symbo
 refused "'..' leading outside" "'\.\.' in the path leads to $REPO/src" helper clean --by test --within "$B" "$B/../src"
 refused "non-empty directory without the marker" "is not empty and has no .tavern-workdir" \
     helper clean --by test --within "$TMP" "$TMP/foreign"
+# Third review T9: under build/ too, a directory is no work directory for
+# being there; only build/<a script's default>, one inside a marked work
+# directory, or one adopted by hand.
+mkdir -p "$B/mine/photos" && echo keep >"$B/mine/photos/sentinel"
+refused "non-empty unmarked directory under build/" "is not empty and has no .tavern-workdir.*tools/workdir.py adopt" \
+    helper clean --by test --within "$B" "$B/mine"
+[ -f "$B/mine/photos/sentinel" ] && [ ! -e "$B/mine/.tavern-workdir" ] || fail "the unmarked directory under build/ was touched"
+refused "adopt outside build/" "is not empty and has no" helper adopt --by test --within "$TMP" "$TMP/foreign"
 refused "not a directory" "is not a directory" helper clean --by test --within "$TMP" "$TMP/foreign-file"
 refused "no allowed place" "no allowed place" helper clean --by test "$TMP/new"
 refused "outside the allowed place" "is not under $B" helper clean --by test --within "$B" "$TMP/new"
@@ -173,6 +181,12 @@ refused "tests/launch/run, TAVERN_LAUNCH_DIR with '..'" "'\.\.' in the path" \
 # call, shown here with the arguments it passes.
 refused "bin/install's directory, a link" "is a symbolic link" sh -c '
     ROOT="$1"; . "$ROOT/tools/workdir.sh"; workdir_clean --by bin/install --within "$ROOT/build" "$ROOT/build/link"' sh "$REPO"
+# Third review T28: the window's script checks its directory before it
+# opens a log, and writes none beside it.
+echo keep >"$TMP/foreign.normal.log"
+refused "tests/app/run, a foreign directory" "is not under $B" "$REPO/tests/app/run" --dir "$TMP/foreign" --no-sanitize
+[ "$(cat "$TMP/foreign.normal.log")" = keep ] && [ ! -e "$TMP/foreign.sanitize.log" ] ||
+    fail "tests/app/run wrote a log beside a directory it refused"
 
 echo "== 4. the normal case"
 check() {
@@ -193,10 +207,31 @@ check "delete removes the directory with its marker" '[ ! -e "$W" ] && [ -f "$B/
 mkdir -p "$TMP/empty"
 helper clean --by test --within "$TMP" "$TMP/empty" >/dev/null
 check "an empty directory is taken over" 'grep -q "took over" "$TMP/empty/.tavern-workdir"'
+mkdir -p "$B/check/tests" && echo x >"$B/check/tests/file"
+out="$(helper clean --by test --within "$B" "$B/check")"
+check "build/check, a script's default directory from before the marker, is adopted and emptied" \
+    '[ "$out" = "$B/check" ] && grep -q "default directory" "$B/check/.tavern-workdir" && [ "$(ls -A "$B/check")" = .tavern-workdir ]'
+mkdir -p "$B/check/build/src" && echo x >"$B/check/build/src/file"
+out="$(helper clean --by test --within "$B" "$B/check/build")"
+check "a directory inside a marked work directory is adopted" \
+    '[ "$out" = "$B/check/build" ] && grep -q "inside the work directory" "$B/check/build/.tavern-workdir"'
 mkdir -p "$B/old/tests" && echo x >"$B/old/tests/file"
+helper adopt --by test --within "$B" "$B/old" >/dev/null
 out="$(helper clean --by test --within "$B" "$B/old")"
-check "a directory under build/ from before the marker is adopted and emptied" \
-    '[ "$out" = "$B/old" ] && grep -q adopted "$B/old/.tavern-workdir" && [ "$(ls -A "$B/old")" = .tavern-workdir ]'
+check "a directory under build/ adopted by hand is marked, then emptied" \
+    '[ "$out" = "$B/old" ] && grep -q "by hand" "$B/old/.tavern-workdir" && [ "$(ls -A "$B/old")" = .tavern-workdir ]'
+# A mount inside a work directory stops the removal there (third review
+# T9): a bind mount of another directory, in a mount namespace of its own.
+if unshare -rm true 2>/dev/null; then
+    mkdir -p "$B/old/a/mounted" "$SCRATCH/mounted-victim" && echo keep >"$SCRATCH/mounted-victim/sentinel" && echo x >"$B/old/a/file"
+    out="$(unshare -rm sh -c 'mount --bind "$1" "$2" && python3 -I "$3" clean --by test --within "$4" "$5"; echo "status $?"; [ -f "$2/sentinel" ] && echo kept' \
+        sh "$SCRATCH/mounted-victim" "$B/old/a/mounted" "$HELPER" "$B" "$B/old" 2>&1)"
+    check "a mount point inside a work directory is not crossed" \
+        'printf "%s" "$out" | grep -q "is a mount point" && printf "%s" "$out" | grep -q "status 2" && printf "%s" "$out" | grep -q kept && [ -f "$SCRATCH/mounted-victim/sentinel" ]'
+    rm -rf -- "$B/old/a"
+else
+    pass "a mount point inside a work directory: SKIP (no unprivileged mount namespaces here)"
+fi
 mkdir -p "$B/real" && ln -s real "$B/inside"
 out="$(helper claim --by test --within "$B" "$B/inside/x")"
 check "a link that stays inside the allowed place is accepted, the physical path returned" '[ "$out" = "$B/real/x" ]'

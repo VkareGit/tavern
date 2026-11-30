@@ -27,7 +27,8 @@
 // and it holds no half-written file (*.tavern-part) and no staging
 // directory of the player; beside it there is only what a resume uses (the
 // lock file, the transaction's record, the staged tree, a tree the
-// transaction set aside to delete, the player's package in the cache). After
+// transaction set aside to delete, the player's package in the cache with
+// the cache's record of the install, src/install/installer.h). After
 // every finished run: `tavern verify --deep --no-repair` is clean and names
 // the expected build, and nothing at all is left beside the game directory
 // (no side directory, no lock, no staged tree, no cache); a violation lists
@@ -323,61 +324,43 @@ std::optional<Options> parseOptions(const QStringList &arguments, QString *error
     return options;
 }
 
-// The marker of a work directory, the one tools/workdir.py writes and
-// checks: the driver empties or removes only a directory that carries it.
-constexpr char workMarker[] = ".tavern-workdir";
-
-// Takes `path` as the driver's own work directory, or says why not (second
-// review R9: the driver run by hand, without tests/install/kill-test's
-// check, must not delete a directory it cannot recognise). A missing one is
-// made and marked, an empty one is marked, a marked one is emptied (the
-// marker stays); a link in its place, something that is not a directory or
-// a non-empty directory without the marker is left as it is.
-bool claimWorkDirectory(const QString &path, QString *why)
+// The driver's work directory goes through the repository's one rule set,
+// tools/workdir.py (third review T9; second review R9): the same allowed
+// places as the scripts (under build/ or in the temporary directory, its
+// physical path), positive evidence of ownership (its marker, or new or
+// empty), a handle kept while it is emptied and no mount point crossed.
+// `action` is claim, clean, remove (with `children`) or delete; false with
+// the helper's words in `why` on a refusal.
+bool workdir(const QString &action, const QString &path, QString *why, const QStringList &children = {}, QString *physical = nullptr)
 {
-    const QFileInfo info(path);
-    if (info.isSymLink()) {
-        *why = QStringLiteral("%1 is a symbolic link; give the directory itself").arg(path);
+    QProcess helper;
+    QStringList arguments{QStringLiteral("-I"), QStringLiteral(TAVERN_SOURCE_ROOT "/tools/workdir.py"), action, QStringLiteral("--by"),
+                          QStringLiteral("tavern-kill-test"), QStringLiteral("--within"), QStringLiteral(TAVERN_SOURCE_ROOT "/build"),
+                          QStringLiteral("--within"), QDir::tempPath(), path};
+    arguments += children;
+    helper.start(QStringLiteral("python3"), arguments);
+    if (!helper.waitForFinished(60000) || helper.exitStatus() != QProcess::NormalExit || helper.exitCode() != 0) {
+        *why = QString::fromUtf8(helper.readAllStandardError()).trimmed();
+        if (why->isEmpty())
+            *why = QStringLiteral("tools/workdir.py did not run (%1)").arg(helper.errorString());
         return false;
     }
-    const QString marker = path + u'/' + QLatin1String(workMarker);
-    if (info.exists()) {
-        if (!info.isDir()) {
-            *why = QStringLiteral("%1 is not a directory").arg(path);
-            return false;
-        }
-        const QFileInfo marked(marker);
-        const QFileInfoList entries =
-            QDir(path).entryInfoList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot);
-        if (!entries.isEmpty() && !(marked.isFile() && !marked.isSymLink())) {
-            *why = QStringLiteral("%1 is not empty and has no %2; it is not a work directory of the kill test, and nothing in it "
-                                  "was touched")
-                       .arg(path, QLatin1String(workMarker));
-            return false;
-        }
-        for (const QFileInfo &entry : entries) {
-            if (entry.fileName() == QLatin1String(workMarker))
-                continue;
-            // A link inside is removed as a link, never followed.
-            const bool removed = entry.isDir() && !entry.isSymLink() ? QDir(entry.filePath()).removeRecursively()
-                                                                      : QFile::remove(entry.filePath());
-            if (!removed) {
-                *why = QStringLiteral("cannot empty %1 (%2)").arg(path, entry.fileName());
-                return false;
-            }
-        }
-    } else if (!QDir().mkpath(path)) {
-        *why = QStringLiteral("cannot create %1").arg(path);
+    if (physical)
+        *physical = QString::fromUtf8(helper.readAllStandardOutput()).trimmed();
+    return true;
+}
+
+// Takes `path` as the driver's own work directory and empties it (the
+// marker stays), or says why not: a link in its place, something that is not
+// a directory, a non-empty directory without the marker, a place outside
+// build/ and the temporary directory are left as they are.
+bool claimWorkDirectory(QString &path, QString *why)
+{
+    QString physical;
+    if (!workdir(QStringLiteral("clean"), path, why, {}, &physical))
         return false;
-    }
-    if (QFileInfo(marker).isFile())
-        return true;
-    QFile file(marker);
-    if (!file.open(QIODevice::WriteOnly | QIODevice::NewOnly)
-        || file.write("Tavern work directory: tavern-kill-test.\nThe repository's scripts may empty it (tools/workdir.py).\n") < 0) {
-        *why = QStringLiteral("cannot mark %1 as a work directory").arg(path);
-        return false;
-    }
+    // Everything after goes by the physical path the helper checked.
+    path = physical;
     return true;
 }
 
@@ -482,7 +465,8 @@ QString KillTest::judgeAfterKill(const Paths &paths, const QString &previous, co
     // Beside the game directory, only what a resume uses.
     static const QRegularExpression allowed(QStringLiteral(
         "^\\.hs\\.tavern/(lock \\(\\d+ bytes\\)|transaction\\.json(\\.tavern-part)? \\(\\d+ bytes\\)"
-        "|(next|previous|discard-[0-9a-f]+|incoming-[0-9a-f]+)/.*|cache/|cache/unity-player/|cache/unity-player/[^/]+/"
+        "|(next|previous|discard-[0-9a-f]+|incoming-[0-9a-f]+)/.*|cache/|cache/install-id(\\.tavern-part)? \\(\\d+ bytes\\)"
+        "|cache/unity-player/|cache/unity-player/[^/]+/"
         "|cache/unity-player/[^/]+/[^/]+\\.pkg(\\.part)? \\(\\d+ bytes\\))?$"));
     const QStringList beside = besideTheGame(paths.parent, QFileInfo(paths.game).fileName());
     QStringList unexpected;
@@ -678,8 +662,10 @@ int KillTest::run()
                            .arg(step->finished.notes.isEmpty() ? QString() : QStringLiteral(" [%1]").arg(step->finished.notes.join(QLatin1String(", "))));
                 out.flush();
             }
-            if (!m_options.keep)
-                QDir(QFileInfo(paths.parent).absolutePath()).removeRecursively();
+            if (QString why; !m_options.keep
+                                 && !workdir(QStringLiteral("remove"), m_options.work, &why,
+                                             {QDir(m_options.work).relativeFilePath(QFileInfo(paths.parent).absolutePath())}))
+                err << "tavern-kill-test: " << why << '\n';
         }
     }
 
@@ -699,8 +685,8 @@ int KillTest::run()
     out << "  objects requested again: " << refetched << " in all, at most " << maxRefetched << " after one kill\n";
     out << "  violations: " << m_violations.size() << '\n';
     out.flush();
-    if (!m_options.keep && m_violations.isEmpty())
-        QDir(m_options.work).removeRecursively();
+    if (QString why; !m_options.keep && m_violations.isEmpty() && !workdir(QStringLiteral("delete"), m_options.work, &why))
+        err << "tavern-kill-test: " << why << '\n';
     return m_violations.isEmpty() ? 0 : 1;
 }
 

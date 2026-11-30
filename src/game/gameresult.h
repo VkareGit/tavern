@@ -47,6 +47,10 @@ enum class GameError : quint8 {
     // (a token file it did not write, a directory that is not a game
     // directory): it is left as it is (DRAFT-41).
     NotTavern,
+    // The folder of the game directory was moved while the call waited for
+    // its lock (tokenplace.h, third review T13): nothing was changed; the
+    // caller resolves the folder again.
+    Moved,
 };
 
 struct Failure {
@@ -81,6 +85,8 @@ inline QString nameOf(GameError kind)
         return QStringLiteral("crypto-error");
     case GameError::NotTavern:
         return QStringLiteral("not-tavern");
+    case GameError::Moved:
+        return QStringLiteral("moved");
     }
     return QStringLiteral("unknown");
 }

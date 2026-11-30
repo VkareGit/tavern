@@ -19,6 +19,7 @@
 #include <functional>
 
 #include <sys/stat.h>
+#include <unistd.h>
 
 #include "cpio.h"
 #include "ensureplayer.h"
@@ -1151,6 +1152,71 @@ private slots:
         QVERIFY(!outcome.report->resumed);
         QCOMPARE(outcome.report->bytesDownloaded, package.size());
         QCOMPARE(readFile(game.filePath(QStringLiteral("Bin/UnityPlayer.so"))), playerContent("A", 1));
+    }
+
+    void aSharedPartFileIsNotWrittenThrough()
+    {
+        // Third review T21: the .part file of the download is a second name
+        // of a file of mine (a hard link). Resuming would append the
+        // download's bytes to my file, and starting over would truncate it:
+        // the download must start again in a file of its own and leave mine
+        // as it was.
+        FakeUnity unity;
+        const QByteArray package = playerPackage(playerItems("A"));
+        unity.publish(QStringLiteral("6000.3.11f1"), package);
+        unity.options.rangeBytes = 1000;
+        QTemporaryDir game, cache;
+        QVERIFY(writeGameVersion(game.path(), "6000.3.11f1"));
+        const QString directory = cache.filePath(QStringLiteral("unity-player/6000.3.11f1"));
+        QVERIFY(QDir().mkpath(directory));
+        const QString name = QStringLiteral("UnitySetup-Linux-Mono-Support-for-Editor-6000.3.11f1.pkg");
+        const QString mine = cache.filePath(QStringLiteral("mine.bin"));
+        for (const QByteArray &prefix : {package.left(3000), QByteArray(package.size() + 10, 'x')}) {
+            QVERIFY(writeFile(mine, prefix));
+            QVERIFY(::link(QFile::encodeName(mine).constData(), QFile::encodeName(directory + u'/' + name + QStringLiteral(".part")).constData()) == 0);
+            const EnsureOutcome outcome = ensurePlayer(game.path(), cache.path(), unity.options);
+            QCOMPARE(readFile(mine), prefix);
+            QVERIFY2(outcome.ok(), qPrintable(outcome.error.message));
+            QVERIFY(!outcome.report->resumed);
+            QCOMPARE(readFile(game.filePath(QStringLiteral("Bin/UnityPlayer.so"))), playerContent("A", 1));
+            QVERIFY(QFile::remove(game.filePath(QLatin1String(playerMarkerName))));
+            QVERIFY(QDir().mkpath(directory));
+        }
+    }
+
+    void extractionReadsThePackageThatWasVerified()
+    {
+        // Third review T21: the finished package is replaced after it was
+        // hashed (between the download and the extraction). The player
+        // installed must be the package that was verified, not what the
+        // name holds now.
+        FakeUnity unity;
+        const QByteArray package = playerPackage(playerItems("A"));
+        unity.publish(QStringLiteral("6000.3.11f1"), package);
+        QTemporaryDir game, cache;
+        QVERIFY(writeGameVersion(game.path(), "6000.3.11f1"));
+        const QString finished = cache.filePath(QStringLiteral("unity-player/6000.3.11f1/UnitySetup-Linux-Mono-Support-for-Editor-6000.3.11f1.pkg"));
+        EnsureOptions options = unity.options;
+        options.checkpoint = [&](QStringView point) -> Status {
+            if (point == u"player-downloaded") {
+                const QString other = cache.filePath(QStringLiteral("other.pkg"));
+                if (!writeFile(other, playerPackage(playerItems("B"))) || ::rename(QFile::encodeName(other).constData(), QFile::encodeName(finished).constData()) != 0)
+                    return makeError(ErrorKind::Io, QStringLiteral("cannot replace the package"));
+            }
+            return {};
+        };
+        const EnsureOutcome outcome = ensurePlayer(game.path(), cache.path(), options);
+        QVERIFY2(outcome.ok(), qPrintable(outcome.error.message));
+        for (std::size_t i = 0; i < playerFiles.size(); ++i)
+            QCOMPARE(readFile(game.filePath(QLatin1String(playerFiles[i].target))), playerContent("A", int(i)));
+        // And when the verified package was already in the cache.
+        QVERIFY(QFile::remove(game.filePath(QLatin1String(playerMarkerName))));
+        QVERIFY(writeFile(finished, package));
+        const EnsureOutcome reused = ensurePlayer(game.path(), cache.path(), options);
+        QVERIFY2(reused.ok(), qPrintable(reused.error.message));
+        QVERIFY(reused.report->cacheReused);
+        for (std::size_t i = 0; i < playerFiles.size(); ++i)
+            QCOMPARE(readFile(game.filePath(QLatin1String(playerFiles[i].target))), playerContent("A", int(i)));
     }
 
     void theMarkerRefusesSizesThatAreNoFileSize_data()

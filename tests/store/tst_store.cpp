@@ -123,6 +123,7 @@ private slots:
     void aBindMountIsNeverCrossed();
     void aLockFileAloneIsNoEarlierStore();
     void anInterruptedFirstMarkingIsTakenUpAgain();
+    void anEarlierFirstMarkingKilledBeforeItsAreasIsTakenUp();
 
 private:
     std::unique_ptr<QTemporaryDir> m_dir;
@@ -720,9 +721,13 @@ int inOwnMountNamespace(Body body)
 void TestStore::aBindMountIsNeverCrossed_data()
 {
     QTest::addColumn<bool>("byHand");
-    QTest::newRow("openat2") << false;
+    QTest::addColumn<bool>("procOnly");
+    QTest::newRow("openat2") << false << false;
     // The walk component by component, for a kernel without openat2.
-    QTest::newRow("by hand") << true;
+    QTest::newRow("by hand") << true << false;
+    // And with the mount id from /proc alone (third review, R3: a kernel
+    // without statx's mount id and name_to_handle_at's).
+    QTest::newRow("by hand, /proc") << true << true;
 }
 
 void TestStore::aBindMountIsNeverCrossed()
@@ -732,6 +737,7 @@ void TestStore::aBindMountIsNeverCrossed()
     // same st_dev as its parent. Neither removal nor creation may go into
     // it: the mounted directory's files stay, nothing is made in it.
     QFETCH(bool, byHand);
+    QFETCH(bool, procOnly);
     const QString tree = m_dir->filePath(QStringLiteral("tree"));
     const QString victim = m_dir->filePath(QStringLiteral("victim"));
     writeFile(victim + QStringLiteral("/keep.txt"), "not part of the tree\n");
@@ -744,6 +750,7 @@ void TestStore::aBindMountIsNeverCrossed()
         if (::mount(victimPath.constData(), mountPoint.constData(), nullptr, MS_BIND, nullptr) != 0)
             return 77;
         fs::testing::handWalkOnly = byHand;
+        fs::testing::procMountIdOnly = procOnly;
         const auto root = fs::openDirectory(QFile::decodeName(treePath));
         if (!root)
             return 64;
@@ -827,4 +834,42 @@ void TestStore::anInterruptedFirstMarkingIsTakenUpAgain()
     const QStringList before = snapshot(other);
     QVERIFY(!ObjectStore::open(other));
     QCOMPARE(snapshot(other), before);
+}
+
+void TestStore::anEarlierFirstMarkingKilledBeforeItsAreasIsTakenUp()
+{
+    // Third review T24 (its E4): the Tavern before the per-writer part
+    // names made a new store in this order: the lock with its process
+    // number, the marker's part file "tavern-store.json.part", the marker,
+    // then the areas. Killed while it wrote the part, it left exactly the
+    // lock and a beginning of the marker in the part. That is the store's
+    // own: opened read-only and writable, the store is taken up. A numeric
+    // lock with a part file of another name, or with other bytes, is not.
+    const QByteArray marker = QJsonDocument(QJsonObject{{QStringLiteral("kind"), QStringLiteral("tavern-store")},
+                                                        {QStringLiteral("format"), 1}})
+                                  .toJson(QJsonDocument::Compact)
+                              + '\n';
+    const QString interrupted = m_dir->filePath(QStringLiteral("interrupted-store"));
+    writeFile(interrupted + QStringLiteral("/lock"), "1234\n");
+    writeFile(interrupted + QStringLiteral("/tavern-store.json.part"), marker.left(12));
+    {
+        auto status = ObjectStore::openReadOnly(interrupted);
+        VERIFY_OK(status);
+    }
+    {
+        auto store = ObjectStore::open(interrupted);
+        VERIFY_OK(store);
+        VERIFY_OK(store->put(StoreArea::Content, md5Of("x"), "x"));
+    }
+    QVERIFY(QFileInfo::exists(interrupted + QStringLiteral("/tavern-store.json")));
+    QVERIFY(!QFileInfo::exists(interrupted + QStringLiteral("/tavern-store.json.part")));
+    for (const auto &[name, bytes] : {std::pair{QStringLiteral("tavern-store.json.part-a1B2c3"), marker.left(12)},
+                                      std::pair{QStringLiteral("tavern-store.json.part"), QByteArray("my own notes\n")}}) {
+        const QString other = m_dir->filePath(QStringLiteral("other-") + QString::number(qHash(name + QString::fromLatin1(bytes))));
+        writeFile(other + QStringLiteral("/lock"), "1234\n");
+        writeFile(other + u'/' + name, bytes);
+        const QStringList before = snapshot(other);
+        QVERIFY2(!ObjectStore::open(other), qPrintable(name));
+        QCOMPARE(snapshot(other), before);
+    }
 }

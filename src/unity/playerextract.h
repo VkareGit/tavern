@@ -61,6 +61,11 @@ inline constexpr quint32 playerModeMask = 0755;
 // The files in the order of playerFiles.
 Result<std::vector<ExtractedFile>> extractPlayer(const QString &packagePath, const QString &stagingDir,
                                                  const ExtractLimits &limits = {});
+// The same from the package open at `packageFd` (read from its start; the
+// descriptor stays open): the bytes a caller verified through it (third
+// review T21). `packagePath` names it in the messages.
+Result<std::vector<ExtractedFile>> extractPlayer(int packageFd, const QString &packagePath, const QString &stagingDir,
+                                                 const ExtractLimits &limits = {});
 
 // MD5 of a file, read in pieces.
 Result<Md5> md5OfFile(const QString &path);

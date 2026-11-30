@@ -193,6 +193,15 @@ Result<std::vector<ExtractedFile>> extractPlayer(const QString &packagePath, con
     QFile package(packagePath);
     if (!package.open(QIODevice::ReadOnly))
         return fileError(packagePath, package.errorString());
+    return extractPlayer(package.handle(), packagePath, stagingDir, limits);
+}
+
+Result<std::vector<ExtractedFile>> extractPlayer(int packageFd, const QString &packagePath, const QString &stagingDir,
+                                                 const ExtractLimits &limits)
+{
+    QFile package;
+    if (!package.open(packageFd, QIODevice::ReadOnly, QFileDevice::DontCloseHandle))
+        return fileError(packagePath, package.errorString());
     const qint64 fileSize = package.size();
 
     auto head = readExactly(package, 0, xarMinHeaderSize);
