@@ -41,6 +41,7 @@ verify_fixture_formats.py, not the engine's.
 import argparse
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -216,17 +217,27 @@ def content_range_seeds():
     return seeds
 
 
+def known_callback_fields():
+    """The closed list of field names src/login/callbackshape.cpp keeps (knownField).
+
+    These are the names a real login's callback returned; the shape record
+    the program writes after a login (login-callback-shape.json in its state
+    directory) holds only a subset of them in order, never values. The seeds
+    take the list from the source so they need nothing outside the repository."""
+    source = (ROOT / "src" / "login" / "callbackshape.cpp").read_text()
+    match = re.search(r"for \(const char \*known : \{([^}]*)\}\)", source)
+    if not match:
+        raise SystemExit("make_fuzz_seeds: the field list of src/login/callbackshape.cpp was not found")
+    return re.findall(r'"([^"]+)"', match.group(1))
+
+
 def callback_seeds():
-    """Callback addresses with the field names of the recorded login."""
-    shape = Path.home() / ".local" / "state" / "tavern" / "login-callback-shape.json"
-    fields = ["ST", "accountId", "flowTrackingId", "flow_type"]
-    if shape.is_file():
-        fields = json.loads(shape.read_text()).get("fields", fields)
-    values = {"ST": "EU-FICTIONAL%2BONLY", "accountId": "17", "flowTrackingId": "0f1e2d3c-made-up",
-              "flow_type": "hard_account_login"}
-    query = "&".join(f"{name}={values.get(name, 'x')}" for name in fields)
+    """Callback addresses with every field name a real login returned (fictional values)."""
+    values = {"ST": "EU-FICTIONAL%2BONLY", "STT": "EU-ABCDEF0123", "accountId": "17",
+              "flowTrackingId": "0f1e2d3c-made-up", "flow_type": "hard_account_login"}
+    query = "&".join(f"{name}={values.get(name, 'x')}" for name in known_callback_fields())
     return {
-        "recorded-fields": f"blizzard-hearthstone://localhost:0/?{query}".encode(),
+        "known-fields": f"blizzard-hearthstone://localhost:0/?{query}".encode(),
         "card-example": b"blizzard-hearthstone://localhost:0/?accountId=17&ST=EU-FICTIONAL%2BONLY&flow_type=hard_account_login",
         "no-prefix": b"blizzard-hearthstone://localhost/?ST=FICTIONAL",
         "stt": b"blizzard-hearthstone://localhost:0/?STT=EU-ABCDEF0123",
