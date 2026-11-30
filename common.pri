@@ -15,6 +15,13 @@ QMAKE_CXXFLAGS += -Wall -Wextra -Wpedantic -Werror
 # crash that the tests and the fuzzer can see.
 DEFINES += _GLIBCXX_ASSERTIONS
 
+# The C library's own hardening, as a distribution's package build turns it
+# on (Arch's makepkg.conf and Ubuntu's compiler both do). With it glibc marks
+# the calls whose result must not be ignored, so code that would fail to
+# build as a package fails here first. Not together with the sanitizers,
+# which bring their own checks of the same calls.
+!tavern_sanitize: QMAKE_CXXFLAGS += -Wp,-U_FORTIFY_SOURCE -Wp,-D_FORTIFY_SOURCE=3
+
 # bin/check adds CONFIG+=tavern_sanitize for the second test run. Any report
 # aborts the process (no recovery), so a sanitizer finding fails the test
 # instead of scrolling past in the log.
