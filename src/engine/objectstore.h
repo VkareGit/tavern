@@ -9,6 +9,14 @@
 // and chunk checksums; an archive index proves itself through its footer and
 // TOC) and doc-4 (a content key is the MD5 of a file as installed).
 //
+// The layout, the lock and the write rule below are the project's own design,
+// built on flock(2) (https://man7.org/linux/man-pages/man2/flock.2.html: the
+// lock goes with the process), rename(2)
+// (https://man7.org/linux/man-pages/man2/rename.2.html: a name is replaced in
+// one step) and fsync(2) (https://man7.org/linux/man-pages/man2/fsync.2.html);
+// the cost of flushing a directory per object is our own measurement (task
+// 24 report).
+//
 // The rule that makes it safe: an object enters only after its bytes are
 // proven for its key, and only by an atomic rename, so a name in the store
 // always holds a complete, proven object.

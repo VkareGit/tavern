@@ -46,7 +46,10 @@
 //
 // The calls block: each spins a local event loop (net/fetch.h) until its
 // requests end, so this needs a QCoreApplication and must be used from one
-// thread. Large objects never go through here into memory; contentfetcher.h
+// thread. With a cancel token (second review R17) a cancel ends every
+// request of the source at once, in flight, queued or waiting for a retry,
+// and every call after it fails without asking the network: closing the
+// window does not wait out a metadata request's timeouts. Large objects never go through here into memory; contentfetcher.h
 // streams them into the store.
 
 #include <QList>
@@ -57,6 +60,7 @@
 #include <optional>
 
 #include "archivelocator.h"
+#include "canceltoken.h"
 #include "downloader.h"
 #include "objectstore.h"
 #include "request.h"
@@ -101,6 +105,9 @@ struct NetworkSourceOptions {
     qint64 maxIndexBytesTotal = qint64(160) << 20;
     qint64 maxIndexEntriesTotal = 4'000'000;
     int indexBatch = 16;
+    // Cancels every request of the source (the patch service's and the
+    // CDN's); null: none. It must outlive the source.
+    const CancelToken *cancel = nullptr;
 };
 
 class NetworkSource final : public TactSource {
@@ -131,6 +138,8 @@ public:
 
 private:
     Status setUpCdn();
+    // A cancelled source asks nothing more.
+    std::optional<Error> cancelled(const QString &what) const;
     // A whole body into memory, proven for `key` in `area` by the sink
     // before the response counts.
     net::Request provenRequest(const QString &path, StoreArea area, const Md5 &key) const;
@@ -139,6 +148,7 @@ private:
     ObjectStore *m_store = nullptr;
     std::unique_ptr<net::Downloader> m_patch;
     std::unique_ptr<net::Downloader> m_cdn;
+    std::unique_ptr<CancelSubscription> m_cancelSubscription;
     QString m_cdnPath;
     std::optional<QByteArray> m_cdnsTable;
     qint64 m_networkRequests = 0;

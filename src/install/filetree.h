@@ -92,8 +92,14 @@ Status exchangeDirectories(const QString &a, const QString &b);
 Status renameNoReplace(const QString &from, const QString &to);
 
 // Deletes a tree without following symbolic links and without crossing
-// into another file system; an absent path is fine.
+// into another file system; an absent path is fine. `path` is the caller's
+// own choice (a directory it named): its parent is opened as given.
 Status removeTree(const QString &path);
+// Deletes `relative` below the directory `root` names, its parent resolved
+// beneath `root` without links or mount points (second review R8): for a
+// path inside a tree someone else may have changed, such as the staged
+// tree or the game directory.
+Status removeTree(const QString &root, const QString &relative);
 
 // The MD5 of a file's bytes, read in pieces.
 Result<Md5> md5OfFile(const QString &path, const std::atomic<bool> *stop = nullptr);

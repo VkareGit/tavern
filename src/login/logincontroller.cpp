@@ -30,7 +30,7 @@ constexpr int chromiumAborted = -3;
 // catalog src/login/i18n/pl.json has every one (tests/login checks).
 const char *const idleLoggedIn = "You are logged in to Battle.net.";
 const char *const idleLoggedOut = "Log in with your Battle.net account to play.";
-const char *const idleNoProfile = "Install the game first: the login is saved in the game's folder.";
+const char *const idleNoProfile = "Tavern does not know where to save the login yet: choose the folder for the game first.";
 const char *const browsing = "Log in on the Battle.net page below.";
 const char *const waiting = "Finish the login in your browser. Tavern is waiting for it to come back.";
 const char *const loggedInNow = "You are logged in. Tavern saved the login for the game.";

@@ -316,6 +316,24 @@ Status discardAt(int side, const QByteArray &name, const QString &transaction, c
     return fs::removeAt(side, discard, sidePath + u'/' + QFile::decodeName(discard));
 }
 
+// Empty when `tree` holds a whole install: a state that parses, and every
+// file it lists there as a regular file of its size; otherwise what is not
+// so, in words.
+QString notAWholeInstall(const QString &tree)
+{
+    const auto state = readInstallState(tree);
+    if (!state)
+        return QStringLiteral("its install state cannot be read (%1)").arg(state.error().message);
+    if (!state->has_value())
+        return QStringLiteral("it has no install state");
+    for (const StateFile &file : (*state)->files) {
+        const FileStat stat = statPath(tree + u'/' + file.path);
+        if (!stat.regular || stat.size != file.size)
+            return QStringLiteral("%1 in it is not as its state records").arg(file.path);
+    }
+    return {};
+}
+
 // The recovery rules of installer.h, with the lock held (task 67: every
 // step on a tree first proves the tree is this transaction's). Returns the
 // valid record when work of it remains in S.
@@ -351,8 +369,34 @@ Result<std::optional<SideRecord>> recover(const Paths &paths, int parent, int si
                          QStringLiteral("%1 holds %2, but %3; nothing was changed. If these are not yours, move them out of %1 and run again")
                              .arg(paths.side, describe(work), why));
     };
-    if (!record)
+    if (!record) {
+        // An install interrupted by a Tavern from before the record (second
+        // review R12) between the two renames of its fallback switch: the
+        // game directory missing, the complete previous install in
+        // previous/. Moving it back changes nothing else and deletes
+        // nothing; any other tree is left for the user to look at.
+        struct stat probe{};
+        const bool gameMissing = !fs::statAt(parent, paths.gameName, probe) && errno == ENOENT;
+        if (gameMissing && work.contains("previous")) {
+            const QString previousState = paths.previous + u'/' + QLatin1String(stateDirectoryName) + u'/' + QLatin1String(stateFileName);
+            const QString notWhole = treeIdAt(side, "previous") ? notAWholeInstall(paths.previous) : QStringLiteral("it is not a directory");
+            if (!notWhole.isEmpty())
+                return makeError(ErrorKind::Unsupported,
+                                 QStringLiteral("%1 is missing and %2 may be the previous install, but %3; nothing was changed. If it is "
+                                                "your game, move %2 back to %1 by hand (mv '%2' '%1') and run again")
+                                     .arg(paths.game, paths.previous, notWhole));
+            if (::renameat2(side, "previous", parent, paths.gameName.constData(), RENAME_NOREPLACE) != 0)
+                return fs::ioError(QStringLiteral("cannot move %1 back to %2").arg(paths.previous, paths.game), errno);
+            if (const Status synced = fs::syncHandle(parent, paths.parent); !synced)
+                return synced.error();
+            notes << QStringLiteral("rolled back a switch an earlier Tavern left unfinished: %1 is the previous install again (%2 was valid)")
+                         .arg(paths.game, previousState);
+            work.removeAll(QByteArray("previous"));
+            if (work.isEmpty())
+                return std::optional<SideRecord>();
+        }
         return foreign(QStringLiteral("there is no record of a Tavern transaction for them"));
+    }
     if (record->game != QFile::decodeName(paths.gameName))
         return foreign(QStringLiteral("its record is for the game directory '%1'").arg(record->game));
     if (const auto liveState = readInstallState(paths.game); liveState && liveState->has_value() && !(*liveState)->installId.isEmpty()
@@ -450,6 +494,47 @@ QStringList tavernWrites()
     return paths;
 }
 
+// Tavern's own files under .tavern: the state, the staging marker, the
+// journal and the part files of their atomic writes. Anything else there is
+// someone's and is carried like any other file (second review R7).
+bool isTavernStateFile(const QString &path)
+{
+    const QString prefix = QLatin1String(stateDirectoryName) + u'/';
+    if (!path.startsWith(prefix))
+        return false;
+    QString name = path.mid(prefix.size());
+    if (name.endsWith(QLatin1String(".tavern-part")))
+        name.chop(12);
+    return name == QLatin1String(stateFileName) || name == QLatin1String(stagingMarkerName) || name == QLatin1String(placedJournalName);
+}
+
+constexpr const char *accessLists[] = {"system.posix_acl_access", "system.posix_acl_default"};
+
+// The mode and the POSIX access lists of the directory `from` onto the
+// directory `to`; a list `from` does not have is removed from `to` (one it
+// inherited from its parent's default list).
+Status copyDirectoryAccess(int from, int to, const QString &where)
+{
+    struct stat source{}, target{};
+    if (::fstat(from, &source) != 0 || ::fstat(to, &target) != 0)
+        return fs::ioError(QStringLiteral("cannot inspect %1").arg(where), errno);
+    if ((source.st_mode & 07777) != (target.st_mode & 07777) && ::fchmod(to, source.st_mode & 07777) != 0)
+        return fs::ioError(QStringLiteral("cannot set the mode of %1").arg(where), errno);
+    for (const char *acl : accessLists) {
+        QByteArray value(4096, Qt::Uninitialized);
+        const ssize_t length = ::fgetxattr(from, acl, value.data(), std::size_t(value.size()));
+        if (length > 0) {
+            if (::fsetxattr(to, acl, value.constData(), std::size_t(length), 0) != 0)
+                return fs::ioError(QStringLiteral("cannot carry the access list of %1").arg(where), errno);
+        } else if (length < 0 && errno != ENODATA && errno != ENOTSUP) {
+            return fs::ioError(QStringLiteral("cannot read the access list of %1").arg(where), errno);
+        } else if (::fremovexattr(to, acl) != 0 && errno != ENODATA && errno != ENOTSUP) {
+            return fs::ioError(QStringLiteral("cannot clear the access list of %1").arg(where), errno);
+        }
+    }
+    return {};
+}
+
 struct JournalEntry {
     TreeId id;
     quint64 size = 0;
@@ -513,6 +598,17 @@ private:
     Status placeFromStore(const Md5 &key, bool fetched);
     Status copyToRest(const QList<const PlannedFile *> &files, const QString &source);
     Status carryOver();
+    // One entry of the live tree into the staged tree: a directory with its
+    // mode and access lists, a file as a hard link, a link as a link. With
+    // `replace` a different entry already staged there gives way to it.
+    Status carryEntry(const TreeEntry &entry, bool replace);
+    // Right before the switch: the live tree's own entries (managed() false)
+    // win over what was carried earlier (second review R1).
+    Status reconcile();
+    // Tavern's: installed (planned, in the old state, made as a part),
+    // written (client.config, the markers), or its own state files.
+    bool managed(const QString &path) const;
+    bool provenStaged(const PlannedFile &file, const FileStat &there) const;
     Status makeParts();
     Result<InstallState> finalState();
     Status commit();
@@ -538,6 +634,11 @@ private:
     StagingMarker m_marker;
     std::optional<SideRecord> m_record;
     std::vector<TreeEntry> m_liveEntries;
+    // Every path Tavern writes in the tree and every directory above one.
+    QSet<QString> m_written;
+    // S/cache as recovery accepted it or as ensurePlayer left it: the
+    // clean-up removes only that one (second review R2).
+    std::optional<TreeId> m_cacheId;
     QHash<QString, JournalEntry> m_journal;
     fs::Fd m_parent;
     fs::Fd m_side;
@@ -562,8 +663,11 @@ Status Run::checkLiveTree()
     auto entries = listTree(m_paths.game);
     if (!entries)
         return entries.error();
-    const FileStat root = statPath(m_paths.game);
-    QSet<QString> written;
+    const auto root = fs::openDirectoryBeneath(m_parent.get(), QFile::decodeName(m_paths.gameName), m_paths.game);
+    if (!root)
+        return root.error();
+    QSet<QString> &written = m_written;
+    written.clear();
     QStringList targets = tavernWrites();
     for (const PlannedFile &file : std::as_const(m_files))
         targets.append(file.path);
@@ -582,7 +686,12 @@ Status Run::checkLiveTree()
                                                                     "device); the install cannot carry it. Move it out of the game "
                                                                     "directory and run again; nothing was changed")
                                                          .arg(where));
-        if (entry.stat.device != root.device)
+        // The mount, not the device: a bind mount of the same file system
+        // has its parent's st_dev (second review R3).
+        const fs::Fd opened(::open(QFile::encodeName(where).constData(), O_PATH | O_NOFOLLOW | O_CLOEXEC));
+        if (!opened.valid())
+            return fs::ioError(QStringLiteral("cannot inspect %1").arg(where), errno);
+        if (!fs::sameMount(root->get(), opened.get()))
             return makeError(ErrorKind::Unsupported, QStringLiteral("%1 is on another file system (a mount point inside the game "
                                                                     "directory); the install cannot carry it. Nothing was changed")
                                                          .arg(where));
@@ -710,10 +819,10 @@ Status Run::carryOver()
 {
     if (!m_liveExists)
         return {};
-    const QString stateDir = QLatin1String(stateDirectoryName);
     for (const TreeEntry &entry : std::as_const(m_liveEntries)) {
         const QString &path = entry.path;
-        if (path == stateDir || path.startsWith(stateDir + u'/'))
+        // Tavern's own state files; anything else under .tavern is carried.
+        if (isTavernStateFile(path))
             continue;
         if (path.startsWith(QLatin1String(".tavern-unity-staging-")))
             continue;
@@ -742,50 +851,179 @@ Status Run::carryOver()
             if (!intact && !player)
                 continue;
         }
-        if (entry.stat.directory) {
-            // The directory with its own mode (draft 42), and its ACLs.
-            auto made = fs::makeDirectoriesBeneath(m_next.get(), path, staged(path), mode_t(entry.stat.mode));
-            if (!made) {
-                if (made.error().kind == ErrorKind::Io)
-                    continue; // a planned file now stands where it was
-                return made.error();
-            }
-            struct stat status{};
-            if (::fstat(made->get(), &status) == 0 && (quint32(status.st_mode) & 07777) != entry.stat.mode
-                && ::fchmod(made->get(), mode_t(entry.stat.mode)) != 0)
-                return fs::ioError(QStringLiteral("cannot set the mode of %1").arg(staged(path)), errno);
-            for (const char *acl : {"system.posix_acl_access", "system.posix_acl_default"}) {
-                QByteArray value(4096, Qt::Uninitialized);
-                const ssize_t length = ::lgetxattr(QFile::encodeName(live(path)).constData(), acl, value.data(), std::size_t(value.size()));
-                if (length <= 0)
-                    continue;
-                if (::fsetxattr(made->get(), acl, value.constData(), std::size_t(length), 0) != 0)
-                    return fs::ioError(QStringLiteral("cannot carry the access list of %1").arg(live(path)), errno);
-            }
-            continue;
+        if (const Status carried = carryEntry(entry, false); !carried)
+            return carried;
+    }
+    return {};
+}
+
+Status Run::carryEntry(const TreeEntry &entry, bool replace)
+{
+    const QString &path = entry.path;
+    const auto [directory, leafName] = fs::splitLast(path);
+    if (entry.stat.directory) {
+        if (replace) {
+            // A file of an earlier carry where the live tree now has a
+            // directory gives way, unless Tavern writes there.
+            auto parent = fs::openDirectoryBeneath(m_next.get(), directory, staged(directory));
+            struct stat there{};
+            if (parent && fs::statAt(parent->get(), leafName, there) && !S_ISDIR(there.st_mode) && !m_written.contains(path))
+                if (const Status removed = fs::removeAt(parent->get(), leafName, staged(path)); !removed)
+                    return removed;
         }
+        // The directory with its own mode (draft 42), and its ACLs.
+        auto made = fs::makeDirectoriesBeneath(m_next.get(), path, staged(path), mode_t(entry.stat.mode));
+        if (!made) {
+            if (made.error().kind == ErrorKind::Io)
+                return {}; // a planned file now stands where it was
+            return made.error();
+        }
+        const fs::Fd liveDirectory(::open(QFile::encodeName(live(path)).constData(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+        if (!liveDirectory.valid())
+            return {}; // gone meanwhile; the reconciliation sees it
+        return copyDirectoryAccess(liveDirectory.get(), made->get(), staged(path));
+    }
+    auto parent = fs::openDirectoryBeneath(m_next.get(), directory, staged(directory));
+    if (!parent)
+        return {}; // a planned file now stands where its directory was
+    struct stat there{};
+    const bool exists = fs::statAt(parent->get(), leafName, there);
+    QByteArray link;
+    if (entry.stat.symlink) {
+        link.resize(4096);
+        const ssize_t length = ::readlink(QFile::encodeName(live(path)).constData(), link.data(), std::size_t(link.size()));
+        if (length < 0 || length >= link.size())
+            return ioError(QStringLiteral("cannot read the link %1").arg(live(path)));
+        link.truncate(length);
+    }
+    if (exists) {
+        if (!replace)
+            return {}; // the planned tree or an earlier run of this one has it
+        if (entry.stat.regular && S_ISREG(there.st_mode) && quint64(there.st_ino) == entry.stat.inode && quint64(there.st_dev) == entry.stat.device)
+            return {}; // the same file
+        if (entry.stat.symlink && S_ISLNK(there.st_mode)) {
+            QByteArray current(4096, Qt::Uninitialized);
+            const ssize_t length = ::readlinkat(parent->get(), leafName.constData(), current.data(), std::size_t(current.size()));
+            if (length >= 0 && current.left(length) == link)
+                return {};
+        }
+        if (S_ISDIR(there.st_mode)) {
+            if (m_written.contains(path))
+                return {}; // Tavern needs a directory there
+            if (const Status removed = fs::removeAt(parent->get(), leafName, staged(path)); !removed)
+                return removed;
+        }
+    }
+    // Under a temporary name, then renamed over whatever is staged there.
+    const QByteArray part = leafName + ".tavern-carry";
+    ::unlinkat(parent->get(), part.constData(), 0);
+    if (entry.stat.regular) {
+        if (::linkat(AT_FDCWD, QFile::encodeName(live(path)).constData(), parent->get(), part.constData(), 0) != 0) {
+            if (errno == ENOENT && replace)
+                return {}; // gone meanwhile
+            return fs::ioError(QStringLiteral("cannot link %1 to %2").arg(live(path), staged(path)), errno);
+        }
+    } else if (::symlinkat(link.constData(), parent->get(), part.constData()) != 0) {
+        return fs::ioError(QStringLiteral("cannot make the link %1").arg(staged(path)), errno);
+    }
+    if (::renameat(parent->get(), part.constData(), parent->get(), leafName.constData()) != 0) {
+        const int error = errno;
+        ::unlinkat(parent->get(), part.constData(), 0);
+        return fs::ioError(QStringLiteral("cannot place %1").arg(staged(path)), error);
+    }
+    ++m_report.carried;
+    return {};
+}
+
+// A staged file is proof of its content only while its journal line
+// describes it as it is now (draft 44, second review R10).
+bool Run::provenStaged(const PlannedFile &file, const FileStat &there) const
+{
+    const auto entry = m_journal.constFind(file.path);
+    return there.regular && entry != m_journal.cend() && entry->md5 == file.contentKey && entry->id.inode == there.inode
+           && entry->id.device == there.device && entry->size == there.size && entry->mtimeNs == there.mtimeNs;
+}
+
+bool Run::managed(const QString &path) const
+{
+    if (path == QLatin1String(stateDirectoryName) || isTavernStateFile(path) || path == QLatin1String(game::tokenLinkName)
+        || path.startsWith(QLatin1String(".tavern-unity-staging-")))
+        return true;
+    if (m_planned.contains(path) || m_liveFiles.contains(path))
+        return true;
+    for (const StateFile &part : m_parts)
+        if (part.path == path)
+            return true;
+    // client.config, the markers, the stand-ins' directory's contents.
+    static const QStringList writes = tavernWrites();
+    for (const QString &target : writes) {
+        if (target == path)
+            return true;
+        if (target.endsWith(QLatin1String("/x")) && path.startsWith(target.chopped(1)))
+            return true;
+    }
+    return false;
+}
+
+Status Run::reconcile()
+{
+    if (!m_liveExists)
+        return {};
+    // Nothing of a directory that took the game directory's name meanwhile
+    // is carried (second review R2); commit() refuses to switch then.
+    if (const auto liveId = treeIdAt(m_parent.get(), m_paths.gameName); !liveId || !m_record->replaces || !(*liveId == *m_record->replaces))
+        return makeError(ErrorKind::Io, QStringLiteral("%1 is no longer the directory this install started from (it was moved or replaced "
+                                                       "while the install ran); nothing of it was touched. Run the install again")
+                                            .arg(m_paths.game));
+    // The live tree as it is now, checked again as before the staging.
+    if (const Status checked = checkLiveTree(); !checked)
+        return checked;
+    const qint64 carriedBefore = m_report.carried;
+    bool removedAny = false;
+    QSet<QString> livePaths;
+    for (const TreeEntry &entry : std::as_const(m_liveEntries)) {
+        livePaths.insert(entry.path);
+        if (managed(entry.path))
+            continue;
+        if (const Status carried = carryEntry(entry, true); !carried)
+            return carried;
+    }
+    // What an earlier carry staged and the live tree no longer has, deepest
+    // first; a directory Tavern writes into stays, and one that still holds
+    // something Tavern's stays too (rmdir only removes an empty one).
+    auto stagedEntries = listTree(m_paths.next);
+    if (!stagedEntries)
+        return stagedEntries.error();
+    for (auto it = stagedEntries->rbegin(); it != stagedEntries->rend(); ++it) {
+        const QString &path = it->path;
+        if (livePaths.contains(path) || managed(path) || m_written.contains(path))
+            continue;
         const auto [directory, leafName] = fs::splitLast(path);
         auto parent = fs::openDirectoryBeneath(m_next.get(), directory, staged(directory));
         if (!parent)
-            continue; // a planned file now stands where its directory was
-        struct stat there{};
-        if (fs::statAt(parent->get(), leafName, there))
-            continue; // the planned tree or an earlier run of this one has it
-        if (entry.stat.regular) {
-            if (::linkat(AT_FDCWD, QFile::encodeName(live(path)).constData(), parent->get(), leafName.constData(), 0) != 0)
-                return fs::ioError(QStringLiteral("cannot link %1 to %2").arg(live(path), staged(path)), errno);
-        } else {
-            QByteArray link(4096, Qt::Uninitialized);
-            const ssize_t length = ::readlink(QFile::encodeName(live(path)).constData(), link.data(), std::size_t(link.size()));
-            if (length < 0 || length >= link.size())
-                return ioError(QStringLiteral("cannot read the link %1").arg(live(path)));
-            link.truncate(length);
-            if (::symlinkat(link.constData(), parent->get(), leafName.constData()) != 0)
-                return fs::ioError(QStringLiteral("cannot make the link %1").arg(staged(path)), errno);
+            continue;
+        if (it->stat.directory) {
+            if (::unlinkat(parent->get(), leafName.constData(), AT_REMOVEDIR) == 0)
+                removedAny = true;
+            else if (errno != ENOENT && errno != ENOTEMPTY && errno != EEXIST)
+                return fs::ioError(QStringLiteral("cannot delete the directory %1").arg(staged(path)), errno);
+        } else if (::unlinkat(parent->get(), leafName.constData(), 0) == 0) {
+            removedAny = true;
+        } else if (errno != ENOENT) {
+            return fs::ioError(QStringLiteral("cannot delete %1").arg(staged(path)), errno);
         }
-        ++m_report.carried;
     }
-    return {};
+    // The root's own mode and access lists (second review R7): the staged
+    // tree takes the game directory's place.
+    auto root = fs::openDirectoryBeneath(m_parent.get(), QFile::decodeName(m_paths.gameName), m_paths.game);
+    if (!root)
+        return root.error();
+    if (const Status copied = copyDirectoryAccess(root->get(), m_next.get(), m_paths.next); !copied)
+        return copied;
+    // The whole tree was flushed before; again only when this changed it.
+    if (removedAny || m_report.carried != carriedBefore)
+        return syncTree(m_paths.next);
+    return fs::syncHandle(m_next.get(), m_paths.next);
 }
 
 Status Run::makeParts()
@@ -833,6 +1071,9 @@ Status Run::makeParts()
         }
     };
     const unity::EnsureOutcome player = unity::ensurePlayer(m_paths.next, m_paths.cache, unityOptions);
+    // The cache as ensurePlayer leaves it is this run's.
+    if (const auto cache = treeIdAt(m_side.get(), "cache"))
+        m_cacheId = cache;
     if (!player.ok())
         return player.error.within(QStringLiteral("Unity player"));
     m_report.unityAction = unity::nameOf(player.report->action);
@@ -892,7 +1133,7 @@ Status Run::makeParts()
     if (m_live)
         for (const StateFile &file : m_live->files)
             if (file.origin != FileOrigin::Blizzard && !made.contains(file.path) && !m_planned.contains(file.path))
-                if (const Status removed = removeTree(staged(file.path)); !removed)
+                if (const Status removed = fs::removeBeneath(m_next.get(), file.path, staged(file.path)); !removed)
                     return removed;
     return point(u"parts");
 }
@@ -911,6 +1152,7 @@ Result<InstallState> Run::finalState()
     state.buildConfig = m_plan->version.buildConfig;
     state.cdnConfig = m_plan->version.cdnConfig;
     state.only = m_settings.only;
+    state.selectedFiles = m_files.size();
     state.unityVersion = m_unityVersion;
     for (const PlannedFile &file : std::as_const(m_files)) {
         const FileStat stat = statPath(staged(file.path));
@@ -971,7 +1213,19 @@ Status Run::commit()
     const int side = m_side.get();
     const int parent = m_parent.get();
     const QByteArray &name = m_paths.gameName;
+    // The tree this transaction replaces, by its identity (second review
+    // R2): a directory that took the game directory's name meanwhile is
+    // neither switched out nor deleted.
+    const auto replaced = [this](const std::optional<TreeId> &id) { return id && m_record->replaces && *id == *m_record->replaces; };
+    const auto notReplaced = [this]() {
+        return makeError(ErrorKind::Io, QStringLiteral("%1 is no longer the directory this install started from (it was moved or replaced "
+                                                       "while the install ran); nothing was switched in and nothing of it was touched. "
+                                                       "Run the install again")
+                                            .arg(m_paths.game));
+    };
     if (m_liveExists) {
+        if (!replaced(treeIdAt(parent, name)))
+            return notReplaced();
         Status exchanged = makeError(ErrorKind::Unsupported, QStringLiteral("exchange turned off"));
         if (!m_settings.withoutExchange) {
             if (::renameat2(parent, name.constData(), side, "next", RENAME_EXCHANGE) == 0)
@@ -980,11 +1234,26 @@ Status Run::commit()
                 exchanged = makeError(ErrorKind::Unsupported, QStringLiteral("no RENAME_EXCHANGE here"));
             else
                 return fs::ioError(QStringLiteral("cannot exchange %1 and %2").arg(m_paths.game, m_paths.next), errno);
+            // Swapped between the check and the exchange: swapped back.
+            if (exchanged && !replaced(treeIdAt(side, "next"))) {
+                if (::renameat2(parent, name.constData(), side, "next", RENAME_EXCHANGE) != 0)
+                    return fs::ioError(QStringLiteral("%1 changed during the switch and cannot be put back; the staged tree is in %2")
+                                           .arg(m_paths.game, m_paths.next),
+                                       errno);
+                return notReplaced();
+            }
         }
         if (!exchanged) {
             // Two renames; recover() rolls back an interruption between them.
             if (::renameat2(parent, name.constData(), side, "previous", RENAME_NOREPLACE) != 0)
                 return fs::ioError(QStringLiteral("cannot rename %1 to %2").arg(m_paths.game, m_paths.previous), errno);
+            if (!replaced(treeIdAt(side, "previous"))) {
+                if (::renameat2(side, "previous", parent, name.constData(), RENAME_NOREPLACE) != 0)
+                    return fs::ioError(QStringLiteral("%1 changed during the switch and is now %2; move it back by hand")
+                                           .arg(m_paths.game, m_paths.previous),
+                                       errno);
+                return notReplaced();
+            }
             if (const Status stop = point(u"between-renames"); !stop)
                 return stop;
             if (::renameat2(side, "next", parent, name.constData(), RENAME_NOREPLACE) != 0)
@@ -1009,14 +1278,31 @@ Status Run::commit()
         return ioError(QStringLiteral("cannot delete %1").arg(marker));
     if (const Status synced = syncDirectory(stateDirectory(m_paths.game)); !synced)
         return synced;
-    for (const char *tree : {"next", "previous"})
+    // Only the replaced tree is deleted; anything else under these names
+    // stays where it is.
+    for (const char *tree : {"next", "previous"}) {
+        const auto id = treeIdAt(side, tree);
+        struct stat there{};
+        if (!id && !fs::statAt(side, tree, there))
+            continue;
+        if (!replaced(id)) {
+            say(InstallPhase::Commit, QStringLiteral("%1/%2 is not the tree this install replaced; it is left as it is")
+                                          .arg(m_paths.side, QLatin1String(tree)));
+            continue;
+        }
         if (const Status removed = discardAt(side, tree, m_record->transaction, m_paths.side); !removed)
             return removed;
+    }
     return point(u"cleaned");
 }
 
-// The end of a successful run, still under the lock: what is left in S was
-// proven this transaction's by recover() at the start or made by this run.
+// The end of a successful run, still under the lock (second review R2):
+// only what is positively this transaction's goes. That is the staged tree
+// with its marker or the tree it replaced, discard- and incoming- trees
+// named after it, the Unity package's cache as recovery found it or
+// ensurePlayer left it, and the record's own part file. Anything else (a
+// name added after the recovery, a tree that took one of these names) is
+// left where it is, with a line saying so.
 Status Run::cleanSide()
 {
     if (!m_side.valid())
@@ -1024,12 +1310,39 @@ Status Run::cleanSide()
     const auto names = fs::namesIn(m_side.get(), m_paths.side);
     if (!names)
         return names.error();
+    QList<QByteArray> left;
     for (const QByteArray &name : *names) {
         if (name == "lock" || name == sideRecordName)
             continue;
-        if (const Status removed = fs::removeAt(m_side.get(), name, m_paths.side + u'/' + QFile::decodeName(name)); !removed)
+        const QString where = m_paths.side + u'/' + QFile::decodeName(name);
+        const auto id = treeIdAt(m_side.get(), name);
+        bool ours = false;
+        if (name == QByteArray(sideRecordName) + ".tavern-part") {
+            struct stat there{};
+            ours = fs::statAt(m_side.get(), name, there) && S_ISREG(there.st_mode);
+        } else if (m_record && (name == "next" || name == "previous")) {
+            ours = id && m_record->replaces && *id == *m_record->replaces;
+            if (!ours && id && name == "next") {
+                const auto marker = readStagingMarker(m_paths.next);
+                ours = marker && marker->transaction == m_record->transaction;
+            }
+        } else if (m_record && (name.startsWith(discardPrefix) || name.startsWith(incomingPrefix))) {
+            const QByteArray prefix = name.startsWith(discardPrefix) ? QByteArray(discardPrefix) : QByteArray(incomingPrefix);
+            ours = QFile::decodeName(name.mid(prefix.size())) == m_record->transaction;
+        } else if (name == "cache") {
+            ours = id && m_cacheId && *id == *m_cacheId;
+        }
+        if (!ours) {
+            left.append(name);
+            continue;
+        }
+        if (const Status removed = fs::removeAt(m_side.get(), name, where); !removed)
             return removed;
     }
+    if (!left.isEmpty())
+        say(InstallPhase::Done, QStringLiteral("%1 holds %2, which this install did not make; it is left there. Move it out of %1 so the "
+                                               "next install does not stop at it")
+                                    .arg(m_paths.side, describe(left)));
     if (::unlinkat(m_side.get(), sideRecordName, 0) != 0 && errno != ENOENT)
         return fs::ioError(QStringLiteral("cannot delete %1/%2").arg(m_paths.side, QLatin1String(sideRecordName)), errno);
     return fs::syncHandle(m_side.get(), m_paths.side);
@@ -1161,6 +1474,12 @@ InstallOutcome Run::execute()
 
     std::optional<launch::InstallLock> lock;
     if (!m_settings.dryRun) {
+        // The directory the game directory goes into: the one place the
+        // install itself makes (a first install into a new folder); the
+        // lock makes nothing above the side directory.
+        if (!statPath(m_paths.parent).exists)
+            if (const Status made = makeDirectories(m_paths.parent); !made)
+                return failed(made.error());
         if (!m_settings.lockHeld) {
             auto taken = launch::InstallLock::acquire(m_paths.game, launch::LockPurpose::Install, QStringLiteral("tavern install"));
             if (!taken)
@@ -1186,6 +1505,9 @@ InstallOutcome Run::execute()
         if (!recovered)
             return failed(recovered.error().within(QStringLiteral("recovery")));
         m_record = *recovered;
+        // Recovery accepted the cache only with this transaction's record.
+        if (m_record)
+            m_cacheId = treeIdAt(m_side.get(), "cache");
         for (const QString &note : std::as_const(notes))
             say(InstallPhase::Resolve, note);
     }
@@ -1209,6 +1531,8 @@ InstallOutcome Run::execute()
     m_store.emplace(std::move(*store));
     NetworkSourceOptions networkOptions = m_settings.network;
     networkOptions.region = m_settings.region;
+    // The metadata requests stop with a cancel too (second review R17).
+    networkOptions.cancel = m_settings.cancel;
     NetworkSource source(networkOptions, &*m_store);
     m_report.patchServiceAuthenticated = source.patchAuthenticated();
     if (!m_report.patchServiceAuthenticated)
@@ -1278,10 +1602,7 @@ InstallOutcome Run::execute()
             const FileStat here = statPath(live(file.path));
             if (!there.exists || (here.exists && there.inode == here.inode && there.device == here.device))
                 continue;
-            const auto entry = m_journal.constFind(file.path);
-            const bool journalled = entry != m_journal.cend() && entry->md5 == file.contentKey && entry->id.inode == there.inode
-                                    && entry->id.device == there.device && entry->size == there.size && entry->mtimeNs == there.mtimeNs;
-            if (there.regular && there.size == file.size && !journalled)
+            if (there.regular && there.size == file.size && !provenStaged(file, there))
                 toProve.append(&file);
         }
         QSet<QString> proven;
@@ -1303,16 +1624,20 @@ InstallOutcome Run::execute()
             const FileStat there = statPath(staged(file.path));
             const FileStat here = statPath(live(file.path));
             const bool linkedToLive = there.exists && here.exists && there.inode == here.inode && there.device == here.device;
+            // A staged file that is the live one is proven by the live
+            // checks below or not at all: its journal line from an earlier
+            // run says nothing once the shared bytes changed (second
+            // review R10); stageFromLive writes a new one when it holds.
+            if (linkedToLive)
+                m_journal.remove(file.path);
             if (there.exists && !linkedToLive) {
-                const auto entry = m_journal.constFind(file.path);
-                const bool journalled = entry != m_journal.cend() && entry->md5 == file.contentKey && entry->id.inode == there.inode
-                                        && entry->id.device == there.device && entry->size == there.size && entry->mtimeNs == there.mtimeNs;
-                if (there.regular && there.size == file.size && (journalled || proven.contains(file.path))) {
+                if (there.regular && there.size == file.size && (provenStaged(file, there) || proven.contains(file.path))) {
                     ++m_report.keptFromStaging;
                     continue;
                 }
-                if (const Status removed = removeTree(staged(file.path)); !removed)
+                if (const Status removed = fs::removeBeneath(m_next.get(), file.path, staged(file.path)); !removed)
                     return failed(removed.error());
+                m_journal.remove(file.path);
             }
             bool isProven = false, maybe = false;
             if (here.regular && here.size == file.size) {
@@ -1368,9 +1693,11 @@ InstallOutcome Run::execute()
                 if (hashed ? m_known->value(file.path).md5 == file.md5 : fastMatch(stat, file))
                     liveByContent.insert(toHex(file.md5), live(file.path));
             }
+        // Only a staged file proven now is a source: its journal line
+        // describes it as it is (second review R10).
         QHash<QString, QString> stagedByContent;
         for (const PlannedFile &file : std::as_const(m_files))
-            if (statPath(staged(file.path)).regular && m_journal.contains(file.path))
+            if (provenStaged(file, statPath(staged(file.path))))
                 stagedByContent.insert(toHex(file.contentKey), staged(file.path));
         for (auto it = m_need.begin(); it != m_need.end();) {
             QString source = stagedByContent.value(it.key());
@@ -1504,6 +1831,11 @@ InstallOutcome Run::execute()
             return failed(synced.error());
         if (const Status stop = point(u"state-written"); !stop)
             return failed(stop.error());
+        // The live tree's own files as they are now win over what was
+        // carried (second review R1), as close to the switch as can be.
+        if (m_liveExists)
+            if (const Status reconciled = reconcile(); !reconciled)
+                return failed(reconciled.error().within(QStringLiteral("nothing was switched in")));
         m_next.reset();
         if (const Status committed = commit(); !committed)
             return failed(committed.error());
@@ -1656,6 +1988,7 @@ VerifyOutcome verifyGame(const VerifySettings &settings)
             return verifyFailed(store.error(), cancel);
         NetworkSourceOptions networkOptions = settings.install.network;
         networkOptions.region = settings.install.region;
+        networkOptions.cancel = cancel;
         NetworkSource source(networkOptions, &*store);
         const PlanRequest request{settings.install.region, settings.install.locale};
         auto plan = settings.install.pinned ? planBuild(source, request, *settings.install.pinned) : planInstall(source, request);

@@ -3,6 +3,13 @@
 
 // Choosing the Tavern folder, keeping an earlier install where it is, and
 // moving the folder later without downloading the game again (task 70).
+// Written from no outside source: the journal and its recovery are the
+// project's own design, built on rename(2)
+// (https://man7.org/linux/man-pages/man2/rename.2.html: one step on one file
+// system, EXDEV across two), flock(2)
+// (https://man7.org/linux/man-pages/man2/flock.2.html) and fsync(2)
+// (https://man7.org/linux/man-pages/man2/fsync.2.html); tests/locations
+// kills the move at each of its points.
 //
 // Moving. Only while the game is not running and nothing installs or
 // repairs it: the move holds the game directory's lock

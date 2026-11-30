@@ -23,6 +23,10 @@
 // game directory itself, so nothing Tavern makes beside the game directory
 // (the token, the side directory, the lock) lies outside the choice.
 //
+// Written from the XDG base directory specification for the defaults (below)
+// and otherwise from no outside source: the layout is the project's own
+// design.
+//
 // Defaults follow the XDG base directory specification
 // (https://specifications.freedesktop.org/basedir-spec/latest/): a variable
 // that is unset or not an absolute path counts as unset.

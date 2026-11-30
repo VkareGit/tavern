@@ -70,8 +70,11 @@
 // with the game's process recorded (InstallLock::leaveForGame), so the
 // folder stays protected until the game ends, and the next Tavern shows the
 // game as running and can stop it. An install, verify or check that runs
-// when the backend is destroyed is cancelled and waited for; the version
-// check ends at once (its request is cancelled, not waited out).
+// when the backend is destroyed is cancelled and waited for; every request
+// it has made ends at once (the version check, and the install's and
+// verify's metadata requests, queued ones and retry timers included: their
+// NetworkSource carries the job's cancel token, second review R17), so the
+// wait is not one for network timeouts.
 //
 // Stop for a game another Tavern started is bound to that one process
 // (processref.h, DRAFT-51): SIGTERM and the SIGKILL after the grace period
@@ -210,7 +213,7 @@ private:
         std::function<void(const CancelToken &)> work;
     };
 
-    static VersionAnswer askVersion(const install::StatusSettings &settings, const QString &region, const CancelToken &token);
+    static VersionAnswer askVersion(const install::StatusSettings &settings, const CancelToken &token);
     EngineSetup setup() const;
     void postEngine(std::function<void(const CancelToken &)> work, JobKind kind = JobKind::Operation);
     void runEngineJobs();

@@ -2,7 +2,10 @@
 #pragma once
 
 // The one answer to "where is everything" (task 70), for the window and
-// every command without one. In this order, the first that applies wins,
+// every command without one. Written from no outside source: the order below
+// is the project's own design; the old defaults it still honours are the XDG
+// base directory specification's
+// (https://specifications.freedesktop.org/basedir-spec/latest/, places.h). In this order, the first that applies wins,
 // place by place:
 //
 //   1. an explicit option: --game-dir, --home, --store (and --settings for

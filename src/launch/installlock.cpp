@@ -167,9 +167,17 @@ LaunchResult<InstallLock> InstallLock::acquire(const QString &gameDir, LockPurpo
     const QString game = QDir::cleanPath(QDir(gameDir).absolutePath());
     const QString path = side + QLatin1String("/lock");
     const QByteArray encoded = QFile::encodeName(path);
+    const QByteArray sideName = QFile::encodeName(side);
     for (int attempt = 0; attempt < acquireAttempts; ++attempt) {
-        if (!QDir().mkpath(side))
-            return makeLaunchFailure(LaunchError::FileError, QStringLiteral("cannot create %1").arg(side));
+        // Only the side directory itself is made, never a directory above
+        // it: a folder moved or deleted meanwhile is not brought back empty
+        // by taking its lock.
+        if (::mkdir(sideName.constData(), 0755) != 0 && errno != EEXIST) {
+            if (errno == ENOENT)
+                return makeLaunchFailure(LaunchError::FileError,
+                                         QStringLiteral("cannot lock %1: the directory that holds it is not there").arg(gameDir));
+            return makeLaunchFailure(LaunchError::FileError, QStringLiteral("cannot create %1: %2").arg(side, errnoText()));
+        }
         const int fd = ::open(encoded.constData(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0644);
         if (fd < 0) {
             if (errno == ENOENT)

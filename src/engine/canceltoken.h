@@ -12,6 +12,15 @@
 // in the one thread that owns the event loop, so a SIGINT handler must not
 // call cancel() itself; it wakes the loop (a self-pipe and a
 // QSocketNotifier) and the notifier's slot calls cancel().
+//
+// Written from no outside source: a list of callbacks of our own design
+// (task 26, drafts 12 and 18; second review R17 for the network source's
+// subscription). The way a signal reaches it follows Qt's documented pattern
+// for Unix signals (https://doc.qt.io/qt-6/unix-signals.html: the handler only
+// writes a byte, a QSocketNotifier reads it in the event loop; Qt shows it
+// with a socket pair, Tavern uses a pipe), and
+// signal-safety(7) (https://man7.org/linux/man-pages/man7/signal-safety.7.html)
+// for why the handler does nothing else.
 
 #include <QtGlobal>
 

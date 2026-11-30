@@ -87,7 +87,11 @@ public:
     // Takes the lock or says who holds it: InstallRunning, GameRunning or
     // SelfTestRunning by the holder's purpose (InstallRunning when the
     // holder cannot be read), FileError when the file cannot be made.
-    // `command` goes into the file for the messages of others.
+    // `command` goes into the file for the messages of others. It makes the
+    // side directory and nothing above it: when the game directory's parent
+    // is not there it fails (FileError) rather than make it, so a folder
+    // moved away meanwhile does not come back empty (a first install makes
+    // the parent itself, src/install/installer.h).
     static LaunchResult<InstallLock> acquire(const QString &gameDir, LockPurpose purpose, const QString &command);
 
     InstallLock(InstallLock &&other) noexcept;

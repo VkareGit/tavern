@@ -1,10 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "realbackend.h"
 
-#include "bpsv.h"
 #include "canceltoken.h"
 #include "clientconfig.h"
-#include "fetch.h"
 #include "foldercheck.h"
 #include "foldermove.h"
 #include "gameoptions.h"
@@ -183,43 +181,27 @@ struct RealBackend::VersionAnswer {
     bool cancelled = false;
 };
 
-// The versions table, as install::checkGameStatus asks for it (one request
-// to {patch service}/{product}/versions, then the region's row), but with a
-// downloader this job owns, so that cancelling the job ends the request and
-// its retry timer at once (DRAFT-52): checkGameStatus cannot be cancelled.
-RealBackend::VersionAnswer RealBackend::askVersion(const install::StatusSettings &settings, const QString &region,
-                                                  const CancelToken &token)
+// The versions table through install::checkGameStatus, with the job's
+// token: a cancel of the job (an operation the user starts, or closing)
+// ends its request, queued or waiting for a retry too, at once (DRAFT-52,
+// second review R17).
+RealBackend::VersionAnswer RealBackend::askVersion(const install::StatusSettings &settings, const CancelToken &token)
 {
     VersionAnswer answer;
     if (token.cancelled()) {
         answer.cancelled = true;
         return answer;
     }
-    net::Downloader patch(settings.network.patchService, settings.network.settings);
-    const CancelSubscription subscription(&token, [&patch] { patch.cancelAll(); });
-    net::Request request;
-    request.path = settings.network.product + QStringLiteral("/versions");
-    request.maxBytes = settings.network.maxObjectBytes;
-    const net::Outcome outcome = net::fetch(patch, request);
+    install::StatusSettings online = settings;
+    online.offline = false;
+    online.network.cancel = &token;
+    const install::GameStatusReport report = install::checkGameStatus(online);
     if (token.cancelled()) {
         answer.cancelled = true;
         return answer;
     }
-    if (!outcome.ok()) {
-        answer.error = makeError(tavern::ErrorKind::Network, QStringLiteral("patch service versions: %1").arg(outcome.message));
-        return answer;
-    }
-    auto table = parseBpsv(outcome.body);
-    if (!table) {
-        answer.error = table.error().within(QStringLiteral("versions"));
-        return answer;
-    }
-    auto version = findVersion(*table, region);
-    if (!version) {
-        answer.error = version.error().within(QStringLiteral("versions"));
-        return answer;
-    }
-    answer.available = *version;
+    answer.available = report.available;
+    answer.error = report.versionError;
     return answer;
 }
 
@@ -711,7 +693,7 @@ void RealBackend::startStatus(bool online, bool forPlay)
         if (!forPlay)
             toWindow([this, local, seen] { applyDisk(local, seen); });
         const quint64 asked = observe();
-        const VersionAnswer answer = askVersion(s.status(true), local.region, token);
+        const VersionAnswer answer = askVersion(s.status(true), token);
         toWindow([this, local, seen, answer, asked, forPlay, region = s.values.region, locale = s.values.gameLocale] {
             if (forPlay)
                 applyDisk(local, seen);

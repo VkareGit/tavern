@@ -60,7 +60,7 @@ QByteArray serializeState(const InstallState &state)
     for (const StateFile &file : state.files)
         files.append(QJsonArray{file.path, double(file.size), toHex(file.md5), QString::number(file.mtimeNs),
                                 int(file.mode), nameOf(file.origin)});
-    const QJsonObject root{
+    QJsonObject root{
         {QStringLiteral("format"), stateFormat},
         {QStringLiteral("generation"), state.generation},
         {QStringLiteral("transaction"), state.transaction},
@@ -76,6 +76,8 @@ QByteArray serializeState(const InstallState &state)
         {QStringLiteral("unityVersion"), state.unityVersion},
         {QStringLiteral("files"), files},
     };
+    if (state.selectedFiles >= 0)
+        root.insert(QStringLiteral("selectedFiles"), double(state.selectedFiles));
     return QJsonDocument(root).toJson(QJsonDocument::Compact) + '\n';
 }
 
@@ -123,6 +125,13 @@ Result<InstallState> parseState(QByteArrayView bytes)
         state.only.append(value.toString());
     }
     state.unityVersion = root.value(QLatin1String("unityVersion")).toString();
+    if (root.contains(QLatin1String("selectedFiles"))) {
+        const QJsonValue selected = root.value(QLatin1String("selectedFiles"));
+        const double count = selected.toDouble(-1);
+        if (!selected.isDouble() || count < 0 || count > 1e9 || count != double(qint64(count)))
+            return malformed(QStringLiteral("the field 'selectedFiles' is not a count"));
+        state.selectedFiles = qint64(count);
+    }
     QSet<QString> seen;
     qsizetype blizzard = 0, player = 0, monoConfig = 0, record = 0;
     for (const QJsonValue &value : root.value(QLatin1String("files")).toArray()) {
@@ -154,7 +163,11 @@ Result<InstallState> parseState(QByteArrayView bytes)
         state.files.append(std::move(file));
     }
     // What the kind of install implies.
-    if (blizzard == 0 && state.only.isEmpty())
+    // A list that lost rows is not an install with less to check (second
+    // review R14).
+    if (state.selectedFiles >= 0 && blizzard != state.selectedFiles)
+        return malformed(QStringLiteral("it lists %1 of the %2 files of the game its selection holds").arg(blizzard).arg(state.selectedFiles));
+    if (state.selectedFiles < 0 && blizzard == 0)
         return malformed(QStringLiteral("no file of the game is listed"));
     if (!state.unityVersion.isEmpty() && (player != 5 || monoConfig != 1 || record != 1))
         return malformed(QStringLiteral("it names Unity %1 but not the player's six files and the stand-in record").arg(state.unityVersion.left(40)));

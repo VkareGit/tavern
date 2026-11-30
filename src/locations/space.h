@@ -2,7 +2,9 @@
 #pragma once
 
 // How much room a Tavern folder needs (task 70), before the patch service has
-// named a build. The numbers are measured, not guessed; tests/locations
+// named a build. Written from our own measurement of the recorded build
+// (fixtures/ngdp/37.0.2.256589.255790-eu) and the reference player, as
+// below. The numbers are measured, not guessed; tests/locations
 // checks them against the recorded build each time the tests run:
 //
 //   game files   13 197 253 491 B: the plan of the recorded build

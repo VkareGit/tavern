@@ -818,6 +818,9 @@ private slots:
         World world;
         auto backend = world.backend();
         QTRY_COMPARE_WITH_TIMEOUT(backend->installState(), Backend::InstallState::NotInstalled, 10000);
+        // Another install holds the lock; it made the folder first (the lock
+        // makes nothing above its side directory).
+        QVERIFY(QDir().mkpath(QFileInfo(world.game()).absolutePath()));
         auto held = launch::InstallLock::acquire(world.game(), launch::LockPurpose::Install, QStringLiteral("tavern install"));
         QVERIFY(held);
         QVERIFY(backend->run(Backend::Action::Install));
@@ -919,6 +922,36 @@ private slots:
         clock.restart();
         playing.reset();
         QVERIFY2(clock.elapsed() < 500, qPrintable(QString::number(clock.elapsed())));
+    }
+
+    // Second review R17: closing the window while the install waits for a
+    // metadata request a server never answers (its own versions table, the
+    // build config, an archive index): the backend goes at once, without
+    // waiting out the timeouts and the retry.
+    void closingDoesNotWaitForTheInstallsRequests()
+    {
+        for (const char *what : {"versions", "build config", "archive index"}) {
+            World world;
+            QByteArray path = "/hsb/versions";
+            for (auto it = world.first.whole.cbegin(); it != world.first.whole.cend(); ++it) {
+                if (qstrcmp(what, "build config") == 0 && it.key().contains("/config/") && it.value().startsWith("# Build"))
+                    path = it.key();
+                if (qstrcmp(what, "archive index") == 0 && it.key().endsWith(".index"))
+                    path = it.key();
+            }
+            auto backend = world.backend();
+            QTRY_COMPARE_WITH_TIMEOUT(backend->installState(), Backend::InstallState::NotInstalled, 10000);
+            const int asked = world.server.hitCount(path);
+            world.server.route(path, Script{.headerDelayMs = 600000});
+            QVERIFY(backend->run(Backend::Action::Install));
+            QTRY_COMPARE_WITH_TIMEOUT(world.server.hitCount(path), asked + 1, 10000);
+            QElapsedTimer clock;
+            clock.start();
+            backend.reset();
+            const qint64 took = clock.elapsed();
+            qInfo().noquote() << "closing while the install waits for its" << what << "took" << took << "ms";
+            QVERIFY2(took < 500, qPrintable(QStringLiteral("%1: %2 ms").arg(QLatin1String(what)).arg(took)));
+        }
     }
 
     // DRAFT-51: a stop is bound to the game it was asked for. A game left

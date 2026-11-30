@@ -61,7 +61,8 @@
 //        objects in flight.
 // 2. Everything else in G is carried over as it is (hard links, links as
 //    links, directories with their own modes and access lists): client.config,
-//    the player's marker, what the game wrote. Not carried: the files of
+//    the player's marker, what the game wrote, and whatever else is under
+//    .tavern besides Tavern's own state files. Not carried: the files of
 //    the old state that are not in the new plan (they left the manifest),
 //    Tavern's own files that fail their check, and the token's link (made
 //    new).
@@ -78,17 +79,33 @@
 //    journal line; the new state, with the size and time of every file as
 //    it is now, is written into S/next/.tavern/install.json; every
 //    directory of S/next is flushed.
+//    Right before the switch (after step 4, still under the lock) the live
+//    tree is read again and wins over what was carried from it (second
+//    review R1): every entry Tavern does not manage (not planned, not in the
+//    old state, not one of its parts or the files it writes) that was
+//    replaced or added since is carried again, and what was deleted since
+//    is deleted from S/next; the root's own mode and access lists go onto
+//    S/next's root, which takes G's place (R7). Only what changed is flushed
+//    again.
 // 5. The switch: renameat2(G, S/next, RENAME_EXCHANGE), one atomic step; S/next
 //    then holds the old tree and is deleted, which frees the inodes only it
 //    still used (changed and removed files). A first install renames S/next
 //    to G (taking over a G that appeared meanwhile only if it holds nothing
 //    but a login's token). A file system without RENAME_EXCHANGE gets two
 //    renames (G to S/previous, S/next to G); an interruption between them
-//    is rolled back on the next run.
+//    is rolled back on the next run. The tree switched out must be the one
+//    the record says the transaction replaces, by its identity (second
+//    review R2): G is checked before the switch and the displaced tree after
+//    it (a directory that took G's name meanwhile is exchanged or renamed
+//    back and the run fails), and only that tree is deleted.
 // 6. The store is pruned to the new build's metadata: no game content stays.
-// 7. Still under the lock, whatever is left in S goes (S/next of an earlier
-//    transaction when the run found the directory up to date, S/previous,
-//    S/cache, the record), then the lock is released, which removes S.
+// 7. Still under the lock, what is positively this transaction's goes from
+//    S (S/next with its marker, or of an earlier interrupted transaction
+//    when the run found the directory up to date; the replaced tree; the
+//    discard- and incoming- trees named after it; S/cache as recovery or
+//    ensurePlayer left it; the record), and anything else is left there
+//    with a line saying so (second review R2); then the lock is released,
+//    which removes S when it is empty.
 //    Every run that ends with success leaves nothing beside G but the
 //    token's file; a run that fails or is killed leaves only what the next
 //    one resumes from (the record, S/next, the package in S/cache), and a
@@ -111,7 +128,15 @@
 // S/next with the recorded transaction's marker is kept for the resume;
 // discard-/incoming- trees of the recorded transaction are deleted. Anything
 // in S without a record, of another game or another transaction, or a name
-// Tavern does not use, is left as it is.
+// Tavern does not use, is left as it is. One case without a record is
+// recovered (second review R12): a Tavern from before the record stopped
+// between the fallback's two renames, so G is missing and S/previous holds
+// a whole install (its state parses and every file it lists is there with
+// its size); it is renamed back to G, which deletes nothing. When S/previous
+// is not such a tree, the run stops and says to move it back by hand.
+//
+// The install makes G's parent when it is missing (a first install into a
+// new folder); the lock makes nothing above S (src/launch/installlock.h).
 //
 // The store and the game must stay apart (draft 34): the store may not be
 // the game directory, its parent or a directory holding them, nor lie inside

@@ -6,6 +6,12 @@
 // because they link the download layer, the Unity player installer and the
 // game files; src/cli/main.cpp hands them to runCommandLine.
 //
+// Written from no outside source: the commands, their options and their
+// output are the project's own design (tasks 26 and 28), in the shape of the
+// engine's commands (src/engine/commandline.h); what they do is installer.h
+// and gamestatus.h, and Ctrl+C reaches them by Qt's pattern for Unix signals
+// (https://doc.qt.io/qt-6/unix-signals.html), see canceltoken.h.
+//
 //   tavern install [--game-dir DIR] [--store DIR] [--region eu] [--locale enUS]
 //                  [--stand-ins DIR] [--parallel N] [--dry-run] [--json]
 //   tavern verify  [--game-dir DIR] [--deep] [--no-repair] [--store DIR]

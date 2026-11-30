@@ -14,6 +14,12 @@
 // manifest). A file whose size and time are unchanged is taken as intact;
 // any other is hashed again; `--deep` hashes all of them.
 //
+// Written from no outside source: the format is the project's own (task 25;
+// task 67's draft 46 and the second review's R14 for the strict reading),
+// JSON as RFC 8259 defines it (https://www.rfc-editor.org/rfc/rfc8259); a
+// Blizzard file's MD5 is its content key from the install manifest (card
+// doc-4), and the measured 0.8 MB is the state of the recorded build.
+//
 // What is not in it: client.config (the user may add lines to it, card
 // doc-4 and src/game/clientconfig.h), the login token, the Unity player's
 // own marker (ensurePlayer checks the player against it), and every file
@@ -29,6 +35,7 @@
 //    "version": "37.0.2.256589.255790", "buildId": 256589,
 //    "buildConfig": "<hex>", "cdnConfig": "<hex>",
 //    "only": [],                       // the --only prefixes (testing aid)
+//    "selectedFiles": 5389,            // Blizzard files the plan selected
 //    "unityVersion": "6000.3.11f1",    // empty when no player was installed
 //    "files": [[path, size, md5, mtimeNs (decimal text), mode, origin], ...]}
 //
@@ -39,7 +46,12 @@
 // with its type, "files" too, no path may appear twice, and a state that
 // names a Unity version must list the player's six files and the stand-in
 // record. A state that breaks a rule is damage the caller reports, never an
-// install with nothing to check.
+// install with nothing to check. "selectedFiles", written since the second
+// review (R14), is the number of the game's files the plan selected when the
+// install was made; the rows of origin "blizzard" must be exactly that many.
+// So a selection that matched nothing (0, a genuine empty install) differs
+// from a list that lost its rows. A state without the field (written
+// before) must list at least one of the game's files.
 
 #include <QList>
 #include <QString>
@@ -100,6 +112,9 @@ struct InstallState {
     Md5 buildConfig{};
     Md5 cdnConfig{};
     QStringList only;
+    // The Blizzard files the plan selected; -1 in states written before
+    // the field (not written then).
+    qint64 selectedFiles = -1;
     QString unityVersion;
     QList<StateFile> files;
 };

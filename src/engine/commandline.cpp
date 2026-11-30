@@ -80,7 +80,9 @@ constexpr CommandOption storeOptions[] = {
     {QLatin1StringView("status"), {}, QLatin1StringView("what the store holds")},
     {QLatin1StringView("prune"), {}, QLatin1StringView("delete everything but the kept configurations")},
     {QLatin1StringView("verify"), {}, QLatin1StringView("hash every stored object")},
-    {QLatin1StringView("--store"), QLatin1StringView("DIR"), QLatin1StringView("the store (default $XDG_CACHE_HOME/tavern/store)")},
+    {QLatin1StringView("--store"), QLatin1StringView("DIR"), QLatin1StringView("the store (default: the Tavern folder's)")},
+    {QLatin1StringView("--folder"), QLatin1StringView("DIR"), QLatin1StringView("this Tavern folder instead of the chosen one")},
+    {QLatin1StringView("--settings"), QLatin1StringView("FILE"), QLatin1StringView("the settings file that names the Tavern folder")},
     {QLatin1StringView("--keep-build"), QLatin1StringView("KEY"), QLatin1StringView("prune: the build configuration to keep")},
     {QLatin1StringView("--keep-cdn"), QLatin1StringView("KEY"), QLatin1StringView("prune: the CDN configuration to keep")},
 };

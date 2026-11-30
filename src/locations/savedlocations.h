@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
-// The keys of the settings file that say where things are (task 70). The
+// The keys of the settings file that say where things are (task 70).
+// Written from no outside source: the keys are the project's own design;
+// the lock is flock(2) on a directory
+// (https://man7.org/linux/man-pages/man2/flock.2.html) and the atomic
+// replacement rename(2) (https://man7.org/linux/man-pages/man2/rename.2.html). The
 // file belongs to the window's settings (src/app/settingsfile.h); these
 // keys belong to this area, and every writer keeps the other one's keys:
 //

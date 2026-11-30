@@ -66,9 +66,10 @@ void hit(const std::function<void(QStringView)> &checkpoint, QStringView point)
         checkpoint(point);
 }
 
-// The game directory's lock of a folder that exists. The lock's own code
-// would make the side directory (and with it the folder) when the folder is
-// gone; a recovery must never bring a moved folder back that way.
+// The game directory's lock of a folder. The lock makes nothing above its
+// side directory (src/launch/installlock.h), so a folder that is gone is
+// not brought back by locking it; that case is "io", told apart from a lock
+// someone holds.
 struct HeldLock {
     std::unique_ptr<launch::InstallLock> lock;
     QString kind;
@@ -78,15 +79,11 @@ struct HeldLock {
 HeldLock lockFolder(const QString &folder, const QString &command)
 {
     HeldLock held;
-    if (!identityOf(folder).exists) {
-        held.kind = QStringLiteral("io");
-        held.error = QStringLiteral("%1 is not there").arg(folder);
-        return held;
-    }
     auto taken = launch::InstallLock::acquire(gameDirectoryOf(folder), launch::LockPurpose::Install, command);
     if (!taken) {
-        held.kind = launch::nameOf(taken.failure().kind);
-        held.error = taken.failure().message;
+        const bool gone = !identityOf(folder).exists;
+        held.kind = gone ? QStringLiteral("io") : launch::nameOf(taken.failure().kind);
+        held.error = gone ? QStringLiteral("%1 is not there").arg(folder) : taken.failure().message;
         return held;
     }
     held.lock = std::make_unique<launch::InstallLock>(std::move(taken).value());

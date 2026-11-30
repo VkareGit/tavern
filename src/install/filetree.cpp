@@ -331,6 +331,14 @@ Status removeTree(const QString &path)
     return fs::removeAt(parent->get(), QFile::encodeName(info.fileName()), path);
 }
 
+Status removeTree(const QString &root, const QString &relative)
+{
+    auto top = fs::openDirectory(root);
+    if (!top)
+        return top.error();
+    return fs::removeBeneath(top->get(), relative, root + u'/' + relative);
+}
+
 Result<Md5> md5OfFile(const QString &path, const std::atomic<bool> *stop)
 {
     const int fd = ::open(native(path).constData(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);

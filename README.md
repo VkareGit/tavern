@@ -24,13 +24,16 @@ tavern verify [--deep]
 tavern launch
 tavern selftest             # start the game headless and check a healthy start
 tavern logout               # remove the saved Battle.net login
+tavern store status         # what the download store holds (also prune, verify)
 tavern help                 # every command with its options; --json works for all
 ```
 
-Every command finds the game in the Tavern folder. Until one is chosen, a
-command that needs the game says so and stops; `--folder DIR` names a folder
-for one command, and `--game-dir`, `--home`, `--store` and `--settings` name
-single places, as tests and test installs do.
+Every command finds the game, its home and the download store in the Tavern
+folder: those are the defaults `tavern help` names for `--game-dir`, `--home`
+and `--store`. Until a folder is chosen, a command that needs one says so and
+stops; `--folder DIR` names a folder for one command, and `--game-dir`,
+`--home`, `--store` and `--settings` name single places, as tests and test
+installs do.
 
 ## Install
 
@@ -165,6 +168,8 @@ installs use; `--folder DIR` uses another Tavern folder for one run.
 | `src/cli/` | `main.cpp` of the `tavern` command, which only calls the engine |
 | `tests/<area>/` | Qt Test binaries, `tst_<area>`, linked against the engine |
 | `tests/fuzz/` | libFuzzer harnesses, built with clang by `bin/check` |
+| `tests/workdir/` | `run`: every script and test program refuses to empty a directory that is not its own |
+| `tools/` | helpers of the scripts: `workdir.py` and `workdir.sh` (the work-directory check), the referee, the fake patch service |
 | `fixtures/ngdp/` | recorded server responses, one directory per game build |
 | `fixtures/reference-manifest.tsv` | every file of the reference install: MD5, size, path |
 | `reference/` | copy of a working install and the Unity player (not in git) |
@@ -185,15 +190,22 @@ fuzz stage of the gate.
 ```sh
 bin/build                  # build into build/; the program is build/tavern
 bin/test                   # build, run every Qt Test binary offscreen, smoke-run tavern without a display
-bin/check                  # the gate: clean -Werror build, tests, tests under ASan+UBSan, 30 s of fuzzing split over every harness
+bin/check                  # the gate: work directories, clean -Werror build, tests, tests under ASan+UBSan, 30 s of fuzzing split over every harness
+tests/workdir/run          # only the work-directory stage: no script empties a directory that is not its own
 FUZZ_SECONDS=300 bin/check # the same with a longer fuzz run
 FUZZ_EACH=600 bin/fuzz     # only the fuzzers, every harness for 600 s (FUZZ_JOBS at once)
 build/tavern --help        # the commands; each one takes --json
 ```
 
 `bin/check` prints one line per stage and exits 0 only if every stage that
-ran passed; a stage it cannot run (no libFuzzer) is shown as `SKIP` with the
-reason. Full logs are in `build/check/logs/`, the fuzz corpus grows in
+ran passed. Its first stage, `workdir`, needs no build: it runs
+`tests/workdir/run`, which shows that every script and test program that
+empties a directory (`bin/build --clean`, `TAVERN_CHECK_DIR`, the kill test,
+`stubs/build --out`, ...) refuses one that is not its own work directory
+(`tools/workdir.py`: a marker file, or a new or empty directory) and leaves it
+untouched; give each concurrent run its own directory with
+`TAVERN_CHECK_DIR=build/check-<name> bin/check`. A stage it cannot run (no
+libFuzzer) is shown as `SKIP` with the reason. Full logs are in `build/check/logs/`, the fuzz corpus grows in
 `build/fuzz-corpus/`, and inputs that crashed the fuzzer land in
 `build/fuzz-crashes/`.
 

@@ -24,6 +24,18 @@
 //   (second review R3). Every removal and every directory made below a
 //   handle opens its directories this way.
 //
+// Written from the Linux man pages: openat2(2) for the resolve flags and
+// ENOSYS before 5.6 (https://man7.org/linux/man-pages/man2/openat2.2.html),
+// open(2) for O_NOFOLLOW, O_DIRECTORY and O_PATH
+// (https://man7.org/linux/man-pages/man2/open.2.html), statx(2) for
+// STATX_MNT_ID (https://man7.org/linux/man-pages/man2/statx.2.html),
+// open_by_handle_at(2) for the mount id of name_to_handle_at
+// (https://man7.org/linux/man-pages/man2/open_by_handle_at.2.html) and
+// unlinkat(2) (https://man7.org/linux/man-pages/man2/unlinkat.2.html). The
+// rule itself is the project's own design (task 67, the second review's R3
+// and R8); tests/store and tests/install check it with links and the walk
+// by hand.
+//
 // Header only, so that the engine, the installer and the Unity player
 // installer share one copy without another entry in the build lists.
 
@@ -359,6 +371,24 @@ inline Status removeAt(int dir, const QByteArray &name, const QString &where)
     if (::unlinkat(dir, name.constData(), AT_REMOVEDIR) != 0 && errno != ENOENT)
         return ioError(QStringLiteral("cannot delete the directory %1").arg(where), errno);
     return {};
+}
+
+// Removes `relative` (a path below `root`) as removeAt does, its parent
+// opened beneath `root` (openBeneath: no link and no mount point on the
+// way, second review R8). An absent path, or an absent parent, is fine.
+inline Status removeBeneath(int root, const QString &relative, const QString &where)
+{
+    bool ok = false;
+    const QList<QByteArray> parts = componentsOf(relative, ok);
+    if (!ok || parts.isEmpty())
+        return makeError(ErrorKind::Malformed, QStringLiteral("%1 is not a relative path below its tree").arg(where));
+    const QByteArray name = parts.last();
+    if (parts.size() == 1)
+        return removeAt(root, name, where);
+    const Fd parent(openBeneath(root, parts.mid(0, parts.size() - 1).join('/'), O_RDONLY | O_DIRECTORY));
+    if (!parent.valid())
+        return errno == ENOENT ? Status{} : Status(refusedPath(where, errno));
+    return removeAt(parent.get(), name, where);
 }
 
 // Everything inside `dir` (the directory itself stays).

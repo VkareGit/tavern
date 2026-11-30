@@ -414,9 +414,14 @@ int selftestCommand(const CommandContext &context)
     return runSelftestCommand(context.arguments, context.json, context.out, context.err);
 }
 
+// --folder and --settings are taken out before the command runs, and the
+// places it was not given filled in from the Tavern folder
+// (src/locations/foldercommands.h); they are listed for help.
 constexpr CommandOption launchOptions[] = {
-    {QLatin1StringView("--game-dir"), QLatin1StringView("DIR"), QLatin1StringView("the game directory (required)")},
-    {QLatin1StringView("--home"), QLatin1StringView("DIR"), QLatin1StringView("the game's own home (default: Tavern's data directory)")},
+    {QLatin1StringView("--game-dir"), QLatin1StringView("DIR"), QLatin1StringView("the game directory (default: the Tavern folder's)")},
+    {QLatin1StringView("--home"), QLatin1StringView("DIR"), QLatin1StringView("the game's own home (default: the Tavern folder's)")},
+    {QLatin1StringView("--folder"), QLatin1StringView("DIR"), QLatin1StringView("this Tavern folder instead of the chosen one")},
+    {QLatin1StringView("--settings"), QLatin1StringView("FILE"), QLatin1StringView("the settings file that names the Tavern folder")},
     {QLatin1StringView("--prefix"), QLatin1StringView("\"CMD --\""), QLatin1StringView("run the game through this, e.g. \"gamescope -f --\"")},
     {QLatin1StringView("--env"), QLatin1StringView("NAME=VALUE"), QLatin1StringView("add to the game's environment (repeatable)")},
     {QLatin1StringView("--keep-graphics"), {}, QLatin1StringView("leave the game's graphics settings as they are")},
@@ -428,7 +433,9 @@ constexpr CommandOption launchOptions[] = {
 };
 
 constexpr CommandOption selftestOptions[] = {
-    {QLatin1StringView("--game-dir"), QLatin1StringView("DIR"), QLatin1StringView("the game directory (required)")},
+    {QLatin1StringView("--game-dir"), QLatin1StringView("DIR"), QLatin1StringView("the game directory (default: the Tavern folder's)")},
+    {QLatin1StringView("--folder"), QLatin1StringView("DIR"), QLatin1StringView("this Tavern folder instead of the chosen one")},
+    {QLatin1StringView("--settings"), QLatin1StringView("FILE"), QLatin1StringView("the settings file that names the Tavern folder")},
     {QLatin1StringView("--timeout"), QLatin1StringView("SECONDS"), QLatin1StringView("10 to 3600 (default 90)")},
     {QLatin1StringView("--work"), QLatin1StringView("DIR"), QLatin1StringView("the work directory (default: a new one in /tmp)")},
     {QLatin1StringView("--keep"), {}, QLatin1StringView("keep the work directory after a pass")},

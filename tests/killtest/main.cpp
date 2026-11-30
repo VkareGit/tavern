@@ -323,6 +323,64 @@ std::optional<Options> parseOptions(const QStringList &arguments, QString *error
     return options;
 }
 
+// The marker of a work directory, the one tools/workdir.py writes and
+// checks: the driver empties or removes only a directory that carries it.
+constexpr char workMarker[] = ".tavern-workdir";
+
+// Takes `path` as the driver's own work directory, or says why not (second
+// review R9: the driver run by hand, without tests/install/kill-test's
+// check, must not delete a directory it cannot recognise). A missing one is
+// made and marked, an empty one is marked, a marked one is emptied (the
+// marker stays); a link in its place, something that is not a directory or
+// a non-empty directory without the marker is left as it is.
+bool claimWorkDirectory(const QString &path, QString *why)
+{
+    const QFileInfo info(path);
+    if (info.isSymLink()) {
+        *why = QStringLiteral("%1 is a symbolic link; give the directory itself").arg(path);
+        return false;
+    }
+    const QString marker = path + u'/' + QLatin1String(workMarker);
+    if (info.exists()) {
+        if (!info.isDir()) {
+            *why = QStringLiteral("%1 is not a directory").arg(path);
+            return false;
+        }
+        const QFileInfo marked(marker);
+        const QFileInfoList entries =
+            QDir(path).entryInfoList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot);
+        if (!entries.isEmpty() && !(marked.isFile() && !marked.isSymLink())) {
+            *why = QStringLiteral("%1 is not empty and has no %2; it is not a work directory of the kill test, and nothing in it "
+                                  "was touched")
+                       .arg(path, QLatin1String(workMarker));
+            return false;
+        }
+        for (const QFileInfo &entry : entries) {
+            if (entry.fileName() == QLatin1String(workMarker))
+                continue;
+            // A link inside is removed as a link, never followed.
+            const bool removed = entry.isDir() && !entry.isSymLink() ? QDir(entry.filePath()).removeRecursively()
+                                                                      : QFile::remove(entry.filePath());
+            if (!removed) {
+                *why = QStringLiteral("cannot empty %1 (%2)").arg(path, entry.fileName());
+                return false;
+            }
+        }
+    } else if (!QDir().mkpath(path)) {
+        *why = QStringLiteral("cannot create %1").arg(path);
+        return false;
+    }
+    if (QFileInfo(marker).isFile())
+        return true;
+    QFile file(marker);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::NewOnly)
+        || file.write("Tavern work directory: tavern-kill-test.\nThe repository's scripts may empty it (tools/workdir.py).\n") < 0) {
+        *why = QStringLiteral("cannot mark %1 as a work directory").arg(path);
+        return false;
+    }
+    return true;
+}
+
 class KillTest {
 public:
     explicit KillTest(Options options) : m_options(std::move(options)), m_random(m_options.seed) {}
@@ -519,6 +577,11 @@ QString KillTest::randomPoint(bool update, int objects)
 
 int KillTest::run()
 {
+    // Before anything else: the work directory must be the driver's own.
+    if (QString why; !claimWorkDirectory(m_options.work, &why)) {
+        err << "tavern-kill-test: refusing --work " << m_options.work << ": " << why << '\n';
+        return 2;
+    }
     const auto import = coveredImport(m_options.standIns);
     if (!import) {
         err << "tavern-kill-test: no usable stand-ins in " << m_options.standIns << " (run bin/build)\n";
@@ -538,11 +601,6 @@ int KillTest::run()
     // The package is small; the delay gives the player phase its share.
     m_server.route(unityPackagePath(), Script{.body = package, .headerDelayMs = 20 * m_options.delayMs});
 
-    QDir(m_options.work).removeRecursively();
-    if (!QDir().mkpath(m_options.work)) {
-        err << "tavern-kill-test: cannot create " << m_options.work << '\n';
-        return 2;
-    }
     m_environment = QProcessEnvironment::systemEnvironment();
     m_environment.insert(QStringLiteral("XDG_CACHE_HOME"), m_options.work + QStringLiteral("/cache"));
     m_environment.remove(QStringLiteral("TAVERN_CRASH_AT"));

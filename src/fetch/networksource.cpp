@@ -25,7 +25,8 @@ Error fromOutcome(const net::Outcome &outcome, const QString &what)
     case net::NetError::Timeout:
     case net::NetError::Stalled:
     case net::NetError::Network:
-    case net::NetError::ServerError: kind = ErrorKind::Network; break;
+    case net::NetError::ServerError:
+    case net::NetError::Cancelled: kind = ErrorKind::Network; break;
     default: break;
     }
     return makeError(kind, QStringLiteral("%1: %2 (%3)").arg(what, outcome.message, net::nameOf(outcome.error)));
@@ -77,9 +78,26 @@ NetworkSource::NetworkSource(NetworkSourceOptions options, ObjectStore *store) :
     if (m_options.patchService.isEmpty())
         m_options.patchService = defaultPatchService();
     m_patch = std::make_unique<net::Downloader>(m_options.patchService, m_options.settings);
+    // Every downloader of the source stops at once: queued and retrying
+    // requests too (downloader.h, cancelAll).
+    m_cancelSubscription = std::make_unique<CancelSubscription>(m_options.cancel, [this] {
+        m_patch->cancelAll();
+        if (m_cdn)
+            m_cdn->cancelAll();
+    });
 }
 
-NetworkSource::~NetworkSource() = default;
+NetworkSource::~NetworkSource()
+{
+    m_cancelSubscription.reset();
+}
+
+std::optional<Error> NetworkSource::cancelled(const QString &what) const
+{
+    if (!isCancelled(m_options.cancel))
+        return std::nullopt;
+    return makeError(ErrorKind::Network, QStringLiteral("%1: cancelled").arg(what));
+}
 
 Result<QByteArray> NetworkSource::patchTable(QStringView name)
 {
@@ -87,6 +105,8 @@ Result<QByteArray> NetworkSource::patchTable(QStringView name)
         return makeError(ErrorKind::NotFound, QStringLiteral("patch service: there is no table '%1'").arg(name));
     if (name == u"cdns" && m_cdnsTable)
         return *m_cdnsTable;
+    if (const auto stop = cancelled(QStringLiteral("patch service %1").arg(name)))
+        return *stop;
     net::Request request;
     request.path = m_options.product + u'/' + name;
     request.maxBytes = m_options.maxObjectBytes;
@@ -173,6 +193,8 @@ Result<QByteArray> NetworkSource::object(TactObject object, const Md5 &key)
         request.maxBytes = m_options.maxObjectBytes;
     }
     const auto sink = std::static_pointer_cast<ProvingMemorySink>(request.sink);
+    if (const auto stop = cancelled(QStringLiteral("%1 %2").arg(kind.name, toHex(key))))
+        return *stop;
     const net::Outcome outcome = net::fetch(*m_cdn, request);
     ++m_networkRequests;
     if (!outcome.ok())
@@ -200,6 +222,8 @@ Result<QByteArray> NetworkSource::archiveRange(const Md5 &archive, quint64 offse
     net::Request request;
     request.path = *path;
     request.range = net::ByteRange{qint64(offset), qint64(size)};
+    if (const auto stop = cancelled(QStringLiteral("archive %1").arg(toHex(archive))))
+        return *stop;
     const net::Outcome outcome = net::fetch(*m_cdn, request);
     ++m_networkRequests;
     if (!outcome.ok())
@@ -312,6 +336,8 @@ Result<ArchiveLocator> NetworkSource::locateArchives(const QList<Md5> &archives)
             requests.push_back(std::move(request));
             fetched.append(i);
         }
+        if (const auto stop = cancelled(QStringLiteral("archive indexes")))
+            return *stop;
         const std::vector<net::Outcome> outcomes = net::fetchAll(*m_cdn, std::move(requests));
         m_networkRequests += qint64(outcomes.size());
         // The whole batch is checked before any of it goes to the store: a

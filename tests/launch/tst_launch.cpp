@@ -988,6 +988,8 @@ private slots:
     {
         QTemporaryDir root;
         const QString game = root.filePath(QStringLiteral("games/hs"));
+        // The lock makes its side directory, not the folder above it.
+        QVERIFY(QDir().mkpath(root.filePath(QStringLiteral("games"))));
         QCOMPARE(lockPathOf(game), root.filePath(QStringLiteral("games/.hs.tavern/lock")));
         QVERIFY(!currentLockHolder(game));
         {
@@ -1032,6 +1034,7 @@ private slots:
         // own inode of "the" lock) would show it above one.
         QTemporaryDir root;
         const QString game = root.filePath(QStringLiteral("games/hs"));
+        QVERIFY(QDir().mkpath(root.filePath(QStringLiteral("games"))));
         std::atomic<int> inside{0}, overlaps{0}, taken{0}, refused{0};
         std::mutex unexpectedMutex;
         QStringList unexpected;
@@ -1171,6 +1174,29 @@ private slots:
             QVERIFY(::rename(QFile::encodeName(other).constData(), QFile::encodeName(lockPathOf(game)).constData()) == 0);
         }
         QCOMPARE(readAll(lockPathOf(game)), foreign);
+    }
+
+    void theLockMakesNothingAboveItsSideDirectory()
+    {
+        // A folder that is not there (moved away, deleted) is not made
+        // again by taking the lock of a game directory in it.
+        QTemporaryDir root;
+        const QString folder = root.filePath(QStringLiteral("moved-away"));
+        const QString game = folder + QStringLiteral("/hearthstone");
+        {
+            auto refused = InstallLock::acquire(game, LockPurpose::Install, QStringLiteral("tavern install"));
+            QVERIFY2(!refused.ok(), "the lock of a game directory in a missing folder was taken");
+            QCOMPARE(refused.failure().kind, LaunchError::FileError);
+        }
+        QVERIFY2(!QFileInfo::exists(folder), "taking the lock made the folder again");
+        // With the folder there, the side directory is made and goes again.
+        QVERIFY(QDir().mkpath(folder));
+        {
+            auto held = InstallLock::acquire(game, LockPurpose::Install, QStringLiteral("tavern install"));
+            QVERIFY(held.ok());
+            QVERIFY(QFileInfo(sideDirectoryOf(game)).isDir());
+        }
+        QVERIFY(!QFileInfo::exists(sideDirectoryOf(game)));
     }
 
     // --- the launch check: token and client.config -----------------------
