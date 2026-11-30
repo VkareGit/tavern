@@ -1,4 +1,8 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<p align="center">
+  <img src="design/icon/tavern-256.png" width="128" height="128" alt="Tavern's icon: a blue-green clay mug with a playing card on its side">
+</p>
+
 # Tavern
 
 Tavern lets you play Hearthstone on Linux: one small window that installs
