@@ -11,8 +11,12 @@
 // safe, begin and end alternate, and each accepted entry gets exactly its
 // declared number of bytes.
 //
-// Seeds: tests/unity/data/cpio-head.cpio (the first entries and the trailer
-// of the real payload) and its gzip form; tests/unity/run writes them.
+// Seeds: the head of a payload generated in the real one's shape (odd
+// modes, links, long names) and an archive of the player files
+// (tests/unity/testpackages.h, written by tests/unity/samples), the head of
+// Unity's recorded payload when it is present (not part of the
+// repository), each plain and gzipped; tools/make_fuzz_seeds.py unity-cpio
+// writes them.
 
 #include <QByteArray>
 #include <QCryptographicHash>

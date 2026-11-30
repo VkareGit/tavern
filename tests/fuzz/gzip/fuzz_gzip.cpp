@@ -19,9 +19,11 @@
 //    bytes is the number of bytes it handed out.
 //
 // The input's first byte is the piece size; the rest is the gzip data.
-// Seeds: the recorded head of the real package's cpio payload, gzipped in
-// the three ways gzip writes it (tools/make_fuzz_seeds.py gzip), and a
-// member with every optional header field.
+// Seeds: the head of a cpio payload generated in the real one's shape
+// (tests/unity/testpackages.h, written by tests/unity/samples), and of
+// Unity's recorded one when it is present (not part of the repository),
+// gzipped plainly, with a name, and with every optional header field
+// (tools/make_fuzz_seeds.py gzip).
 
 #include <QByteArray>
 

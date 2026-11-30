@@ -1,0 +1,269 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Fetch Unity's own excerpts the recorded Unity tests read.
+
+    tests/unity/record-excerpts                 into <recordings>/unity/6000.3.11f1
+    tests/unity/record-excerpts --out DIR       somewhere else
+    tests/unity/record-excerpts --version V     another Unity version
+
+<recordings> is $TAVERN_RECORDINGS or build/recordings, the directory the
+recordings of Blizzard's servers live in (tests/fixtures.h); like them,
+these bytes are Unity's and never part of the repository. The tests that
+hold their hand-checked numbers (tst_unity's recorded* tests) skip with one
+line while the directory is missing; tools/make_fuzz_seeds.py adds them to
+the Unity seeds when they are there.
+
+What it fetches (about 81 MB in all, almost all of it the payload, which is
+read as a stream and not kept):
+
+  release-api.json  the answer of Unity's public release API for the
+                    version (https://services.api.unity.com/unity/editor/
+                    release/v1/releases?version=V), as served
+  xar-head.bin      the first bytes of the "Linux Build Support (Mono)"
+                    package of the macOS editor that answer names: the xar
+                    header, the compressed table of contents and the TOC
+                    checksum at the start of the heap
+  xar-toc.xml       that table of contents, inflated
+  cpio-head.cpio    the first --entries entries of the package's Payload
+                    (gzip, then cpio odc) as they are, then its trailer
+                    entry and the zero bytes after it
+  source.json       what was fetched from where and when, with the size and
+                    SHA-1 of every file above
+
+Formats: xar, https://github.com/mackyle/xar/wiki/xarformat; cpio odc,
+POSIX pax "cpio Interchange Format",
+https://pubs.opengroup.org/onlinepubs/9699919799/utilities/pax.html#tag_20_92_13_07;
+the API answer's fields as src/unity/releaseapi.h reads them. The script
+checks what it can on the way: the TOC checksum, the payload's SHA-1
+against the TOC's, and that only zero bytes follow the trailer. It writes
+into a new directory beside the target and renames it into place, so a
+failed run leaves the previous recording as it was.
+"""
+import argparse
+import base64
+import datetime
+import hashlib
+import json
+import os
+import shutil
+import sys
+import tempfile
+import urllib.request
+import xml.etree.ElementTree as ElementTree
+import zlib
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+API = "https://services.api.unity.com/unity/editor/release/v1/releases?version="
+AGENT = "tavern-record-excerpts"
+CHUNK = 1 << 20
+ODC_HEADER = 76
+
+
+def fail(message):
+    sys.exit(f"record-excerpts: {message}")
+
+
+def get(url, first=None, last=None):
+    """The response to a GET of url, the byte range first..last when given."""
+    request = urllib.request.Request(url, headers={"User-Agent": AGENT})
+    if first is not None:
+        request.add_header("Range", f"bytes={first}-{last}")
+    response = urllib.request.urlopen(request, timeout=60)
+    if first is not None:
+        expected = f"bytes {first}-{last}/"
+        if response.status != 206 or not response.headers.get("Content-Range", "").startswith(expected):
+            fail(f"{url}: asked for bytes {first}-{last}, got status {response.status}, "
+                 f"Content-Range {response.headers.get('Content-Range')!r}")
+    return response
+
+
+def fetch(url, first=None, last=None):
+    with get(url, first, last) as response:
+        body = response.read()
+    if first is not None and len(body) != last - first + 1:
+        fail(f"{url}: {len(body)} bytes for the range {first}-{last}")
+    return body
+
+
+def package_of(answer, version):
+    """URL, size and MD5 (hex) of the linux-mono module of the macOS editor."""
+    found = set()
+    for release in answer.get("results", []):
+        if release.get("version") != version:
+            continue
+        for download in release.get("downloads", []):
+            if download.get("platform") != "MAC_OS":
+                continue
+            for module in download.get("modules", []):
+                if module.get("id") == "linux-mono":
+                    md5 = module["integrity"].removeprefix("md5-")
+                    found.add((module["url"], int(module["downloadSize"]["value"]),
+                               base64.b64decode(md5).hex()))
+    if len(found) != 1:
+        fail(f"expected one linux-mono package of the macOS editor for {version}, found {len(found)}")
+    return found.pop()
+
+
+def text_of(element, name):
+    child = element.find(name)
+    if child is None or child.text is None:
+        fail(f"the TOC has no <{name}> where one was expected")
+    return child.text.strip()
+
+
+class PayloadCut:
+    """Reads a cpio odc stream and keeps its first `keep` entries whole, its
+    trailer entry and what follows the trailer; the rest is counted and
+    dropped."""
+
+    def __init__(self, keep):
+        self.keep = keep
+        self.pending = bytearray()
+        self.head = bytearray()
+        self.entries = 0
+        self.skip = 0
+        self.trailer = None
+        self.after = bytearray()
+
+    def feed(self, data):
+        if self.trailer is not None:
+            self.after += data
+            return
+        self.pending += data
+        while True:
+            if self.skip:
+                dropped = min(self.skip, len(self.pending))
+                del self.pending[:dropped]
+                self.skip -= dropped
+                if self.skip:
+                    return
+            if len(self.pending) < ODC_HEADER:
+                return
+            header = bytes(self.pending[:ODC_HEADER])
+            if header[:6] != b"070707":
+                fail(f"entry {self.entries} of the payload is not cpio odc: {header[:6]!r}")
+            name_size, file_size = int(header[59:65], 8), int(header[65:76], 8)
+            whole = ODC_HEADER + name_size + file_size
+            if len(self.pending) < ODC_HEADER + name_size:
+                return
+            name = bytes(self.pending[ODC_HEADER:ODC_HEADER + name_size - 1])
+            if name == b"TRAILER!!!" or self.entries < self.keep:
+                if len(self.pending) < whole:
+                    return
+                if name == b"TRAILER!!!":
+                    self.trailer = bytes(self.pending[:whole])
+                    self.after += self.pending[whole:]
+                    self.pending.clear()
+                    self.entries += 1
+                    return
+                self.head += self.pending[:whole]
+                del self.pending[:whole]
+            else:
+                del self.pending[:ODC_HEADER + name_size]
+                self.skip = file_size
+            self.entries += 1
+
+
+def record(version, out, keep):
+    files = {}
+    api_url = API + version
+    print(f"record-excerpts: {api_url}", flush=True)
+    files["release-api.json"] = fetch(api_url)
+    url, size, md5 = package_of(json.loads(files["release-api.json"]), version)
+    print(f"record-excerpts: {url} ({size} bytes)", flush=True)
+
+    header = fetch(url, 0, 27)
+    if header[:4] != b"xar!":
+        fail("the package is not a xar file")
+    header_size = int.from_bytes(header[4:6], "big")
+    toc_compressed = int.from_bytes(header[8:16], "big")
+    toc_uncompressed = int.from_bytes(header[16:24], "big")
+    if int.from_bytes(header[24:28], "big") != 1 or toc_compressed > 1 << 20 or toc_uncompressed > 4 << 20:
+        fail("the xar header is not the one this script knows (SHA-1, TOC under 1 MiB)")
+    heap = header_size + toc_compressed
+    start = fetch(url, 0, heap - 1)
+    toc = zlib.decompress(start[header_size:])
+    if len(toc) != toc_uncompressed:
+        fail("the TOC does not inflate to the size the header gives")
+    if b"<!DOCTYPE" in toc or b"<!ENTITY" in toc:
+        fail("the TOC carries a DTD")
+    root = ElementTree.fromstring(toc)
+    checksum = root.find("toc/checksum")
+    if checksum is None or checksum.get("style") != "sha1":
+        fail("the TOC has no SHA-1 checksum")
+    checksum_offset, checksum_size = int(text_of(checksum, "offset")), int(text_of(checksum, "size"))
+    digest = fetch(url, heap + checksum_offset, heap + checksum_offset + checksum_size - 1)
+    if digest != hashlib.sha1(start[header_size:]).digest():
+        fail("the TOC checksum does not match")
+    if checksum_offset != 0:
+        fail("the TOC checksum is not at the start of the heap")
+    files["xar-head.bin"] = start + digest
+    files["xar-toc.xml"] = toc
+
+    payloads = [f for directory in root.findall("toc/file") for f in directory.findall("file")
+                if f.findtext("name") == "Payload"]
+    if len(payloads) != 1:
+        fail(f"expected one Payload inside a component directory, found {len(payloads)}")
+    data = payloads[0].find("data")
+    offset, length = int(text_of(data, "offset")), int(text_of(data, "length"))
+    archived = data.find("archived-checksum")
+    if data.find("encoding").get("style") != "application/octet-stream" or archived is None:
+        fail("the Payload is not stored as is with an archived checksum")
+    print(f"record-excerpts: reading the payload, {length} bytes at {heap + offset}", flush=True)
+    stored = hashlib.sha1()
+    inflate = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    cut = PayloadCut(keep)
+    with get(url, heap + offset, heap + offset + length - 1) as response:
+        received = 0
+        while chunk := response.read(CHUNK):
+            received += len(chunk)
+            stored.update(chunk)
+            cut.feed(inflate.decompress(chunk))
+    cut.feed(inflate.flush())
+    if received != length or stored.hexdigest() != archived.text.strip():
+        fail("the payload does not have the length or SHA-1 the TOC gives")
+    if not inflate.eof or inflate.unused_data:
+        fail("the payload is not exactly one gzip member")
+    if cut.trailer is None or cut.entries <= keep or cut.after.strip(b"\0"):
+        fail("the payload has no trailer after the kept entries, or something but zeros after it")
+    files["cpio-head.cpio"] = bytes(cut.head) + cut.trailer + bytes(cut.after)
+
+    fresh = Path(tempfile.mkdtemp(prefix=out.name + ".", dir=out.parent))
+    for name, blob in files.items():
+        (fresh / name).write_bytes(blob)
+    source = {
+        "version": version,
+        "fetched": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "api": api_url,
+        "package": {"url": url, "size": size, "md5": md5},
+        "payload": {"offset": heap + offset, "length": length, "entries": cut.entries, "kept": keep},
+        "files": {name: {"size": len(blob), "sha1": hashlib.sha1(blob).hexdigest()} for name, blob in files.items()},
+    }
+    (fresh / "source.json").write_text(json.dumps(source, indent=2) + "\n")
+    if out.exists():
+        shutil.rmtree(out)
+    fresh.rename(out)
+    for name, blob in files.items():
+        print(f"record-excerpts: {out / name} {len(blob)} bytes, SHA-1 {hashlib.sha1(blob).hexdigest()}")
+    print(f"record-excerpts: the payload holds {cut.entries} entries with the trailer; kept {keep} and the trailer")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0], formatter_class=argparse.RawDescriptionHelpFormatter,
+                                     epilog=__doc__[__doc__.index("\n"):])
+    parser.add_argument("--version", default="6000.3.11f1")
+    parser.add_argument("--out", type=Path, help="default: <recordings>/unity/VERSION")
+    parser.add_argument("--entries", type=int, default=4, help="payload entries to keep before the trailer (default 4)")
+    args = parser.parse_args()
+    recordings = Path(os.environ.get("TAVERN_RECORDINGS", ROOT / "build" / "recordings"))
+    out = (args.out or recordings / "unity" / args.version).absolute()
+    out.parent.mkdir(parents=True, exist_ok=True)
+    # Only an earlier recording is ever replaced.
+    if out.exists() and not (out / "source.json").is_file() and (not out.is_dir() or any(out.iterdir())):
+        fail(f"{out} exists and is not a recording this script wrote (no source.json); give another --out")
+    record(args.version, out, args.entries)
+
+
+if __name__ == "__main__":
+    main()

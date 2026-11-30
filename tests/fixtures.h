@@ -106,6 +106,49 @@ inline QString referenceManifestMissing()
             QSKIP(qPrintable(tavern::test::referenceManifestMissing()));                                         \
     } while (false)
 
+// Unity's package excerpts, recorded the same way outside the repository:
+// the release API's answer for one Unity version, and the header with the
+// table of contents, the table of contents inflated, and the first entries
+// and trailer of the payload of that version's "Linux Build Support (Mono)"
+// package. tests/unity/record-excerpts fetches them from Unity's servers
+// into <recordings>/unity/<version> and writes source.json beside them. The
+// tests that hold their hand-checked numbers skip with one line without
+// them; the rest run on generated packages (tests/unity/testpackages.h).
+inline constexpr char recordedUnityVersion[] = "6000.3.11f1";
+
+inline QString unityRecordingDirectory()
+{
+    return recordingsRoot() + QStringLiteral("/unity/") + QLatin1String(recordedUnityVersion);
+}
+
+inline bool haveUnityRecording()
+{
+    return QFileInfo::exists(unityRecordingDirectory() + QStringLiteral("/source.json"));
+}
+
+inline QString unityRecordingMissing()
+{
+    return QStringLiteral("needs Unity's package excerpts for %1 in %2 (tests/unity/record-excerpts fetches them there; "
+                          "TAVERN_RECORDINGS names another place)")
+        .arg(QLatin1String(recordedUnityVersion), unityRecordingDirectory());
+}
+
+#define TAVERN_REQUIRE_UNITY_RECORDING()                                                                         \
+    do {                                                                                                         \
+        if (!tavern::test::haveUnityRecording())                                                                 \
+            QSKIP(qPrintable(tavern::test::unityRecordingMissing()));                                            \
+    } while (false)
+
+// A file of the Unity recording, or an empty array; the tests check the size
+// they expect.
+inline QByteArray unityRecordedFile(const QString &name)
+{
+    QFile file(unityRecordingDirectory() + QLatin1Char('/') + name);
+    if (!file.open(QIODevice::ReadOnly))
+        return {};
+    return file.readAll();
+}
+
 struct BuildUnderTest {
     // A data tag: "synthetic", "synthetic update" or the recording's name.
     QString name;

@@ -3,7 +3,7 @@
 // (src/unity/releaseapi.h), downloaded from services.api.unity.com before
 // the player package is fetched, and for the "integrity" values in it.
 //
-// The answer is read for the version the recorded answer names and for a
+// The answer is read for 6000.3.11f1 (the version the seeds name) and for a
 // version taken from the input's own "version" field, with plain http
 // allowed and not.
 //
@@ -16,8 +16,10 @@
 //    is ("md5-" and their base64), and accepts nothing that is not 16
 //    bytes.
 //
-// Seeds: the recorded answer for 6000.3.11f1 (tests/unity/data) and copies
-// of it trimmed to one release.
+// Seeds: an answer for 6000.3.11f1 generated in the real one's shape
+// (tests/unity/testpackages.h, written by tests/unity/samples), Unity's
+// recorded answer when it is present (not part of the repository), and
+// copies of each trimmed to one release (tools/make_fuzz_seeds.py).
 
 #include <QJsonArray>
 #include <QJsonDocument>

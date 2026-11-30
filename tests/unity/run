@@ -4,19 +4,24 @@
 # tavern.pro and bin/check build them. Exit status 0 only if every stage that
 # ran passed; one summary line per stage, logs in build/unity/logs/.
 #
-#   1. build     engine, download layer, src/unity and tst_unity (g++, -Werror)
-#   2. test      tst_unity offscreen (offline: hand-built packages, the
-#                recorded API answer, pieces of the real package, a local
-#                HTTP server)
+#   1. build     engine, download layer, src/unity, the synthetic builds'
+#                library (tests/fixtures.h needs it) and tst_unity (g++,
+#                -Werror)
+#   2. test      tst_unity offscreen (offline: generated and hand-built
+#                packages, a local HTTP server; Unity's recorded excerpts
+#                when they are in the recordings directory, skipped without)
 #   3. sanitize  the same, built with AddressSanitizer and UBSan
 #   4. fuzz      fuzz_xartoc and fuzz_cpio, FUZZ_SECONDS in all (default 20),
 #                when clang and libFuzzer are available
 #
 #   tests/unity/run                  the offline gate
-#   tests/unity/run --online         also download the real 81 MB package for
-#                                    6000.3.11f1 from Unity's CDN through
-#                                    ensurePlayer and compare the six files
-#                                    with reference/unity-player
+#   tests/unity/run --online         also fetch Unity's excerpts for
+#                                    6000.3.11f1 into the recordings
+#                                    directory (tests/unity/record-excerpts),
+#                                    then download the real 81 MB package
+#                                    from Unity's CDN through ensurePlayer and
+#                                    compare the six files with
+#                                    reference/unity-player
 #   FUZZ_SECONDS=300 tests/unity/run
 #   tests/unity/run --no-sanitize --no-fuzz
 #   tests/unity/run --fuzz-only      stage 4 alone, for bin/check once
@@ -63,13 +68,13 @@ report() {
     fi
 }
 
-# Builds the four projects in a tree that mirrors the sources, so the
-# relative library paths of engine.pri, net.pri and unity.pri hold (the same
-# layout bin/build gives them). Extra arguments go to qmake.
+# Builds the five projects in a tree that mirrors the sources, so the
+# relative library paths of engine.pri, net.pri, unity.pri and synthetic.pri
+# hold (the same layout bin/build gives them). Extra arguments go to qmake.
 build_tree() {
     tree="$1"
     shift
-    for project in src/engine/engine.pro src/net/net.pro src/unity/unity.pro tests/unity/unity.pro; do
+    for project in src/engine/engine.pro src/net/net.pro src/unity/unity.pro tests/synthetic/synthetic.pro tests/unity/unity.pro; do
         dir="$tree/$(dirname "$project")"
         mkdir -p "$dir"
         (cd "$dir" && qmake6 "$ROOT/$project" "$@" && make -j"$(nproc)") || return 1
@@ -93,6 +98,13 @@ elif build_tree "$OUT/normal" >"$LOGS/build.log" 2>&1; then
         report test FAIL "$(totals "$LOGS/test.log")"
     fi
     if [ "$ONLINE" = 1 ]; then
+        if python3 -I "$ROOT/tests/unity/record-excerpts" >"$LOGS/record.log" 2>&1 \
+            && "$OUT/normal/tests/unity/tst_unity" recordedApiAnswer recordedXarToc recordedCpioHead >>"$LOGS/record.log" 2>&1 \
+            && ! grep -q '^SKIP' "$LOGS/record.log"; then
+            report record PASS "Unity's excerpts for 6000.3.11f1 fetched; the recorded tests pass on them"
+        else
+            report record FAIL "see $LOGS/record.log"
+        fi
         if TAVERN_UNITY_ONLINE=1 "$OUT/normal/tests/unity/tst_unity" onlineRealPackage >"$LOGS/online.log" 2>&1; then
             report online PASS "real package for 6000.3.11f1 installed, six files identical to reference/unity-player"
         else
@@ -115,17 +127,17 @@ if [ "$SANITIZE" = 1 ]; then
     unset ASAN_OPTIONS UBSAN_OPTIONS
 fi
 
-# Seeds: the real pieces in tests/unity/data, the cpio piece also as gzip
-# (the chain the payload goes through), and one hand-built player package
-# payload. The first byte of a cpio seed is the harness's piece size.
+# Seeds: the pieces tavern-unity-samples generates (tests/unity/samples)
+# and Unity's recorded excerpts when present, cut by tools/make_fuzz_seeds.py
+# as bin/fuzz cuts them.
 fuzz_seeds() {
-    seeds="$OUT/fuzz-seeds"
+    samples="$OUT/samples"
+    mkdir -p "$samples"
+    (cd "$samples" && qmake6 "$ROOT/tests/unity/samples/samples.pro" && make -j"$(nproc)") || return 1
     workdir_remove --by tests/unity/run --within "$ROOT/build" "$OUT" fuzz-seeds
-    mkdir -p "$seeds/xartoc" "$seeds/cpio"
-    cp "$ROOT/tests/unity/data/xar-head.bin" "$ROOT/tests/unity/data/xar-toc.xml" "$seeds/xartoc/"
-    for step in 0 7; do
-        { printf "\\$(printf '%03o' "$step")"; cat "$ROOT/tests/unity/data/cpio-head.cpio"; } >"$seeds/cpio/head-$step"
-        { printf "\\$(printf '%03o' "$step")"; gzip -9 -n -c "$ROOT/tests/unity/data/cpio-head.cpio"; } >"$seeds/cpio/head-$step.gz"
+    "$samples/tavern-unity-samples" "$OUT/fuzz-seeds/samples" || return 1
+    for harness in xartoc cpio; do
+        python3 "$ROOT/tools/make_fuzz_seeds.py" "unity-$harness" "$OUT/fuzz-seeds/$harness" --unity "$OUT/fuzz-seeds/samples" || return 1
     done
 }
 
@@ -145,7 +157,7 @@ fuzz_run() {
     workdir_remove --by tests/unity/run --within "$ROOT/build" "$OUT" fuzz
     mkdir -p "$tree" "$ROOT/build/fuzz-crashes"
     (cd "$tree" && qmake6 -spec linux-clang "$ROOT/tests/unity/fuzz/fuzz.pro" && make -j"$(nproc)") || return 1
-    fuzz_seeds
+    fuzz_seeds || return 1
     half=$((FUZZ_SECONDS / 2))
     [ "$half" -ge 1 ] || half=1
     for harness in xartoc cpio; do

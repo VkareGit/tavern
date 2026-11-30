@@ -5,7 +5,7 @@
 // given Unity version. Written from the API's answers and the project's own
 // choice to take the "Linux Build Support (Mono)" module of the macOS
 // editor, 81 MB, instead of the 4.2 GB Linux editor; checked against the recorded answer for 6000.3.11f1
-// (tests/unity/data/api-6000.3.11f1.json); public source: the API itself,
+// (tests/unity/record-excerpts, kept outside the repository); public source: the API itself,
 // https://services.api.unity.com/unity/editor/release/v1/releases?version=6000.3.11f1
 //
 // The answer is {offset, limit, total, results: [release, ...]}. In the one

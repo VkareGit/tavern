@@ -27,7 +27,11 @@ formats come from builds in record-fixtures' layout: the synthetic builds
 written into DIR/fuzz-seeds/builds for each run by tavern-synthetic-build
 (tests/synthetictool; the one DIR/build holds when bin/check built it, or
 one built into DIR/fuzz-generator), and every recording present
-(build/recordings or $TAVERN_RECORDINGS; not part of the repository). An
+(build/recordings or $TAVERN_RECORDINGS; not part of the repository). The
+seeds of the Unity package's formats come from the pieces
+tavern-unity-samples (tests/unity/samples, built here with g++) generates
+into DIR/fuzz-seeds/unity-samples, and from Unity's recorded excerpts when
+they are present (<recordings>/unity). An
 input that crashes, breaks a harness's invariant, leaks, or runs past 10
 seconds is saved to build/fuzz-crashes/<harness>-<kind>-<sha1> and fails the
 run.
@@ -155,7 +159,23 @@ def seed_builds(own, logs):
     if recordings.is_dir():
         builds += sorted(path for path in recordings.iterdir() if (path / "index.json").is_file())
     log(f"bin/fuzz: seeds from {len(builds)} builds: " + ", ".join(path.name for path in builds))
-    return builds
+    return builds if unity_samples(own, logs) else None
+
+
+def unity_samples(own, logs):
+    """Writes the generated Unity pieces into DIR/fuzz-seeds/unity-samples."""
+    tree = own.path / "fuzz-generator" / "tests" / "unity" / "samples"
+    tree.mkdir(parents=True, exist_ok=True)
+    with open(logs / "fuzz-build.log", "a") as stream:
+        for command in (["qmake6", str(ROOT / "tests" / "unity" / "samples" / "samples.pro")], ["make", f"-j{os.cpu_count() or 4}"]):
+            if subprocess.run(command, cwd=tree, stdout=stream, stderr=subprocess.STDOUT).returncode != 0:
+                log(f"bin/fuzz: tavern-unity-samples did not build; see {logs / 'fuzz-build.log'}")
+                return False
+    own.remove("fuzz-seeds/unity-samples")
+    done = subprocess.run([tree / "tavern-unity-samples", own.path / "fuzz-seeds" / "unity-samples"], capture_output=True, text=True)
+    if done.returncode != 0:
+        log(f"bin/fuzz: tavern-unity-samples failed: {done.stderr.strip()}")
+    return done.returncode == 0
 
 
 def seeds(name, own, builds):
@@ -163,19 +183,8 @@ def seeds(name, own, builds):
     own.remove(f"fuzz-seeds/{name}")
     directory = own.path / "fuzz-seeds" / name
     directory.mkdir(parents=True)
-    if name.startswith("unity-"):
-        data = ROOT / "tests" / "unity" / "data"
-        if name == "unity-xartoc":
-            for file in ("xar-head.bin", "xar-toc.xml"):
-                shutil.copy(data / file, directory / file)
-        else:
-            import gzip
-            head = (data / "cpio-head.cpio").read_bytes()
-            for step in (0, 7):
-                (directory / f"head-{step}").write_bytes(bytes([step]) + head)
-                (directory / f"head-{step}.gz").write_bytes(bytes([step]) + gzip.compress(head, 9, mtime=0))
-        return True
     arguments = [argument for build in builds for argument in ("--build", str(build))]
+    arguments += ["--unity", str(own.path / "fuzz-seeds" / "unity-samples")]
     done = subprocess.run([sys.executable, ROOT / "tools" / "make_fuzz_seeds.py", name, directory, *arguments],
                           capture_output=True, text=True)
     if done.returncode != 0:

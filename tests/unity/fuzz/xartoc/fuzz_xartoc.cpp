@@ -15,8 +15,11 @@
 // The XML read on its own and wrapped must agree when the wrapper's checksum
 // fits. A broken promise traps like a crash does.
 //
-// Seeds: tests/unity/data/xar-head.bin (the real header, TOC and TOC
-// checksum) and xar-toc.xml (the real TOC); tests/unity/run copies them.
+// Seeds: the head (header, TOC and TOC checksum) and the TOC of a package
+// generated in the real one's shape, signature blocks included
+// (tests/unity/testpackages.h, written by tests/unity/samples), and of
+// Unity's recorded package when it is present (not part of the
+// repository); tools/make_fuzz_seeds.py unity-xartoc collects them.
 
 #include <QByteArray>
 #include <QCryptographicHash>

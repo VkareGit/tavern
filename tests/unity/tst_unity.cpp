@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Tests of the Unity player installer (src/unity):
-// every reader against the pieces of the real package in tests/unity/data
-// and against small hand-built inputs (testpackages.h) broken one way at a
-// time, the extraction into a staging directory, and ensurePlayer against a
-// local HTTP server (tests/net/testserver.h). The one test that talks to
-// Unity's servers, onlineRealPackage, runs only with TAVERN_UNITY_ONLINE=1
-// (tests/unity/run --online).
+// every reader against packages, payloads and API answers generated in the
+// shape of Unity's real ones (testpackages.h), checked against the numbers
+// the generator declares, and against small hand-built inputs broken one
+// way at a time; the extraction into a staging directory; and ensurePlayer
+// against a local HTTP server (tests/net/testserver.h). The recorded*
+// tests hold the hand-checked numbers of Unity's own excerpts for
+// 6000.3.11f1, which are not part of the repository (tests/fixtures.h,
+// tests/unity/record-excerpts), and skip with one line without them. The
+// one test that talks to Unity's servers, onlineRealPackage, runs only with
+// TAVERN_UNITY_ONLINE=1 (tests/unity/run --online).
 
 #include <QtTest>
 
@@ -23,6 +27,7 @@
 
 #include "cpio.h"
 #include "ensureplayer.h"
+#include "fixtures.h"
 #include "gzipstream.h"
 #include "playerextract.h"
 #include "playerfiles.h"
@@ -36,6 +41,7 @@ using namespace tavern;
 using namespace tavern::unity;
 using namespace tavern::test;
 using namespace std::chrono_literals;
+using namespace Qt::StringLiterals;
 
 namespace {
 
@@ -307,9 +313,51 @@ private slots:
 
     // --- AC2: the release API ------------------------------------------------------------------
 
+    void generatedApiAnswer()
+    {
+        const QString version = QStringLiteral("6000.3.11f1");
+        const QString url = QStringLiteral("https://download.unity3d.com/download_unity/0a1b2c3d4e5f/MacEditorTargetInstaller/Generated.pkg");
+        const QByteArray md5 = QCryptographicHash::hash("generated package", QCryptographicHash::Md5);
+        const QByteArray json = apiAnswer(version, url, 81234567, md5, QStringLiteral("0a1b2c3d4e5f"));
+        QCOMPARE(json, apiAnswer(version, url, 81234567, md5, QStringLiteral("0a1b2c3d4e5f")));
+        const auto package = parseReleaseResponse(json, version);
+        QVERIFY2(package.ok(), package.ok() ? "" : qPrintable(package.error().message));
+        QCOMPARE(package->url.toString(), url);
+        QCOMPARE(package->size, 81234567);
+        QCOMPARE(toHex(package->md5), QString::fromLatin1(md5.toHex()));
+        QCOMPARE(package->revision, QStringLiteral("0a1b2c3d4e5f"));
+        REFUSED(parseReleaseResponse(json, QStringLiteral("6000.3.10f1")), ErrorKind::NotFound, QStringLiteral("other version"));
+        QCOMPARE(releaseQueryPath(version), QStringLiteral("unity/editor/release/v1/releases?version=6000.3.11f1"));
+        // The shape the generator promises, the one the real answer has: the
+        // release's fields, five editors, linux-mono in both macOS ones (the
+        // package) and both Windows ones (an installer the parser skips),
+        // and the fields of every module.
+        const QJsonObject root = QJsonDocument::fromJson(json).object();
+        QCOMPARE(root.keys(), (QStringList{u"limit"_s, u"offset"_s, u"results"_s, u"total"_s}));
+        const QJsonObject release = root[u"results"_s].toArray()[0].toObject();
+        QCOMPARE(release.keys(), (QStringList{u"downloads"_s, u"recommended"_s, u"releaseDate"_s, u"releaseNotes"_s, u"shortRevision"_s,
+                                              u"skuFamily"_s, u"stream"_s, u"thirdPartyNotices"_s, u"unityHubDeepLink"_s, u"version"_s}));
+        QStringList editors, linuxMono;
+        for (const QJsonValue &download : release[u"downloads"_s].toArray()) {
+            const QString editor = download[u"platform"_s].toString() + u' ' + download[u"architecture"_s].toString();
+            editors << editor;
+            for (const QJsonValue &module : download[u"modules"_s].toArray()) {
+                QCOMPARE(module.toObject().keys(),
+                         (QStringList{u"category"_s, u"description"_s, u"destination"_s, u"downloadSize"_s, u"hidden"_s, u"id"_s,
+                                      u"installedSize"_s, u"integrity"_s, u"name"_s, u"noHeadlessEditorSupport"_s, u"preSelected"_s,
+                                      u"required"_s, u"slug"_s, u"subModules"_s, u"type"_s, u"url"_s}));
+                if (module[u"id"_s].toString() == u"linux-mono")
+                    linuxMono << editor + u' ' + module[u"type"_s].toString();
+            }
+        }
+        QCOMPARE(editors, (QStringList{u"LINUX X86_64"_s, u"MAC_OS ARM64"_s, u"MAC_OS X86_64"_s, u"WINDOWS ARM64"_s, u"WINDOWS X86_64"_s}));
+        QCOMPARE(linuxMono, (QStringList{u"MAC_OS ARM64 PKG"_s, u"MAC_OS X86_64 PKG"_s, u"WINDOWS ARM64 EXE"_s, u"WINDOWS X86_64 EXE"_s}));
+    }
+
     void recordedApiAnswer()
     {
-        const QByteArray json = readFile(sourcePath(QStringLiteral("tests/unity/data/api-6000.3.11f1.json")));
+        TAVERN_REQUIRE_UNITY_RECORDING();
+        const QByteArray json = unityRecordedFile(QStringLiteral("release-api.json"));
         QCOMPARE(json.size(), 103223);
         const auto package = parseReleaseResponse(json, QStringLiteral("6000.3.11f1"));
         QVERIFY2(package.ok(), package.ok() ? "" : qPrintable(package.error().message));
@@ -334,9 +382,10 @@ private slots:
 
     void apiRefusals()
     {
-        const QByteArray recorded = readFile(sourcePath(QStringLiteral("tests/unity/data/api-6000.3.11f1.json")));
-        const QJsonObject root = QJsonDocument::fromJson(recorded).object();
         const QString version = QStringLiteral("6000.3.11f1");
+        const QByteArray generated = apiAnswer(version, QStringLiteral("https://download.unity3d.com/download_unity/0a1b2c3d4e5f/Generated.pkg"),
+                                               81234567, QCryptographicHash::hash("generated package", QCryptographicHash::Md5));
+        const QJsonObject root = QJsonDocument::fromJson(generated).object();
         // Applies `change` to every linux-mono module of the macOS editors
         // (or only the first one with `firstOnly`).
         auto withModule = [&](const std::function<void(QJsonObject &)> &change, bool firstOnly = false) {
@@ -447,9 +496,58 @@ private slots:
 
     // --- xar ----------------------------------------------------------------------------------
 
-    void realXarToc()
+    void generatedXarToc()
     {
-        const QByteArray head = readFile(sourcePath(QStringLiteral("tests/unity/data/xar-head.bin")));
+        const UnityPackage package = unityPackage(gzipOf(payloadHead()));
+        QCOMPARE(package.file, unityPackage(gzipOf(payloadHead())).file);
+        // The head alone (header, compressed TOC, TOC checksum) is enough
+        // to read the table of contents, as it is for the installer.
+        QCOMPARE(quint64(package.head.size()), 28 + package.tocCompressed + 20);
+        const auto archive = parseXarArchive(package.head);
+        QVERIFY2(archive.ok(), archive.ok() ? "" : qPrintable(archive.error().message));
+        QCOMPARE(archive->header.tocCompressed, package.tocCompressed);
+        QCOMPARE(archive->header.tocUncompressed, package.tocUncompressed);
+        QCOMPARE(archive->heapOffset, package.heapOffset);
+        QCOMPARE(archive->toc.files.size(), std::size_t(package.tocFiles));
+        QCOMPARE(package.tocFiles, 10);
+        // The signature blocks' <offset> and <size> are skipped, not taken
+        // for the TOC checksum's.
+        QCOMPARE(archive->toc.checksumOffset, 0u);
+        QCOMPARE(archive->toc.checksumSize, 20u);
+        QStringList paths;
+        for (const XarFile &file : archive->toc.files)
+            paths << file.path + u' ' + file.type;
+        QCOMPARE(paths, (QStringList{u"PlugIns file"_s, u"Distribution file"_s, u"Resources directory"_s,
+                                     u"Resources/background.tiff file"_s, u"Resources/Welcome.rtf file"_s,
+                                     u"TargetSupport.pkg.tmp directory"_s, u"TargetSupport.pkg.tmp/Bom file"_s,
+                                     u"TargetSupport.pkg.tmp/Payload file"_s, u"TargetSupport.pkg.tmp/Scripts file"_s,
+                                     u"TargetSupport.pkg.tmp/PackageInfo file"_s}));
+        const auto payload = findComponentPayload(archive->toc);
+        QVERIFY(payload.ok());
+        QCOMPARE(payload->path, package.payloadPath);
+        QCOMPARE(payload->data->offset, package.payloadOffset);
+        QCOMPARE(payload->data->length, quint64(package.payload.size()));
+        QCOMPARE(payload->data->size, quint64(package.payload.size()));
+        QCOMPARE(payload->data->encoding, QStringLiteral("application/octet-stream"));
+        QCOMPARE(payload->data->extracted->digest, package.payloadSha1);
+        QCOMPARE(payload->data->archived->digest, package.payloadSha1);
+        // The whole file reads the same, and the Payload's bytes lie where
+        // the TOC says.
+        const auto whole = parseXarArchive(package.file);
+        QVERIFY(whole.ok());
+        QCOMPARE(whole->toc.files.size(), std::size_t(package.tocFiles));
+        QCOMPARE(package.file.mid(qsizetype(package.heapOffset + package.payloadOffset), package.payload.size()), package.payload);
+        // The XML on its own parses to the same table.
+        const auto toc = parseXarToc(package.tocXml);
+        QVERIFY(toc.ok());
+        QCOMPARE(toc->files.size(), std::size_t(package.tocFiles));
+        QCOMPARE(quint64(package.tocXml.size()), package.tocUncompressed);
+    }
+
+    void recordedXarToc()
+    {
+        TAVERN_REQUIRE_UNITY_RECORDING();
+        const QByteArray head = unityRecordedFile(QStringLiteral("xar-head.bin"));
         QCOMPARE(head.size(), 4921);
         const auto archive = parseXarArchive(head);
         QVERIFY2(archive.ok(), archive.ok() ? "" : qPrintable(archive.error().message));
@@ -466,7 +564,9 @@ private slots:
         QCOMPARE(payload->data->encoding, QStringLiteral("application/octet-stream"));
         QCOMPARE(payload->data->extracted->digest.toHex(), QByteArray("6c0b05b718005e3ffdeb6a859d58722b775d8869"));
         // The xml on its own parses to the same table.
-        const auto toc = parseXarToc(readFile(sourcePath(QStringLiteral("tests/unity/data/xar-toc.xml"))));
+        const QByteArray xml = unityRecordedFile(QStringLiteral("xar-toc.xml"));
+        QCOMPARE(xml.size(), 17062);
+        const auto toc = parseXarToc(xml);
         QVERIFY(toc.ok());
         QCOMPARE(toc->files.size(), std::size_t(10));
     }
@@ -662,9 +762,52 @@ private slots:
 
     // --- cpio ---------------------------------------------------------------------------------
 
-    void realCpioPieces()
+    void generatedPayloadHead()
     {
-        const QByteArray head = readFile(sourcePath(QStringLiteral("tests/unity/data/cpio-head.cpio")));
+        const QList<CpioItem> items = payloadHeadItems();
+        const QByteArray head = payloadHead();
+        QCOMPARE(head.size() % 512, 0);
+        QVERIFY(head.size() < 32768);
+        for (const qsizetype step : {qsizetype(1), qsizetype(77), head.size()}) {
+            CollectSink sink;
+            const Status read = readCpio(head, step, sink);
+            QVERIFY2(read.ok(), read.ok() ? "" : qPrintable(read.error().message));
+            QCOMPARE(sink.items.size(), items.size());
+            for (qsizetype i = 0; i < items.size(); ++i) {
+                const QByteArray stored = items[i].name;
+                const QString name = stored == "." ? QString() : QString::fromUtf8(stored.mid(2));
+                QCOMPARE(sink.items[i].entry.name, name);
+                QCOMPARE(sink.items[i].entry.mode, items[i].mode);
+                QCOMPARE(sink.items[i].entry.nlink, items[i].nlink);
+                QCOMPARE(sink.items[i].entry.size, quint64(items[i].data.size()));
+                QCOMPARE(sink.items[i].data, items[i].data);
+            }
+        }
+        // What the generator promises: the real head's first four entries,
+        // then the odd ones.
+        QCOMPARE(items[0].name, QByteArray("."));
+        QCOMPARE(items[1].name, QByteArray("./modules.asset"));
+        QCOMPARE(items[3].name, QByteArray("./Tools/Pram"));
+        QCOMPARE(items[3].mode, 040755u);
+        QStringList kinds;
+        qsizetype longest = 0;
+        for (const CpioItem &item : items) {
+            kinds << QString::number(item.mode, 8);
+            longest = std::max(longest, item.name.size());
+        }
+        for (const char *mode : {"104755", "100444", "100600", "41777", "120755", "10600"})
+            QVERIFY2(kinds.contains(QLatin1String(mode)), mode);
+        QVERIFY(longest > 800);
+        // Through gzip, the chain the payload goes through, in pieces.
+        const auto inflated = gunzip(gzipOf(head), 333);
+        QVERIFY(inflated.ok());
+        QCOMPARE(*inflated, head);
+    }
+
+    void recordedCpioHead()
+    {
+        TAVERN_REQUIRE_UNITY_RECORDING();
+        const QByteArray head = unityRecordedFile(QStringLiteral("cpio-head.cpio"));
         QCOMPARE(head.size(), 12802);
         for (const qsizetype step : {qsizetype(1), qsizetype(77), head.size()}) {
             CollectSink sink;
@@ -827,9 +970,12 @@ private slots:
             return xarFile(xml, payload);
         };
         const QByteArray length = QByteArray::number(payload.size());
-        QByteArray flipped = playerPackage(playerItems("r"));
-        // The last bytes are the gzip trailer's length field.
-        flipped[flipped.size() - 3] = char(flipped[flipped.size() - 3] ^ 1);
+        const UnityPackage generated = unityPackage(payload);
+        QByteArray flipped = generated.file;
+        // The Payload's last bytes are the gzip trailer's length field; the
+        // files after it in the heap stay as they are.
+        const qsizetype trailer = qsizetype(generated.heapOffset + generated.payloadOffset) + payload.size() - 3;
+        flipped[trailer] = char(flipped[trailer] ^ 1);
 
         struct Case {
             const char *name;

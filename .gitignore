@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Build output, and the recordings of Blizzard's servers bin/record-fixtures
 # writes into build/recordings (Blizzard's bytes, never part of the
-# repository).
+# repository), with Unity's excerpts tests/unity/record-excerpts writes into
+# build/recordings/unity (Unity's bytes, the same).
 build/
 *.o
 moc_*

@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Tests of the Unity player installer (src/unity). The local HTTP server of
 # the download tests (tests/net/testserver.*) stands in for Unity's API and
-# CDN; it is compiled in from there, not copied.
+# CDN; it is compiled in from there, not copied. tests/fixtures.pri gives
+# the recordings directory, where Unity's own excerpts are looked for.
 include($$TAVERN_ROOT/common.pri)
 include($$TAVERN_ROOT/src/unity/unity.pri)
+include($$TAVERN_ROOT/tests/fixtures.pri)
 
 TEMPLATE = app
 TARGET = tst_unity
