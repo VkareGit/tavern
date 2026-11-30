@@ -3,8 +3,7 @@
 
 // Bin/Hearthstone_Data/Resources/UnityPlayer.png, the window icon the Linux
 // Unity player looks for, cut out of Blizzard's PlayerIcon.icns. Written
-// from card doc-4 ("Karta: układ plików po instalacji", the table of the 17
-// additions): the reference install's PNG is the content of the icns element
+// from our comparison with the reference install: the reference install's PNG is the content of the icns element
 // "ic08" without its 8-byte element header, bytes [42 299, 185 703) of the
 // recorded icon, MD5 994afa025f23dae8dd9347ab3d609645.
 //

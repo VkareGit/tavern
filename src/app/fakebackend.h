@@ -17,7 +17,8 @@
 //   "set":   {"install": "Installing", "login": "LoggedIn", "game": "Running",
 //             "installedVersion": "...", "availableVersion": "...",
 //             "bytesDone": n, "bytesTotal": n, "filesDone": n, "filesTotal": n,
-//             "bytesPerSecond": n}   (enum values by their C++ names)
+//             "bytesPerSecond": n, "progressStage": "Checking"}
+//            (enum values by their C++ names)
 //   "ramp":  {"ms": n, "ticks": n, "bytesDone": n, "filesDone": n}
 //            moves the progress from where it is to these values in equal
 //            ticks over ms milliseconds; the next step follows the last tick

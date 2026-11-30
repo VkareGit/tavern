@@ -4,6 +4,7 @@
 #include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 
@@ -339,7 +340,7 @@ Status removeTree(const QString &root, const QString &relative)
     return fs::removeBeneath(top->get(), relative, root + u'/' + relative);
 }
 
-Result<Md5> md5OfFile(const QString &path, const std::atomic<bool> *stop)
+Result<Md5> md5OfFile(const QString &path, const std::atomic<bool> *stop, std::atomic<quint64> *read)
 {
     const int fd = ::open(native(path).constData(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
     if (fd < 0)
@@ -362,6 +363,8 @@ Result<Md5> md5OfFile(const QString &path, const std::atomic<bool> *stop)
         if (got == 0)
             break;
         md5.addData(QByteArrayView(buffer.constData(), got));
+        if (read != nullptr)
+            read->fetch_add(quint64(got), std::memory_order_relaxed);
     }
     ::close(fd);
     Md5 key{};
@@ -369,7 +372,8 @@ Result<Md5> md5OfFile(const QString &path, const std::atomic<bool> *stop)
     return key;
 }
 
-Result<std::vector<std::optional<Md5>>> md5OfFiles(const QStringList &paths, const CancelToken *cancel, int threads)
+Result<std::vector<std::optional<Md5>>> md5OfFiles(const QStringList &paths, const CancelToken *cancel, int threads,
+                                                   const HashReporting &reporting)
 {
     std::vector<std::optional<Md5>> results(std::size_t(paths.size()));
     if (paths.isEmpty())
@@ -380,6 +384,9 @@ Result<std::vector<std::optional<Md5>>> md5OfFiles(const QStringList &paths, con
     std::atomic<bool> stop{false};
     std::atomic<qsizetype> next{0};
     std::atomic<int> running{threads};
+    // Progress: the hashing threads only count, the calling thread reports.
+    std::atomic<qint64> filesDone{0};
+    std::atomic<quint64> bytesRead{0};
     const CancelSubscription subscription(cancel, [&stop] { stop.store(true); });
     std::vector<std::thread> workers;
     for (int t = 0; t < threads; ++t)
@@ -388,22 +395,36 @@ Result<std::vector<std::optional<Md5>>> md5OfFiles(const QStringList &paths, con
                 const qsizetype i = next.fetch_add(1);
                 if (i >= paths.size() || stop.load())
                     break;
-                const auto md5 = md5OfFile(paths.at(i), &stop);
+                const auto md5 = md5OfFile(paths.at(i), &stop, &bytesRead);
                 if (md5)
                     results[std::size_t(i)] = *md5;
+                filesDone.fetch_add(1, std::memory_order_relaxed);
             }
             running.fetch_sub(1);
         });
+    const auto report = [&] {
+        reporting.onProgress(HashProgress{filesDone.load(std::memory_order_relaxed), bytesRead.load(std::memory_order_relaxed)});
+    };
+    QElapsedTimer sinceReport;
+    sinceReport.start();
+    if (reporting.onProgress)
+        report();
     // The event loop keeps turning, so a Ctrl+C notifier can fire.
     while (running.load() > 0) {
         if (QCoreApplication::instance() != nullptr)
             QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        if (reporting.onProgress && !stop.load() && sinceReport.elapsed() >= reporting.intervalMs) {
+            sinceReport.restart();
+            report();
+        }
     }
     for (std::thread &worker : workers)
         worker.join();
     if (isCancelled(cancel))
         return makeError(ErrorKind::Io, QStringLiteral("cancelled"));
+    if (reporting.onProgress)
+        report();
     return results;
 }
 

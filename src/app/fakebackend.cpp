@@ -174,6 +174,8 @@ QString FakeBackend::checkSet(const QJsonObject &set)
             ok = parseEnum<GameState>(value, nullptr);
         else if (key == "installedVersion" || key == "availableVersion")
             ok = value.isString();
+        else if (key == "progressStage")
+            ok = parseEnum<ProgressStage>(value, nullptr);
         else if (counts.contains(key))
             ok = isCount(value);
         else
@@ -529,6 +531,7 @@ void FakeBackend::applySet(const QJsonObject &set)
     next.filesDone = count("filesDone", next.filesDone);
     next.filesTotal = count("filesTotal", next.filesTotal);
     next.bytesPerSecond = count("bytesPerSecond", next.bytesPerSecond);
+    parseEnum<ProgressStage>(set.value("progressStage"), &next.stage);
     setProgress(next);
     setInstallState(install);
     setLoginState(login);

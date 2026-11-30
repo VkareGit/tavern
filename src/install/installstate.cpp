@@ -163,8 +163,7 @@ Result<InstallState> parseState(QByteArrayView bytes, bool checkRows)
         state.files.append(std::move(file));
     }
     // What the kind of install implies.
-    // A list that lost rows is not an install with less to check (second
-    // review R14).
+    // A list that lost rows is not an install with less to check.
     if (!checkRows)
         return state;
     if (state.selectedFiles >= 0 && blizzard != state.selectedFiles)

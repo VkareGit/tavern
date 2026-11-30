@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "installer.h"
 
+#include <QCoreApplication>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QEventLoop>
@@ -94,7 +95,7 @@ struct TreeId {
 };
 
 // The side directory's record of the one transaction that may have work in
-// it (task 67, review draft 35): S/transaction.json, written before the
+// it: S/transaction.json, written before the
 // transaction makes anything in S and removed after its clean-up. Recovery
 // acts on what is in S only when this record names this game directory and
 // the tree in question carries the record's identity: the staged tree its
@@ -114,12 +115,73 @@ constexpr char incomingPrefix[] = "incoming-";
 // The staged tree's record of every file placed with proven content: one
 // line per file, "<device> <inode> <size> <mtimeNs> <md5> <path>", so a
 // resume keeps a staged file only while it is the same inode, size and time
-// (task 67, review draft 44); anything else is hashed again.
+// (a file changed in place keeps its name); anything else is hashed again.
 constexpr char placedJournalName[] = "placed.log";
 
 Error ioError(const QString &message)
 {
     return makeError(ErrorKind::Io, message);
+}
+
+// Progress of a check. Phase Check: the files compared by size
+// and time, a tick when it starts, at most one every interval while it
+// runs (a clock read per file, a few dozen nanoseconds) and one when it
+// ends. At each interval the event loop turns too, as md5OfFiles' waiting
+// loop does, so a Ctrl+C or the window's cancel reaches the token while a
+// cold disk answers thousands of lstat calls; advance() is then false.
+// Phase Hash: md5OfFiles' own reports, bytes clamped to the total (a file
+// that grew since it was listed must not pass 100 %).
+class CheckProgress {
+public:
+    CheckProgress(const InstallSettings &settings, qint64 filesTotal) : m_settings(settings), m_total(filesTotal)
+    {
+        m_clock.start();
+        send(0);
+    }
+    bool advance(qint64 filesDone)
+    {
+        if (m_clock.elapsed() < m_settings.checkProgressIntervalMs)
+            return true;
+        m_clock.restart();
+        if (QCoreApplication::instance() != nullptr)
+            QCoreApplication::processEvents();
+        if (isCancelled(m_settings.cancel))
+            return false;
+        send(filesDone);
+        return true;
+    }
+    void finish() { send(m_total); }
+
+private:
+    void send(qint64 filesDone)
+    {
+        if (!m_settings.onEvent)
+            return;
+        InstallEvent event{InstallPhase::Check, {}, true};
+        event.filesDone = filesDone;
+        event.filesTotal = m_total;
+        m_settings.onEvent(event);
+    }
+    const InstallSettings &m_settings;
+    const qint64 m_total;
+    QElapsedTimer m_clock;
+};
+
+Result<std::vector<std::optional<Md5>>> hashFiles(const InstallSettings &settings, const QStringList &paths, quint64 bytesTotal)
+{
+    HashReporting reporting;
+    reporting.intervalMs = settings.checkProgressIntervalMs;
+    if (settings.onEvent)
+        reporting.onProgress = [&settings, files = qint64(paths.size()), bytesTotal](const HashProgress &progress) {
+            InstallEvent event{InstallPhase::Hash, {}, true};
+            event.filesDone = progress.filesDone;
+            event.filesTotal = files;
+            event.bytesDone = qint64(std::min(progress.bytesDone, bytesTotal));
+            event.bytesTotal = qint64(bytesTotal);
+            event.bytesReceived = event.bytesDone;
+            settings.onEvent(event);
+        };
+    return md5OfFiles(paths, settings.cancel, 0, reporting);
 }
 
 QString randomId()
@@ -254,7 +316,8 @@ Result<Paths> resolvePaths(const QString &gameDir)
     return paths;
 }
 
-// The store and the game must stay apart (task 67, review draft 34): the
+// The store and the game must stay apart, so that cleaning one never
+// removes the other: the
 // store may not be the game directory, its parent or a directory holding
 // them, nor lie inside the game directory or its side directory.
 Status checkStoreApart(const Paths &paths, const QString &store)
@@ -305,8 +368,8 @@ std::optional<StagingMarker> readStagingMarker(const QString &tree)
     return parseStagingMarker(file);
 }
 
-// The staging marker of the tree open at `tree`, read through that handle
-// (third review T8): the marker of exactly that directory, whatever names
+// The staging marker of the tree open at `tree`, read through that handle:
+// the marker of exactly that directory, whatever names
 // it now.
 std::optional<StagingMarker> readStagingMarkerAt(int tree)
 {
@@ -326,7 +389,7 @@ std::optional<TreeId> idOf(int fd)
 }
 
 // The Unity package's cache, S/cache, is a transaction's only with its
-// proof inside (third review T8): S/cache/install-id, written when the
+// proof inside: S/cache/install-id, written when the
 // installer made the directory, holds the install id of the side record.
 constexpr char cacheRecordName[] = "install-id";
 
@@ -394,7 +457,7 @@ QString notAWholeInstall(const QString &tree)
     return {};
 }
 
-// The recovery rules of installer.h, with the lock held (task 67: every
+// The recovery rules of installer.h, with the lock held (every
 // step on a tree first proves the tree is this transaction's). Returns the
 // valid record when work of it remains in S.
 Result<std::optional<SideRecord>> recover(const Paths &paths, int parent, int side, QStringList &notes)
@@ -430,8 +493,7 @@ Result<std::optional<SideRecord>> recover(const Paths &paths, int parent, int si
                              .arg(paths.side, describe(work), why));
     };
     if (!record) {
-        // An install interrupted by a Tavern from before the record (second
-        // review R12) between the two renames of its fallback switch: the
+        // An install interrupted by a Tavern from before the record, between the two renames of its fallback switch: the
         // game directory missing, the complete previous install in
         // previous/. Moving it back changes nothing else and deletes
         // nothing; any other tree is left for the user to look at.
@@ -454,7 +516,7 @@ Result<std::optional<SideRecord>> recover(const Paths &paths, int parent, int si
             work.removeAll(QByteArray("previous"));
             if (work.isEmpty())
                 return std::optional<SideRecord>();
-            // The staged tree of that switch (third review, R12): next/,
+            // The staged tree of that switch: next/,
             // proven a Tavern transaction's by its staging marker, and
             // nothing else of a transaction left. It is taken over under a
             // record written now, naming the install just moved back as the
@@ -590,7 +652,7 @@ QStringList tavernWrites()
 
 // Tavern's own files under .tavern: the state, the staging marker, the
 // journal and the part files of their atomic writes. Anything else there is
-// someone's and is carried like any other file (second review R7).
+// someone's and is carried like any other file.
 bool isTavernStateFile(const QString &path)
 {
     const QString prefix = QLatin1String(stateDirectoryName) + u'/';
@@ -697,7 +759,7 @@ private:
     // `replace` a different entry already staged there gives way to it.
     Status carryEntry(const TreeEntry &entry, bool replace);
     // Right before the switch: the live tree's own entries (managed() false)
-    // win over what was carried earlier (second review R1).
+    // win over what was carried earlier.
     Status reconcile();
     // Tavern's: installed (planned, in the old state, made as a part),
     // written (client.config, the markers), or its own state files.
@@ -705,13 +767,13 @@ private:
     bool provenStaged(const PlannedFile &file, const FileStat &there) const;
     Status makeParts();
     // S/cache for the Unity package: the one recovery proved this
-    // install's, or a new one with its record (third review T8).
+    // install's, or a new one with its record.
     Status prepareCache();
     // Whether S/next names the tree this transaction staged (m_nextId).
     bool nextIsStaged() const;
     Error notStaged() const;
     // The access of a directory made new in the side directory, for the
-    // staged root of a first install (third review T25).
+    // staged root of a first install.
     Status giveNewDirectoryAccess();
     Result<InstallState> finalState();
     Status commit();
@@ -740,14 +802,14 @@ private:
     // Every path Tavern writes in the tree and every directory above one.
     QSet<QString> m_written;
     // S/cache as recovery accepted it or as ensurePlayer left it: the
-    // clean-up removes only that one (second review R2).
+    // clean-up removes only that one.
     std::optional<TreeId> m_cacheId;
     QHash<QString, JournalEntry> m_journal;
     fs::Fd m_parent;
     fs::Fd m_side;
     fs::Fd m_next;
     // The staged tree's identity, from the handle the transaction made or
-    // proved it through (third review T8); the switch publishes only it.
+    // proved it through; the switch publishes only it.
     std::optional<TreeId> m_nextId;
     bool m_liveExists = false;
     bool m_launchable = false;
@@ -756,7 +818,8 @@ private:
     QString m_errorKind;
 };
 
-// Before anything is staged (task 67, review drafts 36 and 42): every entry
+// Before anything is staged, so that a link or a special file in the live
+// tree can never send a write elsewhere: every entry
 // of the live tree is one the transaction can carry (a directory, a regular
 // file, a link), on the game directory's own file system, and no link stands
 // where Tavern writes (a planned file's directory, one of Tavern's parts):
@@ -793,7 +856,7 @@ Status Run::checkLiveTree()
                                                                     "directory and run again; nothing was changed")
                                                          .arg(where));
         // The mount, not the device: a bind mount of the same file system
-        // has its parent's st_dev (second review R3).
+        // has its parent's st_dev.
         const fs::Fd opened(::open(QFile::encodeName(where).constData(), O_PATH | O_NOFOLLOW | O_CLOEXEC));
         if (!opened.valid())
             return fs::ioError(QStringLiteral("cannot inspect %1").arg(where), errno);
@@ -977,7 +1040,7 @@ Status Run::carryEntry(const TreeEntry &entry, bool replace)
                 if (const Status removed = fs::removeAt(parent->get(), leafName, staged(path)); !removed)
                     return removed;
         }
-        // The directory with its own mode (draft 42), and its ACLs.
+        // The directory with its own mode, and its ACLs.
         auto made = fs::makeDirectoriesBeneath(m_next.get(), path, staged(path), mode_t(entry.stat.mode));
         if (!made) {
             if (made.error().kind == ErrorKind::Io)
@@ -1042,7 +1105,7 @@ Status Run::carryEntry(const TreeEntry &entry, bool replace)
 }
 
 // A staged file is proof of its content only while its journal line
-// describes it as it is now (draft 44, second review R10).
+// describes it as it is now.
 bool Run::provenStaged(const PlannedFile &file, const FileStat &there) const
 {
     const auto entry = m_journal.constFind(file.path);
@@ -1062,7 +1125,7 @@ bool Run::managed(const QString &path) const
             return true;
     // client.config, the markers, the player's files: by their exact
     // paths. Nothing is Tavern's for lying under .tavern or among the
-    // stand-ins (third review T7): the state files, the stand-ins this run
+    // stand-ins: the state files, the stand-ins this run
     // made and those the old state lists are matched above; anything else
     // there is reconciled like any other file of mine.
     static const QStringList writes = tavernWrites();
@@ -1077,7 +1140,7 @@ Status Run::reconcile()
     if (!m_liveExists)
         return {};
     // Nothing of a directory that took the game directory's name meanwhile
-    // is carried (second review R2); commit() refuses to switch then.
+    // is carried; commit() refuses to switch then.
     if (const auto liveId = treeIdAt(m_parent.get(), m_paths.gameName); !liveId || !m_record->replaces || !(*liveId == *m_record->replaces))
         return makeError(ErrorKind::Io, QStringLiteral("%1 is no longer the directory this install started from (it was moved or replaced "
                                                        "while the install ran); nothing of it was touched. Run the install again")
@@ -1122,7 +1185,7 @@ Status Run::reconcile()
             return fs::ioError(QStringLiteral("cannot delete %1").arg(staged(path)), errno);
         }
     }
-    // The root's own mode and access lists (second review R7): the staged
+    // The root's own mode and access lists: the staged
     // tree takes the game directory's place.
     auto root = fs::openDirectoryBeneath(m_parent.get(), QFile::decodeName(m_paths.gameName), m_paths.game);
     if (!root)
@@ -1338,7 +1401,7 @@ Result<InstallState> Run::finalState()
                                                       .arg(file.path, stat.regular ? QStringLiteral("%1 bytes, not %2").arg(stat.size).arg(file.size)
                                                                                    : QStringLiteral("missing")));
         // Every planned file was placed with proven bytes and journalled
-        // as the inode it is now (draft 44).
+        // as the inode it is now.
         const auto entry = m_journal.constFind(file.path);
         if (entry == m_journal.cend() || entry->md5 != file.contentKey || entry->id.inode != stat.inode || entry->size != stat.size
             || entry->mtimeNs != stat.mtimeNs)
@@ -1350,7 +1413,7 @@ Result<InstallState> Run::finalState()
 }
 
 // A first install whose game directory appeared while it ran: the window's
-// login writes the token into it (draft 43). What it holds is taken over
+// login writes the token into it. What it holds is taken over
 // when it is only the token (moved beside the directory, tokenplace.h);
 // anything else stops the switch with the staged tree kept for the next run.
 Status Run::takeOverAppearedGame()
@@ -1390,8 +1453,7 @@ Status Run::commit()
     const int side = m_side.get();
     const int parent = m_parent.get();
     const QByteArray &name = m_paths.gameName;
-    // The tree this transaction replaces, by its identity (second review
-    // R2): a directory that took the game directory's name meanwhile is
+    // The tree this transaction replaces, by its identity: a directory that took the game directory's name meanwhile is
     // neither switched out nor deleted.
     const auto replaced = [this](const std::optional<TreeId> &id) { return id && m_record->replaces && *id == *m_record->replaces; };
     const auto notReplaced = [this]() {
@@ -1400,7 +1462,7 @@ Status Run::commit()
                                                        "Run the install again")
                                             .arg(m_paths.game));
     };
-    // And the tree it publishes (third review T8): S/next must be the tree
+    // And the tree it publishes: S/next must be the tree
     // this transaction made or proved, by the identity of the handle held
     // since; after each rename the names are checked again and a rename
     // that moved something else is undone.
@@ -1507,7 +1569,7 @@ Status Run::commit()
     return point(u"cleaned");
 }
 
-// The end of a successful run, still under the lock (second review R2):
+// The end of a successful run, still under the lock:
 // only what is positively this transaction's goes. That is the staged tree
 // with its marker or the tree it replaced, discard- and incoming- trees
 // named after it, the Unity package's cache as recovery found it or
@@ -1594,7 +1656,7 @@ bool Run::upToDate(const InstallPlan &plan)
     if (!installedStandInsAreBuilt())
         return false;
     // And it must start: the launch check's own definition (preflight.h)
-    // of a sound install, the one tavern verify reports (drafts 39, 46).
+    // of a sound install, the one tavern verify reports.
     return launch::checkLaunchable(m_paths.game, launch::LaunchPurpose::SelfTest).launchable();
 }
 
@@ -1627,7 +1689,7 @@ Status Run::beginTransaction()
     const std::optional<TreeId> liveId = treeIdAt(m_parent.get(), m_paths.gameName);
     m_marker = StagingMarker{m_plan->version.buildConfig, m_settings.region, m_settings.locale, m_settings.only, randomId()};
     if (m_record && treeIdAt(m_side.get(), "next")) {
-        // Proved through the handle that is kept (third review T8).
+        // Proved through the handle that is kept.
         auto opened = fs::openDirectoryBeneath(m_side.get(), QStringLiteral("next"), m_paths.next);
         if (!opened)
             return opened.error();
@@ -1664,7 +1726,7 @@ Status Run::beginTransaction()
         m_record = record;
         const QByteArray incoming = QByteArray(incomingPrefix) + QFile::encodeName(record.transaction);
         const QString incomingPath = m_paths.side + u'/' + QFile::decodeName(incoming);
-        // Private from its first entry (third review T25): the hard links
+        // Private from its first entry: the hard links
         // to the live files it will hold are reachable through it only by
         // me until the switch gives it the game directory's own access.
         if (::mkdirat(m_side.get(), incoming.constData(), 0700) != 0)
@@ -1739,7 +1801,7 @@ InstallOutcome Run::execute()
             return failed(recovered.error().within(QStringLiteral("recovery")));
         m_record = *recovered;
         // The cache is accepted only with its own record naming the
-        // recorded install (third review T8).
+        // recorded install.
         if (m_record)
             m_cacheId = cacheOf(m_side.get(), m_record->installId);
         for (const QString &note : std::as_const(notes))
@@ -1758,14 +1820,14 @@ InstallOutcome Run::execute()
                 m_liveFiles.insert(file.path, &file);
     }
 
-    // A dry run reads the store and never writes it (draft 45).
+    // A dry run reads the store and never writes it.
     auto store = m_settings.dryRun ? ObjectStore::openReadOnly(storeRoot) : ObjectStore::open(storeRoot);
     if (!store)
         return failed(store.error());
     m_store.emplace(std::move(*store));
     NetworkSourceOptions networkOptions = m_settings.network;
     networkOptions.region = m_settings.region;
-    // The metadata requests stop with a cancel too (second review R17).
+    // The metadata requests stop with a cancel too.
     networkOptions.cancel = m_settings.cancel;
     NetworkSource source(networkOptions, &*m_store);
     m_report.patchServiceAuthenticated = source.patchAuthenticated();
@@ -1842,9 +1904,12 @@ InstallOutcome Run::execute()
         QSet<QString> proven;
         if (!toProve.isEmpty()) {
             QStringList hashPaths;
-            for (const PlannedFile *file : std::as_const(toProve))
+            quint64 hashBytes = 0;
+            for (const PlannedFile *file : std::as_const(toProve)) {
                 hashPaths.append(staged(file->path));
-            const auto hashes = md5OfFiles(hashPaths, m_settings.cancel);
+                hashBytes += file->size;
+            }
+            const auto hashes = hashFiles(m_settings, hashPaths, hashBytes);
             if (!hashes)
                 return failed(hashes.error());
             for (qsizetype i = 0; i < toProve.size(); ++i)
@@ -1860,8 +1925,7 @@ InstallOutcome Run::execute()
             const bool linkedToLive = there.exists && here.exists && there.inode == here.inode && there.device == here.device;
             // A staged file that is the live one is proven by the live
             // checks below or not at all: its journal line from an earlier
-            // run says nothing once the shared bytes changed (second
-            // review R10); stageFromLive writes a new one when it holds.
+            // run says nothing once the shared bytes changed; stageFromLive writes a new one when it holds.
             if (linkedToLive)
                 m_journal.remove(file.path);
             if (there.exists && !linkedToLive) {
@@ -1899,9 +1963,12 @@ InstallOutcome Run::execute()
         if (!toHash.isEmpty()) {
             say(InstallPhase::Stage, QStringLiteral("checking %1 files of the existing tree by their bytes").arg(toHash.size()));
             QStringList hashPaths;
-            for (const PlannedFile *file : std::as_const(toHash))
+            quint64 hashBytes = 0;
+            for (const PlannedFile *file : std::as_const(toHash)) {
                 hashPaths.append(live(file->path));
-            const auto hashes = md5OfFiles(hashPaths, m_settings.cancel);
+                hashBytes += file->size;
+            }
+            const auto hashes = hashFiles(m_settings, hashPaths, hashBytes);
             if (!hashes)
                 return failed(hashes.error());
             m_report.rehashed += toHash.size();
@@ -1928,7 +1995,7 @@ InstallOutcome Run::execute()
                     liveByContent.insert(toHex(file.md5), live(file.path));
             }
         // Only a staged file proven now is a source: its journal line
-        // describes it as it is (second review R10).
+        // describes it as it is.
         QHash<QString, QString> stagedByContent;
         for (const PlannedFile &file : std::as_const(m_files))
             if (provenStaged(file, statPath(staged(file.path))))
@@ -1946,7 +2013,7 @@ InstallOutcome Run::execute()
             it = m_need.erase(it);
         }
         // Objects of an earlier run in the store, each proven again by its
-        // bytes first (draft 44): one that no longer matches its name goes
+        // bytes first: one that no longer matches its name goes
         // and is fetched like any other.
         for (const QString &hex : m_need.keys()) {
             const Md5 key = *md5FromHex(hex);
@@ -1980,6 +2047,8 @@ InstallOutcome Run::execute()
             auto locator = source.locateArchives(m_plan->cdnConfig.archives);
             if (!locator)
                 return failed(locator.error());
+            if (!locator->looseNote().isEmpty())
+                say(InstallPhase::Fetch, locator->looseNote());
             auto downloader = source.cdnDownloader();
             if (!downloader)
                 return failed(downloader.error());
@@ -2066,7 +2135,7 @@ InstallOutcome Run::execute()
         if (const Status stop = point(u"state-written"); !stop)
             return failed(stop.error());
         // The live tree's own files as they are now win over what was
-        // carried (second review R1), as close to the switch as can be.
+        // carried, as close to the switch as can be.
         if (m_liveExists) {
             if (const Status reconciled = reconcile(); !reconciled)
                 return failed(reconciled.error().within(QStringLiteral("nothing was switched in")));
@@ -2124,6 +2193,8 @@ QString nameOf(InstallPhase phase)
     case InstallPhase::Parts: return QStringLiteral("parts");
     case InstallPhase::Commit: return QStringLiteral("commit");
     case InstallPhase::Done: return QStringLiteral("done");
+    case InstallPhase::Check: return QStringLiteral("check");
+    case InstallPhase::Hash: return QStringLiteral("hash");
     }
     return QStringLiteral("unknown");
 }
@@ -2189,7 +2260,7 @@ VerifyOutcome verifyGame(const VerifySettings &settings)
     report.gameDir = paths->game;
     auto state = readInstallState(paths->game);
     // A state that breaks only the rules on its rows still records the
-    // selection and the build the directory holds (third review T22): the
+    // selection and the build the directory holds: the
     // check and a repair go by them, not by the settings of this call.
     std::optional<InstallState> recorded;
     if (!state) {
@@ -2197,8 +2268,8 @@ VerifyOutcome verifyGame(const VerifySettings &settings)
             recorded = **lenient;
         } else {
             say(QStringLiteral("the install state cannot be read (%1); checking against the current build").arg(state.error().message));
-            // A broken state is damage, not an install with nothing to check
-            // (draft 46); a repair writes a whole one again.
+            // A broken state is damage, not an install with nothing to check;
+            // a repair writes a whole one again.
             report.installProblems.append(InstallProblem{QStringLiteral("state"), state.error().message});
         }
     }
@@ -2223,7 +2294,7 @@ VerifyOutcome verifyGame(const VerifySettings &settings)
         const QString storeRoot = settings.install.storeRoot.isEmpty() ? defaultStoreRoot() : settings.install.storeRoot;
         if (const Status apart = checkStoreApart(*paths, storeRoot); !apart)
             return verifyFailed(apart.error(), cancel);
-        // Without repair nothing is written, the store included (draft 45).
+        // Without repair nothing is written, the store included.
         auto store = settings.repair ? ObjectStore::open(storeRoot) : ObjectStore::openReadOnly(storeRoot);
         if (!store)
             return verifyFailed(store.error(), cancel);
@@ -2287,7 +2358,10 @@ VerifyOutcome verifyGame(const VerifySettings &settings)
     QList<qsizetype> toHash;
     QList<FileStat> stats;
     stats.reserve(files.size());
+    CheckProgress checking(settings.install, files.size());
     for (qsizetype i = 0; i < files.size(); ++i) {
+        if (!checking.advance(i))
+            return verifyFailed(makeError(ErrorKind::Io, QStringLiteral("cancelled")), cancel);
         const StateFile &file = files.at(i);
         const FileStat stat = statPath(paths->game + u'/' + file.path);
         stats.append(stat);
@@ -2308,6 +2382,7 @@ VerifyOutcome verifyGame(const VerifySettings &settings)
             known.insert(file.path, KnownFile{stat.size, stat.mtimeNs, stat.inode, file.md5});
         }
     }
+    checking.finish();
     QStringList hashPaths;
     for (const qsizetype i : std::as_const(toHash)) {
         hashPaths.append(paths->game + u'/' + files.at(i).path);
@@ -2315,7 +2390,7 @@ VerifyOutcome verifyGame(const VerifySettings &settings)
     }
     if (!toHash.isEmpty())
         say(QStringLiteral("hashing %1 files, %2 bytes").arg(toHash.size()).arg(report.hashedBytes));
-    const auto hashes = md5OfFiles(hashPaths, cancel);
+    const auto hashes = hashFiles(settings.install, hashPaths, report.hashedBytes);
     if (!hashes)
         return verifyFailed(hashes.error(), cancel);
     report.hashed = toHash.size();
@@ -2339,10 +2414,9 @@ VerifyOutcome verifyGame(const VerifySettings &settings)
     }
     // What the launch check finds is a problem of the install too: one
     // definition of "sound and can start" (preflight.h), shared with the
-    // launch and the installer's up-to-date decision (drafts 39, 46).
+    // launch and the installer's up-to-date decision.
     if (live && !live->unityVersion.isEmpty() && !isCancelled(cancel)) {
-        // Without repair nothing is written and no lock taken (third review
-        // T27): a missing token link is reported, not put back.
+        // Without repair nothing is written and no lock taken: a missing token link is reported, not put back.
         const launch::PreflightReport preflight = launch::checkLaunchable(
             paths->game, launch::LaunchPurpose::SelfTest, settings.repair ? launch::PreflightMode::Repair : launch::PreflightMode::Inspect);
         for (const launch::LaunchFailure &failure : preflight.problems)

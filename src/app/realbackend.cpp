@@ -129,8 +129,11 @@ QString exitText(const launch::ExitReport &report)
     return text;
 }
 
-// Install progress for the window: at most five updates a second, the
-// speed over the last few seconds of bytes received.
+// Install progress for the window: at most five updates a second (the
+// first of each phase and the last of a download or a check always), the
+// speed over the last few seconds of bytes received. A check of the files
+// travels the same way: the engine's ticks of phases Check and
+// Hash, which say so in the progress's stage.
 class ProgressMeter {
 public:
     explicit ProgressMeter(std::function<void(const Backend::Progress &)> send) : m_send(std::move(send)) { m_clock.start(); }
@@ -141,14 +144,19 @@ public:
             return;
         const qint64 now = m_clock.elapsed();
         const qint64 received = event.phase == install::InstallPhase::Fetch ? event.bytesReceived : event.bytesDone;
-        if (event.phase != m_phase) {
+        const bool newPhase = event.phase != m_phase;
+        if (newPhase) {
             m_phase = event.phase;
             m_windowStart = now;
             m_windowBytes = received;
             m_speed = 0;
         }
-        const bool finished = event.bytesTotal > 0 && event.bytesDone >= event.bytesTotal;
-        if (!finished && now - m_lastSend < 200)
+        const auto stage = event.phase == install::InstallPhase::Check  ? Backend::ProgressStage::Checking
+                           : event.phase == install::InstallPhase::Hash ? Backend::ProgressStage::Hashing
+                                                                        : Backend::ProgressStage::Transfer;
+        const bool finished = event.bytesTotal > 0 ? event.bytesDone >= event.bytesTotal
+                                                   : stage == Backend::ProgressStage::Checking && event.filesDone >= event.filesTotal;
+        if (!finished && !newPhase && now - m_lastSend < 200)
             return;
         const qint64 span = now - m_windowStart;
         if (span >= 500)
@@ -158,7 +166,7 @@ public:
             m_windowBytes = received;
         }
         m_lastSend = now;
-        m_send(Backend::Progress{event.bytesDone, event.bytesTotal, event.filesDone, event.filesTotal, std::max<qint64>(0, m_speed)});
+        m_send(Backend::Progress{event.bytesDone, event.bytesTotal, event.filesDone, event.filesTotal, std::max<qint64>(0, m_speed), stage});
     }
 
 private:
@@ -184,8 +192,8 @@ struct RealBackend::VersionAnswer {
 
 // The versions table through install::checkGameStatus, with the job's
 // token: a cancel of the job (an operation the user starts, or closing)
-// ends its request, queued or waiting for a retry too, at once (DRAFT-52,
-// second review R17).
+// ends its request, queued or waiting for a retry too, at once, so no
+// request outlives the operation that asked for it.
 RealBackend::VersionAnswer RealBackend::askVersion(const install::StatusSettings &settings, const CancelToken &token)
 {
     VersionAnswer answer;
@@ -225,8 +233,8 @@ const QList<QPair<QString, game::GameOption>> &gameOptionNames()
 }
 
 // The screen mode and window size as the Unity player's start arguments
-// (card doc-9: the game overwrites a size written into its options file
-// before it starts, and its own code does not set the first mode; Unity
+// (the game overwrites a size written into its options file before it
+// starts, as our trials showed, and its own code does not set the first mode; Unity
 // documents -screen-fullscreen, -screen-width and -screen-height,
 // https://docs.unity3d.com/6000.3/Documentation/Manual/PlayerCommandLineArguments.html).
 QStringList screenArguments(const SettingsValues &values)
@@ -307,7 +315,7 @@ struct RealBackend::EngineSetup {
              values.frameRateLimit == defaults.frameRateLimit},
             {game::GameOption::VSync, values.vsync ? 1 : 0, values.vsync == defaults.vsync},
         };
-        // Task 62: the game's own options by their settings name; a name
+        // The game's own options by their settings name; a name
         // that is not set is "the game decides" (the key is removed if
         // Tavern wrote it before, else left alone).
         for (const auto &[name, option] : gameOptionNames()) {
@@ -381,7 +389,7 @@ RealBackend::~RealBackend()
     // waited for: quitting a thread under the engine would end its event
     // loops early. The version check ends at once (askVersion).
     cancelEngine();
-    // A folder copy sees this between its chunks (T26).
+    // A folder copy sees this between its chunks.
     if (m_folderStop)
         m_folderStop->store(true);
     if (m_login)
@@ -599,7 +607,7 @@ void takePlaces(Locations &into, const locations::Layout &layout)
 // On the engine thread, before an operation that may write the game
 // directory or make its parent: the game directory's lock of the places the
 // settings name now. A folder another Tavern moved since the window last
-// looked (third review T12) is followed: `places` are updated (and
+// looked is followed: `places` are updated (and
 // `changed` set), and the lock is taken there. The settings are read under
 // the lock, so a move cannot slip in between (a move holds the same lock).
 // When the lock cannot be taken, `failure` says why and the caller goes on
@@ -638,6 +646,25 @@ FolderState::Finding windowFinding(locations::Finding finding)
 {
     static_assert(int(locations::Finding::LittleRoom) == int(FolderState::Finding::LittleRoom));
     return FolderState::Finding(int(finding));
+}
+
+// A check as the window shows it (paths as a person reads them).
+FolderState::Check shownCheck(const locations::FolderCheck &check)
+{
+    FolderState::Check shown;
+    shown.candidate = locations::shownPath(check.asked);
+    shown.candidatePath = check.asked;
+    shown.realPath = check.real == check.asked ? QString() : locations::shownPath(check.real);
+    shown.finding = windowFinding(check.refusal);
+    shown.warning = windowFinding(check.warning);
+    shown.freeBytes = double(check.freeBytes);
+    shown.neededBytes = double(check.neededBytes);
+    shown.downloadBytes = double(check.downloadBytes);
+    shown.holdsGame = check.holdsGame;
+    shown.kept = check.kept;
+    shown.suggestion = check.suggestion.isEmpty() ? QString() : locations::shownPath(check.suggestion);
+    shown.suggestionPath = check.suggestion;
+    return shown;
 }
 
 } // namespace
@@ -710,13 +737,13 @@ void RealBackend::applyWhere(const Where &where)
                     : m_located                      ? locations::shownPath(m_layout.places.gameDirectory)
                                                      : QString();
     shown.proposed = locations::shownPath(locations::defaultFolder());
-    // --folder: shown for this run only, and not moved from here (T10).
+    // --folder: shown for this run only, and not moved from here.
     shown.temporary = !m_options.folder.isEmpty() && m_layout.source == Source::Folder;
     folder()->setWhere(shown);
     folder()->setFound(FolderState::Found{m_found.game || m_found.token, locations::shownPath(m_found.folder), m_found.version,
                                           m_found.token});
     // A move that waits for a disk, and a folder that is missing: shown, not
-    // only logged (fourth review F1-F3).
+    // only logged.
     FolderState::Pending pending;
     if (m_layout.pendingMove) {
         pending.pending = true;
@@ -847,7 +874,7 @@ void RealBackend::runInstall(bool thenPlay)
         // The build this install fetches is named by the patch service from
         // here on: newer than any answer asked before.
         const quint64 asked = observe();
-        // Where the settings say now, under the lock (T12).
+        // Where the settings say now, under the lock.
         bool moved = false;
         std::optional<launch::LaunchFailure> refused;
         std::optional<launch::InstallLock> held = lockCurrentPlaces(s.locations, s.given, launch::LockPurpose::Install,
@@ -911,7 +938,7 @@ void RealBackend::startVerify()
     const EngineSetup s = setup();
     postEngine([this, given = s](const CancelToken &token) {
         EngineSetup s = given;
-        // Where the settings say now (T12); a repair takes the lock itself
+        // Where the settings say now; a repair takes the lock itself
         // and makes nothing above the game directory.
         const locations::Layout now = locations::resolve(s.given, locations::NeedAll);
         if (now.chosen() && !samePlaces(s.locations, now.places)) {
@@ -990,7 +1017,7 @@ void RealBackend::startLaunchPrep()
         // Held from here to the end of the game, so nothing installs,
         // repairs or self-tests the folder under it and the options file
         // is written only while the game is not running; taken where the
-        // settings say now (T12).
+        // settings say now.
         bool moved = false;
         std::optional<launch::LaunchFailure> refused;
         auto lock = lockCurrentPlaces(s.locations, s.given, launch::LockPurpose::Play, QStringLiteral("tavern (window)"), moved, refused);
@@ -1120,7 +1147,7 @@ void RealBackend::stop()
         m_process->stop(m_options.stopGrace);
     } else if (m_foreignGamePid > 0) {
         // A game another Tavern started: its own session, so its group,
-        // through a reference to that one process (DRAFT-51). None: it has
+        // through a reference to that one process. None: it has
         // just ended, which the next look at the lock shows.
         auto ref = launch::ProcessRef::open(m_foreignGamePid, m_foreignGameStart);
         if (ref) {
@@ -1148,7 +1175,7 @@ void RealBackend::poll()
     const bool waiting = m_layout.pendingMove.has_value() || m_layout.missing;
     postFile([this, gameDir, followsSettings, shown, settingsPath, given, waiting] {
         // A folder another Tavern moved meanwhile (`tavern folder --move`):
-        // the settings name it now, and the window follows (T12).
+        // the settings name it now, and the window follows.
         std::optional<Where> where;
         if (followsSettings) {
             const locations::Saved saved = locations::readSaved(settingsPath);
@@ -1248,9 +1275,9 @@ void RealBackend::logIn()
     // The token is kept beside the game directory (tokenplace.h), so a login
     // before or during the first install ("You can log in while the
     // download runs") needs only the directory that will hold the game
-    // directory; the game directory itself is left to the installer
-    // (DRAFT-43), which links the token into it. Where the settings say now:
-    // a folder moved by another Tavern is not made again empty (T12).
+    // directory; the game directory itself is left to the installer, which
+    // links the token into it. Where the settings say now:
+    // a folder moved by another Tavern is not made again empty.
     followSettingsNow();
     QDir().mkpath(QFileInfo(QDir::cleanPath(QDir(m_locations.gameDirectory).absolutePath())).absolutePath());
     setLoginState(LoginState::LoggingIn);
@@ -1287,7 +1314,7 @@ void RealBackend::logOut()
     followSettingsNow();
     const QString gameDir = m_locations.gameDirectory;
     postFile([this, gameDir] {
-        // Only a login Tavern saved, in a directory it recognises (DRAFT-41).
+        // Only a login Tavern saved, in a directory it recognises.
         const auto user = game::currentGameUser();
         QString error = user ? QString() : user.failure().message;
         if (user) {
@@ -1350,20 +1377,7 @@ void RealBackend::checkFolder(const QString &path, FolderState::Purpose purpose)
             // A later look replaces an earlier one still on its way.
             if (number != m_folderCheck)
                 return;
-            FolderState::Check shown;
-            shown.candidate = locations::shownPath(check.asked);
-            shown.candidatePath = check.asked;
-            shown.realPath = check.real == check.asked ? QString() : locations::shownPath(check.real);
-            shown.finding = windowFinding(check.refusal);
-            shown.warning = windowFinding(check.warning);
-            shown.freeBytes = double(check.freeBytes);
-            shown.neededBytes = double(check.neededBytes);
-            shown.downloadBytes = double(check.downloadBytes);
-            shown.holdsGame = check.holdsGame;
-            shown.kept = check.kept;
-            shown.suggestion = check.suggestion.isEmpty() ? QString() : locations::shownPath(check.suggestion);
-            shown.suggestionPath = check.suggestion;
-            folder()->setCheck(shown, purpose);
+            folder()->setCheck(shownCheck(check), purpose);
         });
     });
 }
@@ -1387,7 +1401,7 @@ void RealBackend::keepEarlierInstall()
 void RealBackend::moveFolder(const QString &path)
 {
     // A folder given with --folder is this run's only; the saved one is not
-    // the one shown, and neither is moved from here (T10).
+    // the one shown, and neither is moved from here.
     if (!m_options.folder.isEmpty()) {
         folder()->setFailure(QStringLiteral("temporary-folder"),
                              QStringLiteral("this window was started with --folder %1, which is used for this run only; start Tavern "
@@ -1400,7 +1414,7 @@ void RealBackend::moveFolder(const QString &path)
 
 void RealBackend::cancelFolderMove()
 {
-    // Straight to the copy, which looks at it between its chunks (T26);
+    // Straight to the copy, which looks at it between its chunks;
     // the job's token too, for the steps around the copy.
     if (m_folderStop)
         m_folderStop->store(true);
@@ -1443,7 +1457,7 @@ void RealBackend::runFolderJob(const QString &chosen, bool keepFound, const QStr
     folder()->setMoving(true, false);
     const QString settingsPath = m_settingsPath;
     const locations::Overrides given = overrides();
-    // The folder shown and confirmed is the one moved (T10).
+    // The folder shown and confirmed is the one moved.
     const QString shown = m_layout.source == locations::Source::Folder ? m_layout.folder : QString();
     m_folderStop = std::make_shared<std::atomic<bool>>(false);
     const std::shared_ptr<std::atomic<bool>> stop = m_folderStop;
@@ -1451,11 +1465,16 @@ void RealBackend::runFolderJob(const QString &chosen, bool keepFound, const QStr
         QString kind, error, note, movedFrom;
         QStringList kept;
         bool moved = false;
+        // Starting over with a folder its check refused: said as any check
+        // is, with the new subfolder it suggests.
+        std::optional<locations::FolderCheck> refused;
         if (!chosen.isEmpty()) {
             const locations::ChoiceOutcome outcome = locations::chooseFolder(settingsPath, chosen, true, {}, {}, replace);
             if (!outcome.ok) {
                 kind = outcome.kind;
                 error = outcome.error;
+                if (replace && outcome.check.refusal != locations::Finding::None)
+                    refused = outcome.check;
             } else if (!outcome.error.isEmpty()) {
                 qInfo().noquote() << "folder:" << outcome.error;
             }
@@ -1503,8 +1522,10 @@ void RealBackend::runFolderJob(const QString &chosen, bool keepFound, const QStr
             }
         }
         const Where where = locate(given);
-        toWindow([this, kind, error, moved, note, kept, movedFrom, where] {
+        toWindow([this, kind, error, moved, note, kept, movedFrom, where, refused] {
             folder()->setMoving(false, false);
+            if (refused)
+                folder()->setCheck(shownCheck(*refused), FolderState::Purpose::Replace);
             if (!kind.isEmpty() && kind != QLatin1String("cancelled"))
                 folder()->setFailure(kind, error);
             if (moved)

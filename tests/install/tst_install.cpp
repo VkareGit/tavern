@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// The installer (src/install), tasks 25, 26 and 28, offline: two synthetic
+// The installer (src/install), offline: two synthetic
 // builds of a tiny fake game (tests/install/syntheticbuild.h) with added,
 // changed, removed, shared, dropped and unselected files, served by the
 // local test server of tests/net together with a fake Unity release API and
@@ -130,7 +130,7 @@ net::Settings quick()
     return settings;
 }
 
-// The doc-4 mapping, written again here so the test does not take the
+// The mapping of src/engine/installlayout.h, written again here so the test does not take the
 // installer's word for where a file goes.
 QString targetOf(const QByteArray &source)
 {
@@ -389,7 +389,7 @@ void checkNoRefetch(const World &world, const Mark &before, const Mark &between,
         QVERIFY2(!key.startsWith(QLatin1String("unknown")), qPrintable(label + u' ' + key));
 }
 
-// Every selected file of `build` is in `game` under its doc-4 target with
+// Every selected file of `build` is in `game` under its target with
 // the content the manifest names, and nothing dropped or unselected is.
 void checkBlizzardFiles(const QString &game, const SyntheticBuild &build)
 {
@@ -616,7 +616,7 @@ private slots:
     void killedInThePlayerPhaseLeavesNothingOnceFinished();
     void finishedRunsClearWhatEarlierRunsLeft();
     void aGameLeftRunningKeepsTheInstallOut();
-    // Task 67, review drafts 34 to 46.
+    // Dry runs, links, special files, the store's place and resuming.
     void aDryRunWritesNothing();
     void recoveryLeavesForeignTreesAlone();
     void linksInTheGameTreeAreNotFollowed();
@@ -628,7 +628,7 @@ private slots:
     void storeAndGameMustBeApart();
     void tokenChangesDuringAnUpdateAreKept();
     void aLoginDuringTheFirstInstallIsKept();
-    // Task 75, the second review's installer findings.
+    // The user's own changes during an update, and what the swap may touch.
     void myChangesDuringAPausedUpdateWin();
     void theSwitchProvesWhatItReplaces();
     void theRootKeepsItsModeAndAccessLists();
@@ -647,6 +647,10 @@ private slots:
     void aStateThatLostItsRowsIsRepairedAsRecorded();
     void anOldStyleSwitchWithItsStagedTreeIsResumed();
     void verifyWithoutRepairChangesNothing();
+    // Progress while files are checked.
+    void aCheckReportsItsProgressAtABoundedRate();
+    void aCheckStopsWhileItHashes();
+    void ctrlCStopsADeepCheckWhileItHashes();
 };
 
 void TestInstall::firstInstallMatchesTheManifest()
@@ -666,7 +670,7 @@ void TestInstall::firstInstallMatchesTheManifest()
     QVERIFY(inodeOf(world.game() + QStringLiteral("/Bin/Hearthstone_Data/sharedassets1.assets"))
             != inodeOf(world.game() + QStringLiteral("/Bin/Hearthstone_Data/sharedassets2.assets")));
 
-    // Tavern's parts (doc-4): the player with its modes, the stand-ins with
+    // Tavern's parts: the player with its modes, the stand-ins with
     // 0755, the dllmap block, client.config, the icon.
     for (std::size_t i = 0; i < unity::playerFiles.size(); ++i)
         QCOMPARE(readFile(world.game() + u'/' + QLatin1String(unity::playerFiles[i].target)).isEmpty(), false);
@@ -681,7 +685,7 @@ void TestInstall::firstInstallMatchesTheManifest()
     QCOMPARE(readFile(world.game() + QStringLiteral("/client.config")),
              QByteArray("Aurora.ClientCheck=false\nAurora.Env.Override=1\nAurora.Env=eu.actual.battle.net\nLocalization.Locale=enUS\n"));
     QCOMPARE(readFile(world.game() + QStringLiteral("/Bin/Hearthstone_Data/Resources/UnityPlayer.png")), pngBytes);
-    // The player's own check still passes with the changed config (draft 9).
+    // The player's own check still passes with the changed config.
     const auto marker = unity::readPlayerMarker(world.game());
     QVERIFY(marker.ok());
     QVERIFY(unity::checkInstalledPlayer(world.game(), *marker).ok());
@@ -1496,6 +1500,44 @@ void TestInstall::jsonProgressLines()
     const QJsonObject result = QJsonDocument::fromJson(verify.out.last().toUtf8()).object();
     QCOMPARE(result.value(QLatin1String("problems")).toArray().size(), 0);
     QCOMPARE(result.value(QLatin1String("fast")).toInt(), result.value(QLatin1String("checked")).toInt());
+
+    // A check reports its progress in the same style, phase
+    // "check" (files by size and time) and phase "hash" (files and bytes
+    // read), each ending at its total: --deep, and a repairing verify that
+    // reads a changed file and then downloads it again.
+    const auto checkProgress = [](const CommandRun &run, const QString &phase) {
+        bool whole = false;
+        QList<QJsonObject> found;
+        for (const QJsonObject &object : jsonLines(run.out, &whole))
+            if (object.value(QLatin1String("event")) == QLatin1String("progress") && object.value(QLatin1String("phase")) == phase) {
+                for (const char *field : {"files", "filesTotal", "bytes", "bytesTotal", "bytesReceived", "bytesPerSecond"})
+                    if (!object.contains(QLatin1String(field)))
+                        return QList<QJsonObject>{};
+                found.append(object);
+            }
+        return whole ? found : QList<QJsonObject>{};
+    };
+    const CommandRun deep = runTavern(cliArguments(world, QStringLiteral("verify")) << QStringLiteral("--deep") << QStringLiteral("--json"));
+    QCOMPARE(deep.exitCode, 0);
+    for (const QString &phase : {QStringLiteral("check"), QStringLiteral("hash")}) {
+        const QList<QJsonObject> ticks = checkProgress(deep, phase);
+        QVERIFY2(!ticks.isEmpty(), qPrintable(phase));
+        QCOMPARE(ticks.last().value(QLatin1String("files")).toInt(), ticks.last().value(QLatin1String("filesTotal")).toInt());
+        QCOMPARE(ticks.last().value(QLatin1String("bytes")).toDouble(), ticks.last().value(QLatin1String("bytesTotal")).toDouble());
+    }
+    const QString damaged = world.game() + QStringLiteral("/Data/OSX/cards0.unity3d");
+    QByteArray bytes = readFile(damaged);
+    bytes[10] = char(bytes[10] ^ 0x55);
+    QVERIFY(QFile::remove(damaged));
+    QVERIFY(writeFile(damaged, bytes));
+    const CommandRun repair = runTavern(cliArguments(world, QStringLiteral("verify")) << QStringLiteral("--json"));
+    QCOMPARE(repair.exitCode, 0);
+    const QList<QJsonObject> read = checkProgress(repair, QStringLiteral("hash"));
+    QVERIFY(!read.isEmpty());
+    QCOMPARE(read.last().value(QLatin1String("files")).toInt(), 1);
+    QVERIFY(!checkProgress(repair, QStringLiteral("check")).isEmpty());
+    QVERIFY(QJsonDocument::fromJson(repair.out.last().toUtf8()).object().contains(QLatin1String("repair")));
+    checkInstalledBuild(world, world.first);
 }
 
 void TestInstall::ensurePlayerCanBeCancelled()
@@ -1710,8 +1752,8 @@ void TestInstall::finishedRunsClearWhatEarlierRunsLeft()
     const QString packageDir = world.side() + QStringLiteral("/cache/unity-player/") + QLatin1String(unityVersion);
     // What an earlier run of transaction `transaction` left beside the
     // game: its record first, as the installer writes it, and the record
-    // in the cache the installer made for that install (third review T8:
-    // the cache is the install's only with it).
+    // in the cache the installer made for that install (the cache is the
+    // install's only with it).
     const QString cacheRecord = world.side() + QStringLiteral("/cache/install-id");
     const QString installId = readInstallState(world.game())->value().installId;
     QVERIFY(!installId.isEmpty());
@@ -2160,7 +2202,7 @@ void TestInstall::tokenChangesDuringAnUpdateAreKept()
     // the last decision. Login and logout go through the token's place
     // (src/game/tokenplace.h), as the login code does.
     // Made-up logins of this process's user: only those are replaced or
-    // removed (third review T19, the check logout makes).
+    // removed (the check logout makes).
     const auto loginOf = [](const char *text) {
         const auto user = game::currentGameUser();
         auto token = game::tokenFromCallback(QByteArray("blizzard-hearthstone://localhost:0/?ST=") + text);
@@ -2317,7 +2359,7 @@ QByteArray aclBytes(quint32 user, quint16 userPerm, quint16 maskPerm)
 
 void TestInstall::myChangesDuringAPausedUpdateWin()
 {
-    // Second review R1: files the installer does not manage (mine, the
+    // Files the installer does not manage (mine, the
     // game's own) that change while an update is half done. The live tree
     // wins over the copy carried earlier: a replaced file keeps its new
     // bytes, a deleted file or directory stays deleted, a new one is there.
@@ -2363,7 +2405,7 @@ void TestInstall::myChangesDuringAPausedUpdateWin()
 
 void TestInstall::theSwitchProvesWhatItReplaces()
 {
-    // Second review R2. The game directory is moved away during an update
+    // The game directory is moved away during an update
     // and another directory takes its name: the switch must not exchange it
     // and delete it as the replaced tree.
     {
@@ -2425,7 +2467,7 @@ void TestInstall::theSwitchProvesWhatItReplaces()
 
 void TestInstall::theRootKeepsItsModeAndAccessLists()
 {
-    // Second review R7: the game directory's own mode and POSIX access
+    // The game directory's own mode and POSIX access
     // lists survive an update (the staged tree takes the root's place), and
     // a file of mine under .tavern is not discarded with the old tree.
     World world;
@@ -2463,7 +2505,7 @@ void TestInstall::theRootKeepsItsModeAndAccessLists()
 
 void TestInstall::removalsInTheStagedTreeDoNotFollowLinks()
 {
-    // Second review R8: a staged file that must go is removed through the
+    // A staged file that must go is removed through the
     // staged tree's handle; a link planted in place of one of its
     // directories is not followed into another tree.
     World world;
@@ -2498,7 +2540,7 @@ void TestInstall::removalsInTheStagedTreeDoNotFollowLinks()
 
 void TestInstall::aDamagedSharedFileIsFetchedAgain()
 {
-    // Second review R10: a file hard-linked between the live and the staged
+    // A file hard-linked between the live and the staged
     // tree is damaged while the update waits. Its journal line is no proof
     // now: it is fetched again in the same run instead of being copied
     // onto itself, and the update finishes.
@@ -2523,7 +2565,7 @@ void TestInstall::aDamagedSharedFileIsFetchedAgain()
 
 void TestInstall::anOldStyleInterruptedSwitchIsRolledBack()
 {
-    // Second review R12: an older Tavern wrote no transaction record. Its
+    // An older Tavern wrote no transaction record. Its
     // fallback switch stopped between the renames leaves the game directory
     // missing and the complete previous install in previous/, which is
     // moved back; a tree there that is not a whole install is left alone
@@ -2558,7 +2600,7 @@ void TestInstall::anOldStyleInterruptedSwitchIsRolledBack()
 
 void TestInstall::aPartialStateThatLostItsRowsIsDamage()
 {
-    // Second review R14: a partial install (--only) whose state lost every
+    // A partial install (--only) whose state lost every
     // row of the game's files is no sound install with nothing to check; a
     // selection that matched nothing when it was planned still is one.
     World world;
@@ -2609,7 +2651,7 @@ void TestInstall::aPartialStateThatLostItsRowsIsDamage()
 
 void TestInstall::aDamagedClientConfigIsRepairedKeepingMyLines()
 {
-    // Second review R15, the installer's side: an EU install whose
+    // The installer's side: an EU install whose
     // client.config holds only an unreachable Aurora.Env and a line of mine.
     // verify finds it, install is not "up to date" with it, and both write
     // Tavern's entries again and keep my line.
@@ -2644,7 +2686,7 @@ void TestInstall::aDamagedClientConfigIsRepairedKeepingMyLines()
 
 void TestInstall::cancellingStopsTheMetadataRequests()
 {
-    // Second review R17: a cancel (the window closing) ends the install's
+    // A cancel (the window closing) ends the install's
     // and verify's metadata requests at once: the versions table, a config,
     // the archive indexes, each one answered by a server that never answers.
     struct Case {
@@ -2708,7 +2750,7 @@ void TestInstall::cancellingStopsTheMetadataRequests()
 
 void TestInstall::theKillTestDriverEmptiesOnlyItsOwnDirectory()
 {
-    // Second review R9: the kill test's driver, run by hand with --work
+    // The kill test's driver, run by hand with --work
     // naming a directory of mine, must leave it as it is; a new directory it
     // makes carries its marker.
     const QString driver = QStringLiteral(TAVERN_BUILD_ROOT "/tests/killtest/tavern-kill-test");
@@ -2742,7 +2784,7 @@ void TestInstall::theKillTestDriverEmptiesOnlyItsOwnDirectory()
     const QString fresh = scratch.filePath(QStringLiteral("fresh/work"));
     runDriver(fresh);
     QVERIFY(QFileInfo(fresh + QStringLiteral("/.tavern-workdir")).isFile());
-    // Third review T9: the driver keeps to the scripts' allowed places
+    // The driver keeps to the scripts' allowed places
     // (build/ and the temporary directory). A marked directory elsewhere is
     // still not its own: here the temporary directory is another one.
     const QString marked = scratch.filePath(QStringLiteral("marked"));
@@ -2765,7 +2807,7 @@ void TestInstall::theKillTestDriverEmptiesOnlyItsOwnDirectory()
 
 void TestInstall::myFilesUnderTavernAndPluginsAreReconciled()
 {
-    // Third review T7: files of mine under .tavern and in the stand-ins'
+    // Files of mine under .tavern and in the stand-ins'
     // directory are mine like any other. An edit, a deletion and an
     // addition there while an update waits, or while it runs, all survive
     // the switch; Tavern's own files there are still Tavern's.
@@ -2818,7 +2860,7 @@ void TestInstall::myFilesUnderTavernAndPluginsAreReconciled()
 
 void TestInstall::theSwitchPublishesOnlyTheTreeItStaged()
 {
-    // Third review T8: the staged tree is moved away just before the
+    // The staged tree is moved away just before the
     // switch and another directory takes its name. The switch publishes the
     // tree the install staged or nothing: never the stranger, and the
     // installed game stays as it is. With the exchange and with the
@@ -2848,7 +2890,7 @@ void TestInstall::theSwitchPublishesOnlyTheTreeItStaged()
 
 void TestInstall::aCacheOfMineBesideTheGameIsLeftAlone()
 {
-    // Third review T8: a directory of mine named cache in the side
+    // A directory of mine named cache in the side
     // directory, made while an update waits, is not taken for the Unity
     // package's cache of the recorded transaction: nothing in it is
     // deleted.
@@ -2873,7 +2915,7 @@ void TestInstall::aCacheOfMineBesideTheGameIsLeftAlone()
 
 void TestInstall::theStagedTreeIsPrivateFromItsFirstEntry()
 {
-    // Third review T25: the staged tree holds links to the live files from
+    // The staged tree holds links to the live files from
     // its first entries; while it is built it is closed to everyone but me,
     // and it takes the game directory's own access only at the switch.
     World world;
@@ -2936,7 +2978,7 @@ void dropGameRows(QJsonObject &state)
 
 void TestInstall::aLegacyEmptySelectionIsSound()
 {
-    // Third review T22: a selection that matched nothing, recorded by a
+    // A selection that matched nothing, recorded by a
     // Tavern from before "selectedFiles", is a sound install, whatever the
     // settings of the check are.
     World world;
@@ -2958,7 +3000,7 @@ void TestInstall::aLegacyEmptySelectionIsSound()
 
 void TestInstall::aStateThatLostItsRowsIsRepairedAsRecorded()
 {
-    // Third review T22: a partial install (--only) whose state lost the
+    // A partial install (--only) whose state lost the
     // rows of the game's files, checked and repaired with my current
     // settings (the whole game) while the patch service names a newer
     // build: the repair restores what the state records, its selection
@@ -3002,7 +3044,7 @@ void TestInstall::aStateThatLostItsRowsIsRepairedAsRecorded()
 
 void TestInstall::anOldStyleSwitchWithItsStagedTreeIsResumed()
 {
-    // Second review R12, the rest (third review): a Tavern from before the
+    // A Tavern from before the
     // transaction record stopped between the two renames of its fallback
     // switch, which leaves the previous install in previous/ and the staged
     // tree, complete with its staging marker, in next/. The previous
@@ -3042,7 +3084,7 @@ void TestInstall::anOldStyleSwitchWithItsStagedTreeIsResumed()
 
 void TestInstall::verifyWithoutRepairChangesNothing()
 {
-    // Third review T27: tavern verify --no-repair promises to change
+    // Tavern verify --no-repair promises to change
     // nothing. With a saved login whose link in the game directory went
     // missing, it reports the link and does not put it back, and it does
     // not wait for the token lock another Tavern holds.
@@ -3077,6 +3119,190 @@ void TestInstall::verifyWithoutRepairChangesNothing()
     QCOMPARE(snapshotOf(games), before);
     QVERIFY2(out.contains(QStringLiteral("token")), qPrintable(out));
     QCOMPARE(process.exitCode(), 1);
+}
+
+namespace {
+
+// A game directory with a state of its own and nothing else:
+// `count` files of `size` bytes under Data/. Small files hold real bytes and
+// their real MD5. Sparse ones are holes, read as zeros at memory speed, so
+// gigabytes cost no disk yet take seconds to hash; their recorded MD5 is
+// not theirs, which only a check allowed to finish would notice.
+void makeCheckTree(const QString &game, int count, qint64 size, bool sparse)
+{
+    InstallState state;
+    state.generation = 1;
+    state.transaction = QStringLiteral("check-tree");
+    state.product = QStringLiteral("hsb");
+    state.region = QStringLiteral("eu");
+    state.locale = QStringLiteral("enUS");
+    state.version = QStringLiteral("1.0.0.100");
+    state.buildId = 100;
+    state.selectedFiles = count;
+    QVERIFY(QDir().mkpath(game + QStringLiteral("/Data")));
+    for (int i = 0; i < count; ++i) {
+        const QString path = QStringLiteral("Data/file%1.bin").arg(i, 4, 10, QLatin1Char('0'));
+        QFile file(game + u'/' + path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        Md5 md5{};
+        if (sparse) {
+            QVERIFY(file.resize(size));
+        } else {
+            const QByteArray bytes = QByteArray(size, char('a' + i % 26)) + QByteArray::number(i);
+            QCOMPARE(file.write(bytes), qint64(bytes.size()));
+            md5 = *md5FromHex(md5Hex(bytes));
+        }
+        file.close();
+        const FileStat stat = statPath(file.fileName());
+        state.files.append(StateFile{path, stat.size, md5, stat.mtimeNs, stat.mode, FileOrigin::Blizzard});
+    }
+    QVERIFY(writeInstallState(game, state).ok());
+}
+
+constexpr qint64 sparseFileBytes = qint64(2) << 30;
+
+} // namespace
+
+void TestInstall::aCheckReportsItsProgressAtABoundedRate()
+{
+    // A deep check of 3 000 files reports the files compared by size and
+    // time, then the files and bytes read, each from 0 to its total and
+    // never backwards, on the thread that called it, and not per file: at
+    // most a start, an end and one a interval per phase.
+    QTemporaryDir root;
+    const QString game = root.filePath(QStringLiteral("games/hs"));
+    constexpr int files = 3000;
+    makeCheckTree(game, files, 4096, false);
+    VerifySettings settings;
+    settings.install.gameDir = game;
+    settings.install.storeRoot = root.filePath(QStringLiteral("store"));
+    settings.deep = true;
+    settings.repair = false;
+    QList<InstallEvent> check, hash;
+    bool elsewhere = false;
+    settings.install.onEvent = [&](const InstallEvent &event) {
+        elsewhere = elsewhere || QThread::currentThread() != QCoreApplication::instance()->thread();
+        if (event.tick && event.phase == InstallPhase::Check)
+            check.append(event);
+        if (event.tick && event.phase == InstallPhase::Hash)
+            hash.append(event);
+    };
+    QElapsedTimer clock;
+    clock.start();
+    const VerifyOutcome outcome = verifyGame(settings);
+    const qint64 took = clock.elapsed();
+    QVERIFY2(outcome.ok(), qPrintable(outcome.error.message));
+    QVERIFY(outcome.report->problems.isEmpty());
+    QCOMPARE(outcome.report->hashed, qint64(files));
+    QVERIFY(!elsewhere);
+    QVERIFY(check.size() >= 2 && hash.size() >= 2);
+    QCOMPARE(check.front().filesDone, 0);
+    QCOMPARE(check.back().filesDone, qint64(files));
+    QCOMPARE(hash.back().filesDone, qint64(files));
+    QCOMPARE(hash.back().bytesDone, qint64(outcome.report->hashedBytes));
+    for (const QList<InstallEvent> *phase : {&check, &hash})
+        for (qsizetype i = 0; i < phase->size(); ++i) {
+            const InstallEvent &event = phase->at(i);
+            QCOMPARE(event.filesTotal, qint64(files));
+            QVERIFY(event.filesDone <= event.filesTotal && event.bytesDone <= event.bytesTotal);
+            if (i > 0)
+                QVERIFY(event.filesDone >= phase->at(i - 1).filesDone && event.bytesDone >= phase->at(i - 1).bytesDone);
+        }
+    for (const InstallEvent &event : std::as_const(hash))
+        QCOMPARE(event.bytesTotal, qint64(outcome.report->hashedBytes));
+    const qint64 bound = 4 + took / settings.install.checkProgressIntervalMs + 2;
+    QVERIFY2(check.size() + hash.size() <= bound,
+             qPrintable(QStringLiteral("%1 ticks in %2 ms").arg(check.size() + hash.size()).arg(took)));
+}
+
+void TestInstall::aCheckStopsWhileItHashes()
+{
+    // A cancel that arrives while the bytes are read (here at the first
+    // report with bytes done) stops the check at once: no report reaches
+    // the end, the outcome says cancelled, and it took far less than
+    // reading 16 GiB would.
+    QTemporaryDir root;
+    const QString game = root.filePath(QStringLiteral("games/hs"));
+    makeCheckTree(game, 8, sparseFileBytes, true);
+    CancelToken token;
+    VerifySettings settings;
+    settings.install.gameDir = game;
+    settings.install.storeRoot = root.filePath(QStringLiteral("store"));
+    settings.install.cancel = &token;
+    settings.deep = true;
+    settings.repair = false;
+    QList<InstallEvent> hash;
+    settings.install.onEvent = [&](const InstallEvent &event) {
+        if (!event.tick || event.phase != InstallPhase::Hash)
+            return;
+        hash.append(event);
+        if (event.bytesDone > 0)
+            token.cancel();
+    };
+    QElapsedTimer clock;
+    clock.start();
+    const VerifyOutcome outcome = verifyGame(settings);
+    const qint64 took = clock.elapsed();
+    QVERIFY(!outcome.ok());
+    QVERIFY(outcome.cancelled);
+    QVERIFY(token.cancelled());
+    QVERIFY(!hash.isEmpty() && hash.back().bytesDone > 0);
+    for (const InstallEvent &event : std::as_const(hash))
+        QVERIFY2(event.bytesDone < event.bytesTotal && event.filesDone < event.filesTotal, "the check was not stopped in the middle");
+    QVERIFY2(took < 3000, qPrintable(QStringLiteral("the stop took %1 ms").arg(took)));
+}
+
+void TestInstall::ctrlCStopsADeepCheckWhileItHashes()
+{
+    // tavern verify --deep (which repairs, so it holds the lock) gets Ctrl+C
+    // while it reads the files: it stops with 130 and the stop's object,
+    // every line it printed is a whole JSON object, no progress line
+    // reached the end, nothing in the directory changed and the lock is
+    // gone. The servers are a closed port, so a stop that failed could not
+    // reach Blizzard's.
+    QTemporaryDir root;
+    const QString game = root.filePath(QStringLiteral("games/hs"));
+    makeCheckTree(game, 8, sparseFileBytes, true);
+    const QStringList before = treeOf(game);
+    const QByteArray stateBefore = readFile(statePath(game));
+    QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
+    const QString home = root.filePath(QStringLiteral("home"));
+    QVERIFY(QDir().mkpath(home));
+    environment.insert(QStringLiteral("HOME"), home);
+    environment.insert(QStringLiteral("XDG_CONFIG_HOME"), home + QStringLiteral("/.config"));
+    environment.insert(QStringLiteral("XDG_DATA_HOME"), home + QStringLiteral("/.local/share"));
+    environment.insert(QStringLiteral("XDG_STATE_HOME"), home + QStringLiteral("/.local/state"));
+    environment.insert(QStringLiteral("XDG_CACHE_HOME"), home + QStringLiteral("/.cache"));
+    const QStringList arguments{QStringLiteral("verify"),     QStringLiteral("--game-dir"), game,
+                                QStringLiteral("--store"),    root.filePath(QStringLiteral("store")),
+                                QStringLiteral("--patch-url"), QStringLiteral("http://127.0.0.1:9/"),
+                                QStringLiteral("--cdn-url"),  QStringLiteral("http://127.0.0.1:9/"),
+                                QStringLiteral("--deep"),     QStringLiteral("--json")};
+    const CommandRun stopped = runTavern(arguments, environment, [](const QString &line) {
+        const QJsonObject object = QJsonDocument::fromJson(line.toUtf8()).object();
+        return object.value(QLatin1String("phase")) == QLatin1String("hash") && object.value(QLatin1String("bytes")).toDouble() > 0;
+    });
+    QCOMPARE(stopped.crashed, false);
+    QCOMPARE(stopped.exitCode, 130);
+    bool whole = false;
+    const QList<QJsonObject> lines = jsonLines(stopped.out, &whole);
+    QVERIFY2(whole, qPrintable(stopped.out.join(u'\n')));
+    bool hashing = false;
+    for (const QJsonObject &line : lines) {
+        QVERIFY(line.value(QLatin1String("event")) != QLatin1String("result"));
+        if (line.value(QLatin1String("event")) == QLatin1String("progress") && line.value(QLatin1String("phase")) == QLatin1String("hash")) {
+            hashing = true;
+            QVERIFY(line.value(QLatin1String("bytes")).toDouble() < line.value(QLatin1String("bytesTotal")).toDouble());
+        }
+    }
+    QVERIFY(hashing);
+    const QList<QJsonObject> errors = jsonLines(stopped.err.split(u'\n', Qt::SkipEmptyParts), &whole);
+    QVERIFY2(whole && errors.size() == 1, qPrintable(stopped.err));
+    QCOMPARE(errors.front().value(QLatin1String("kind")).toString(), QStringLiteral("cancelled"));
+    QCOMPARE(errors.front().value(QLatin1String("cancelled")).toBool(), true);
+    QCOMPARE(treeOf(game), before);
+    QCOMPARE(readFile(statePath(game)), stateBefore);
+    QVERIFY(!QFileInfo::exists(root.filePath(QStringLiteral("games/.hs.tavern"))));
 }
 
 QTEST_GUILESS_MAIN(TestInstall)

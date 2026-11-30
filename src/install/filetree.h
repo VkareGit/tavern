@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
-// The file system steps the install transaction is made of (task 25), each
+// The file system steps the install transaction is made of, each
 // one either complete or not done at all, so the transaction can stop
 // between any two of them:
 //
@@ -14,8 +14,8 @@
 //   - the staged tree replaces the live one with one renameat2(2)
 //     RENAME_EXCHANGE of the two directories (exchangeDirectories).
 //
-// Measured on a btrfs disk with the 13 GB reference install (5 407
-// files, 106 directories; python script in the task 25 report): hard-linking
+// Measured on a btrfs disk with the 13 GB reference install (5 407 files,
+// 106 directories; a Python script timing each step): hard-linking
 // the whole tree 78 ms and 2.8 MB of metadata, fsync of every directory
 // 0.3 s, RENAME_EXCHANGE 0.3 ms, deleting the replaced tree 64 ms; writing
 // 192 MB of changed files as new inodes 0.73 s and +192 MB. A reflink copy of
@@ -30,6 +30,7 @@
 #include <QtGlobal>
 
 #include <atomic>
+#include <functional>
 #include <optional>
 #include <vector>
 
@@ -96,19 +97,40 @@ Status renameNoReplace(const QString &from, const QString &to);
 // own choice (a directory it named): its parent is opened as given.
 Status removeTree(const QString &path);
 // Deletes `relative` below the directory `root` names, its parent resolved
-// beneath `root` without links or mount points (second review R8): for a
+// beneath `root` without links or mount points: for a
 // path inside a tree someone else may have changed, such as the staged
 // tree or the game directory.
 Status removeTree(const QString &root, const QString &relative);
 
-// The MD5 of a file's bytes, read in pieces.
-Result<Md5> md5OfFile(const QString &path, const std::atomic<bool> *stop = nullptr);
+// The MD5 of a file's bytes, read in pieces of 1 MiB. `read`, when given,
+// grows by each piece's size as it is read (one relaxed atomic add a
+// piece), so another thread can watch a large file's progress.
+Result<Md5> md5OfFile(const QString &path, const std::atomic<bool> *stop = nullptr, std::atomic<quint64> *read = nullptr);
+
+// Progress of md5OfFiles: files finished (read to the end, or failed) and
+// bytes read so far, across all threads.
+struct HashProgress {
+    qint64 filesDone = 0;
+    quint64 bytesDone = 0;
+};
+
+// What md5OfFiles reports, and how often. The reports come on the calling
+// thread, never on a hashing thread: one as soon as the threads have
+// started, then at most one every `intervalMs` (the waiting loop wakes
+// every 5 ms, so 0 still means at most about 200 a second), and a last one
+// with the final counts when nothing stopped the run. The number of files
+// does not change the rate.
+struct HashReporting {
+    std::function<void(const HashProgress &)> onProgress;
+    qint64 intervalMs = 50;
+};
 
 // The MD5 of many files on `threads` threads (0: one per core, at most 8),
 // while the calling thread keeps its Qt event loop turning, so a Ctrl+C
 // (CancelToken) stops it within a moment. A file that cannot be read gets
 // nullopt. Cancelled when the token fired.
-Result<std::vector<std::optional<Md5>>> md5OfFiles(const QStringList &paths, const CancelToken *cancel, int threads = 0);
+Result<std::vector<std::optional<Md5>>> md5OfFiles(const QStringList &paths, const CancelToken *cancel, int threads = 0,
+                                                   const HashReporting &reporting = {});
 
 // Every entry under `root`, relative, parents before children, without
 // following symbolic links: directories, regular files, links and others.

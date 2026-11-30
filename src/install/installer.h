@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
-// Installing, updating and repairing a game directory as one transaction
-// (task 25), the work behind `tavern install` (task 26) and `tavern verify`
-// (task 28). Written from cards doc-2, doc-3, doc-4 (through installplan.h
-// and installlayout.h), doc-5 (the Unity player, src/unity), doc-6 and
-// decision 9 (the stand-ins, standins.h), doc-8 (client.config, src/game)
-// and the measurements in filetree.h.
+// Installing, updating and repairing a game directory as one transaction,
+// the work behind `tavern install` and `tavern verify`. Written from
+// installplan.h and installlayout.h (the files and their places), src/unity
+// (the Unity player), src/launch/standins.h (the stand-ins; no Blizzard file
+// is changed), src/game (client.config) and the measurements in filetree.h;
+// the sources of each are named there.
 //
 // The transaction. Next to the game directory G (the user's choice, say
 // ~/Games/Hearthstone) Tavern keeps a side directory S = <parent>/.<name>.tavern:
@@ -18,7 +18,7 @@
 //                 in S: the game's name, its install id, the transaction id
 //                 and the identity (device, inode) of the tree it replaces;
 //                 written before anything else of the transaction, removed
-//                 after its clean-up (task 67, review draft 35)
+//                 after its clean-up
 //   S/next/       the staged tree of the version being assembled; its
 //                 .tavern/staging.json names the build and the transaction,
 //                 so an interrupted run of the same build resumes where it
@@ -26,17 +26,16 @@
 //                 so it never exists without its marker; made 0700, so the
 //                 links to the live files it holds are reachable by no one
 //                 else until the switch gives its root G's own mode and
-//                 access lists (third review T25); the run holds a handle on
+//                 access lists; the run holds a handle on
 //                 it from then on, and the switch publishes only that tree
-//                 (third review T8)
 //   S/previous/   only between the two renames of the fallback below
 //   S/discard-<transaction>/  a tree being deleted (set aside first, so a
 //                 deletion killed half way leaves a name bound to its
 //                 transaction)
 //   S/cache/      the Unity package while it downloads (ensurePlayer); made
 //                 0700 by the installer with S/cache/install-id, the record's
-//                 install id, the one proof that it is the install's (third
-//                 review T8); an empty one is anyone's to remove
+//                 install id, the one proof that it is the install's; an
+//                 empty one is anyone's to remove
 //
 // Everything in S and the switch itself go through handles on the parent
 // and on S (src/engine/dirhandle.h): no step follows a symbolic link or
@@ -44,9 +43,9 @@
 // lives the login token, <parent>/.<name>.tavern-token, with <G>/token a
 // link to it in every launchable tree (src/game/tokenplace.h): a login or a
 // logout during an install acts on that one file and the swap cannot undo
-// it (drafts 37, 43).
+// it.
 //
-// 0. Before anything is staged, the live tree is checked (drafts 36, 42):
+// 0. Before anything is staged, the live tree is checked:
 //    every entry must be a directory, a regular file or a link on G's own
 //    file system, and no link may stand where Tavern writes (a planned
 //    file's directory, one of its parts); otherwise the run stops having
@@ -56,7 +55,7 @@
 //      - S/next already holds it (resume) and the staged tree's journal
 //        (.tavern/placed.log: device, inode, size, time and MD5 of every
 //        file placed with proven bytes) still describes it, or its bytes
-//        hash to its content key (draft 44);
+//        hash to its content key;
 //      - G holds it at the same path, proven by the state's size and time
 //        (installstate.h) or by hashing it: hard-linked into S/next;
 //      - another path of S/next or G holds the same content: copied (a
@@ -88,14 +87,13 @@
 //    it is now, is written into S/next/.tavern/install.json; every
 //    directory of S/next is flushed.
 //    Right before the switch (after step 4, still under the lock) the live
-//    tree is read again and wins over what was carried from it (second
-//    review R1): every entry Tavern does not manage (not planned, not in the
+//    tree is read again and wins over what was carried from it: every entry Tavern does not manage (not planned, not in the
 //    old state, not one of its parts or the files it writes, each by its
 //    exact path: nothing under .tavern or among the stand-ins is Tavern's
-//    for its place alone, third review T7) that was
+//    for its place alone) that was
 //    replaced or added since is carried again, and what was deleted since
 //    is deleted from S/next; the root's own mode and access lists go onto
-//    S/next's root, which takes G's place (R7). Only what changed is flushed
+//    S/next's root, which takes G's place. Only what changed is flushed
 //    again.
 // 5. The switch: renameat2(G, S/next, RENAME_EXCHANGE), one atomic step; S/next
 //    then holds the old tree and is deleted, which frees the inodes only it
@@ -104,12 +102,11 @@
 //    but a login's token). A file system without RENAME_EXCHANGE gets two
 //    renames (G to S/previous, S/next to G); an interruption between them
 //    is rolled back on the next run. The tree switched out must be the one
-//    the record says the transaction replaces, by its identity (second
-//    review R2): G is checked before the switch and the displaced tree after
+//    the record says the transaction replaces, by its identity: G is checked before the switch and the displaced tree after
 //    it (a directory that took G's name meanwhile is exchanged or renamed
 //    back and the run fails), and only that tree is deleted. The tree
 //    switched in must be the staged one, by the identity of the handle the
-//    run made or proved it through (third review T8): S/next is checked
+//    run made or proved it through: S/next is checked
 //    before each rename and G after it, and a rename that moved another
 //    tree is undone.
 // 6. The store is pruned to the new build's metadata: no game content stays.
@@ -118,7 +115,7 @@
 //    when the run found the directory up to date; the replaced tree; the
 //    discard- and incoming- trees named after it; S/cache as recovery or
 //    ensurePlayer left it; the record), and anything else is left there
-//    with a line saying so (second review R2); then the lock is released,
+//    with a line saying so; then the lock is released,
 //    which removes S when it is empty.
 //    Every run that ends with success leaves nothing beside G but the
 //    token's file; a run that fails or is killed leaves only what the next
@@ -134,7 +131,7 @@
 //
 // Recovery at the start of every run, with the lock held, acts only on what
 // the record proves is its transaction's and otherwise stops with an error
-// naming what it found (draft 35): G missing and S/previous the replaced
+// naming what it found: G missing and S/previous the replaced
 // tree means the fallback stopped between its renames (rename it back);
 // G/.tavern/staging.json of the recorded transaction means the switch
 // happened and the cleanup did not (delete the marker and S/next, the
@@ -143,13 +140,13 @@
 // discard-/incoming- trees of the recorded transaction are deleted. Anything
 // in S without a record, of another game or another transaction, or a name
 // Tavern does not use, is left as it is. One case without a record is
-// recovered (second review R12): a Tavern from before the record stopped
+// recovered: a Tavern from before the record stopped
 // between the fallback's two renames, so G is missing and S/previous holds
 // a whole install (its state parses and every file it lists is there with
 // its size); it is renamed back to G, which deletes nothing. When S/previous
 // is not such a tree, the run stops and says to move it back by hand. When
 // S/next is left beside it with a staging marker (the staged tree of that
-// switch; the third review's rest of R12), a record naming that marker's
+// switch), a record naming that marker's
 // transaction and the install just moved back is written, and the run goes
 // on as for any recorded transaction: it resumes S/next for the same build
 // or discards it; S/next without a marker stops the run, named.
@@ -157,15 +154,14 @@
 // The install makes G's parent when it is missing (a first install into a
 // new folder); the lock makes nothing above S (src/launch/installlock.h).
 //
-// The store and the game must stay apart (draft 34): the store may not be
+// The store and the game must stay apart: the store may not be
 // the game directory, its parent or a directory holding them, nor lie inside
 // G or S; neither may be "/" or the home directory or one above it.
 //
 // "Already up to date" (no transaction) needs the state's build, every file
 // with its recorded size, time and mode, and the launch check
 // (src/launch/preflight.h) finding the directory launchable: the same
-// definition of a sound install that tavern verify reports and repairs
-// (drafts 39, 46).
+// definition of a sound install that tavern verify reports and repairs.
 //
 // Everything blocks, spinning local event loops for the network (fetch.h),
 // so it needs a QCoreApplication and runs in the thread that owns it.
@@ -198,12 +194,17 @@ enum class InstallPhase : quint8 {
     Parts,
     Commit,
     Done,
+    // Only in progress ticks: the files of an install compared by
+    // their recorded size and time, and files read to compare their bytes
+    // with their checksums. Lines about these steps keep phase Stage.
+    Check,
+    Hash,
 };
 
 QString nameOf(InstallPhase phase);
 
 // What the installer tells its caller as it goes: a line for each step, and
-// progress ticks while it downloads.
+// progress ticks while it downloads or checks files.
 struct InstallEvent {
     InstallPhase phase = InstallPhase::Resolve;
     // A human line; empty for a progress tick.
@@ -211,6 +212,11 @@ struct InstallEvent {
     bool tick = false;
     // Phase Fetch: objects and content bytes of this run's download, and
     // body bytes received (every attempt). Phase Player: package bytes.
+    // Phase Check: files compared of the files to compare (no bytes).
+    // Phase Hash: files and bytes read of the files and bytes to read
+    // (bytesReceived is bytesDone). A check reports at the start, at most
+    // every InstallSettings::checkProgressIntervalMs, and at its end, from
+    // the thread that called installGame or verifyGame.
     qint64 filesDone = 0;
     qint64 filesTotal = 0;
     qint64 bytesDone = 0;
@@ -251,6 +257,9 @@ struct InstallSettings {
     bool lockHeld = false;
     const CancelToken *cancel = nullptr;
     std::function<void(const InstallEvent &)> onEvent;
+    // The shortest time between two progress ticks of phases Check and Hash
+    // (a few dozen a second at most, however many files).
+    qint64 checkProgressIntervalMs = 50;
     // Failure injection: called at each named point of the transaction; an
     // error stops the run there, as a crash or a failing disk would (the
     // command line turns TAVERN_CRASH_AT=<point> into SIGKILL). The points:
@@ -337,7 +346,7 @@ struct VerifySettings {
     // rules on its rows, installstate.h): then the files to check are the
     // recorded build's plan for the recorded selection, and a state from
     // before "selectedFiles" that lists no file of the game is sound when
-    // that plan selects nothing (third review T22). The settings' own are
+    // that plan selects nothing. The settings' own are
     // used only when there is no readable state at all.
     InstallSettings install;
     // Hash every file instead of trusting an unchanged size and time.
@@ -347,7 +356,7 @@ struct VerifySettings {
     // holds the game directory's lock (purpose Repair), so it is refused
     // while the game runs from the directory; without it nothing is locked
     // (the check only reads, and the directory is a complete tree at every
-    // moment), and the launch check only inspects (third review T27: a
+    // moment), and the launch check only inspects (a
     // missing token link is reported as the problem "token-link", not put
     // back, and the token lock is not taken).
     bool repair = true;

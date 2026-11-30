@@ -2,17 +2,17 @@
 #pragma once
 
 // Where a game directory stands, for `tavern status` and the window's start
-// and Play (task 36): what is installed (from the install state alone, no
+// and Play: what is installed (from the install state alone, no
 // network), whether the login token is there, whether something holds the
 // game directory's lock, and, unless offline, which build Blizzard's patch
 // service names for the region now. Written from installstate.h (the state
-// file), card doc-2 facts 1 and 2 (the versions table: one row per region,
-// its build config is the build) and src/launch/installlock.h.
+// file), the versions table (https://wowdev.wiki/TACT#HTTP_URLs: one row per
+// region, its build config is the build) and src/launch/installlock.h.
 //
 // The version check asks for one small table (a few hundred bytes) and
 // nothing else, so it is quick; with no network it fails as a value and the
 // local part of the report is still there, which is how an installed game
-// stays playable offline (task 36, criterion 3).
+// stays playable offline.
 //
 // An update is due when the patch service's build config differs from the
 // installed one, or when the region or language asked for differs from the
@@ -67,8 +67,8 @@ struct GameStatusReport {
     // the check failed (versionError says why).
     std::optional<VersionRecord> available;
     std::optional<Error> versionError;
-    // Whether the version check went only to https hosts (networksource.h,
-    // task 67): false when a plain-http patch service was given, so the
+    // Whether the version check went only to https hosts (networksource.h):
+    // false when a plain-http patch service was given, so the
     // build it names is not proven to be Blizzard's.
     bool patchServiceAuthenticated = false;
 

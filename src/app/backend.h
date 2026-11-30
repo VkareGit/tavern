@@ -1,35 +1,36 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
-// The seam between the window and the engine (decision 3: the engine does all
+// The seam between the window and the engine (the engine does all
 // the work, the window only shows its state and asks it to act).
 //
 // Backend holds what the window shows and decides which actions make sense
 // in that state; a subclass connects it to whatever does the work:
-// RealBackend runs the engine's functions (install, verify, status, launch;
-// tasks 25-36), FakeBackend plays a script for the tests and screenshots.
+// RealBackend runs the engine's functions (install, verify, status,
+// launch), FakeBackend plays a script for the tests and screenshots.
 //
 // Assumptions about the engine, to be checked when the real backend is
 // written; each is the smallest thing the window needs:
 //  - It can tell, without the network, whether a game is installed and which
-//    version (the install state file of task 25), and later whether the
+//    version (the installer's state file), and later whether the
 //    servers publish a newer one. Until it knows, the state is Unknown.
 //  - Install and update are one command that brings the install to the
 //    newest version; it reports bytes and files done and total, and a speed.
 //    Totals may be 0 while it is still planning.
 //  - Verify reports the same kind of progress and ends Installed (repaired)
-//    or with a Damaged error.
+//    or with a Damaged error; while it checks the files the progress counts
+//    files (and bytes while it reads them), its stage says which.
 //  - Cancelling an install or a verify is safe at any moment and leaves the
-//    previous install as it was (task 25, criterion 2), so the window may
+//    previous install as it was (the installer's transaction), so the window may
 //    cancel without asking.
-//  - Login happens in a window of its own (task 35); the backend only says
+//  - Login happens in a window of its own; the backend only says
 //    LoggingIn until it ends, and can cancel it.
-//  - The game's start and end are observable (task 32): Starting until its
+//  - The game's start and end are observable: Starting until its
 //    process is up, Running while it is, Stopping after a stop request.
 //  - A failure arrives as one of the ErrorKinds with a message in English
 //    naming what failed (a host, a path, a version). The kind decides what
 //    the window advises; the message is shown as it is.
-//  - Settings (task 39) are read when the backend starts: the backend calls
+//  - Settings are read when the backend starts: the backend calls
 //    settings()->load() with what it read, the 15 game locales and, when the
 //    file exists but cannot be read, why. Every accepted change is written
 //    through writeSettings(), which must replace the file atomically and
@@ -37,7 +38,7 @@
 //
 // RealBackend (realbackend.h) is the subclass that does the work, through
 // the same functions the commands call; FakeBackend plays scripts.
-//  - The Tavern folder (task 70) is known when the backend starts, or chosen
+//  - The Tavern folder is known when the backend starts, or chosen
 //    on the first run before anything else; until then, and while it is
 //    being moved, no action is allowed (the window shows the first-run page
 //    or the move's progress). A move is allowed only while nothing else
@@ -79,17 +80,20 @@ class Backend : public QObject {
     Q_PROPERTY(double fraction READ fraction NOTIFY progressChanged)
     // Whole seconds at the current speed, or -1 when there is no speed.
     Q_PROPERTY(double secondsLeft READ secondsLeft NOTIFY progressChanged)
+    // What the progress counts: a download, or a check of the
+    // files, first by size and time (files only), then by their bytes.
+    Q_PROPERTY(ProgressStage progressStage READ progressStage NOTIFY progressChanged)
 
     Q_PROPERTY(ErrorKind errorKind READ errorKind NOTIFY errorChanged)
     Q_PROPERTY(QString errorMessage READ errorMessage NOTIFY errorChanged)
 
     Q_PROPERTY(tavern::app::Settings *settings READ settings CONSTANT)
-    // The Tavern folder (task 70): the first-run page and the settings
+    // The Tavern folder: the first-run page and the settings
     // page's "Game folder" section. While no folder is chosen, or while it
     // moves, no action is allowed.
     Q_PROPERTY(tavern::app::FolderState *folder READ folder CONSTANT)
 
-    // The login seam (task 35). loginAvailable is false while Tavern has no
+    // The login seam. loginAvailable is false while Tavern has no
     // way to log in (the placeholder); the window then explains instead of
     // pretending a login failed. loginComponent is the QML item the window
     // loads into its login slot while the state is LoggingIn (empty: none),
@@ -133,6 +137,8 @@ public:
     // so the window can say which one it is about to do.
     enum class Action { None, LogIn, Install, Update, Play, Stop, Cancel, Verify, LogOut };
     Q_ENUM(Action)
+    enum class ProgressStage { Transfer, Checking, Hashing };
+    Q_ENUM(ProgressStage)
 
     struct Progress {
         qint64 bytesDone = 0;
@@ -140,6 +146,7 @@ public:
         qint64 filesDone = 0;
         qint64 filesTotal = 0;
         qint64 bytesPerSecond = 0;
+        ProgressStage stage = ProgressStage::Transfer;
         bool operator==(const Progress &) const = default;
     };
 
@@ -157,6 +164,7 @@ public:
     double filesDone() const { return double(m_progress.filesDone); }
     double filesTotal() const { return double(m_progress.filesTotal); }
     double bytesPerSecond() const { return double(m_progress.bytesPerSecond); }
+    ProgressStage progressStage() const { return m_progress.stage; }
     double fraction() const;
     double secondsLeft() const;
     ErrorKind errorKind() const { return m_errorKind; }

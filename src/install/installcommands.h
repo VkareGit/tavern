@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
-// `tavern install` and `tavern verify`, the installer's two commands
-// (tasks 26 and 28). They live here, not in the engine's command line,
+// `tavern install` and `tavern verify`, the installer's two commands. They
+// live here, not in the engine's command line,
 // because they link the download layer, the Unity player installer and the
 // game files; src/cli/main.cpp hands them to runCommandLine.
 //
 // Written from no outside source: the commands, their options and their
-// output are the project's own design (tasks 26 and 28), in the shape of the
+// output are the project's own design, in the shape of the
 // engine's commands (src/engine/commandline.h); what they do is installer.h
 // and gamestatus.h, and Ctrl+C reaches them by Qt's pattern for Unix signals
 // (https://doc.qt.io/qt-6/unix-signals.html) with signal-safety(7) for the
@@ -20,8 +20,8 @@
 //   tavern status  [--game-dir DIR] [--region R] [--locale L] [--offline] [--json]
 //
 // The program fills in --game-dir and --store from the Tavern folder when
-// they are not given, and refuses when no folder is chosen yet (task 70,
-// src/locations/foldercommands.h), so here they always arrive; called
+// they are not given, and refuses when no folder is chosen yet
+// (src/locations/foldercommands.h), so here they always arrive; called
 // without the program's step, a missing --game-dir is still an error.
 //       What is installed (from the install state, no network), the token,
 //       the lock, and the build the patch service names now (gamestatus.h).
@@ -38,8 +38,13 @@
 //
 // Output: text lines as it goes, or with --json one JSON object per line,
 // each with an "event" field ("phase", "progress", and last "result").
-// Progress (at most one line a second in text) gives files, bytes and the
-// download speed.
+// Progress (at most one line a second in text, four in --json; the first of
+// each phase and the last of a download or a check always) gives files,
+// bytes and the download speed. A check of the files reports the
+// same way: phase "check" while files are compared by size and time (files
+// of filesTotal, no bytes), phase "hash" while they are read and hashed
+// (files and bytes, and the reading speed); verify, verify --deep, its
+// repair and the hashing steps of an install alike.
 //
 // Both take the game directory's lock (src/launch/installlock.h; verify only
 // when it may repair), so they are refused while the game runs from the
@@ -50,7 +55,7 @@
 //
 // Exit status: 0 done; 1 failed (or, verify --no-repair, a problem found);
 // 130 stopped on request by Ctrl+C (SIGINT) or SIGTERM, for install,
-// verify and status alike (task 61): every request is cancelled through
+// verify and status alike: every request is cancelled through
 // the command's cancel token, the transaction stops cleanly, the game
 // directory is as it was and the next run continues where this one
 // stopped. The message on standard error says so ("stopped on request

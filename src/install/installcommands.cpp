@@ -87,7 +87,7 @@ std::optional<Options> parseOptions(const CommandContext &context, QLatin1String
 // command (canceltoken.h). SA_RESETHAND puts the default action back as the
 // first signal is delivered, so a second one while the first is being
 // handled ends the process the default way, which the transaction is built
-// to survive (the kill test, task 27).
+// to survive (the kill test).
 
 int signalPipe[2] = {-1, -1};
 
@@ -203,8 +203,15 @@ public:
             return;
         }
         const qint64 now = m_clock.elapsed();
-        const bool finished = event.bytesTotal > 0 && event.bytesDone >= event.bytesTotal && event.filesDone >= event.filesTotal;
-        if (!finished && now - m_lastPrint < (m_context.json ? 250 : 1000))
+        // A check counts files only while it compares sizes and
+        // times; its last tick, like a download's, is always shown.
+        const bool checking = event.phase == InstallPhase::Check || event.phase == InstallPhase::Hash;
+        const bool finished = event.bytesTotal > 0 ? event.bytesDone >= event.bytesTotal && event.filesDone >= event.filesTotal
+                                                   : checking && event.filesTotal > 0 && event.filesDone >= event.filesTotal;
+        // In text, a check that has done nothing yet is not worth a line.
+        if (!m_context.json && checking && event.filesDone == 0 && event.bytesDone == 0)
+            return;
+        if (!finished && event.phase == m_lastPhase && now - m_lastPrint < (m_context.json ? 250 : 1000))
             return;
         const qint64 received = event.phase == InstallPhase::Fetch ? event.bytesReceived : event.bytesDone;
         if (m_lastPhase != event.phase) {
@@ -232,6 +239,11 @@ public:
         }
         if (event.phase == InstallPhase::Fetch)
             m_context.out << "fetch: " << event.filesDone << '/' << event.filesTotal << " objects, " << humanBytes(double(event.bytesDone))
+                          << " of " << humanBytes(double(event.bytesTotal)) << ", " << humanBytes(speed) << "/s\n";
+        else if (event.phase == InstallPhase::Check)
+            m_context.out << "check: " << event.filesDone << '/' << event.filesTotal << " files by size and time\n";
+        else if (event.phase == InstallPhase::Hash)
+            m_context.out << "hash: " << event.filesDone << '/' << event.filesTotal << " files, " << humanBytes(double(event.bytesDone))
                           << " of " << humanBytes(double(event.bytesTotal)) << ", " << humanBytes(speed) << "/s\n";
         else
             m_context.out << nameOf(event.phase) << ": " << humanBytes(double(event.bytesDone)) << " of "
