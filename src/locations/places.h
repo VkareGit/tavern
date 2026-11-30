@@ -33,7 +33,13 @@
 // that is unset or not an absolute path counts as unset.
 //
 //   the settings file        $XDG_CONFIG_HOME/tavern/settings.json
-//   the proposed folder      $XDG_DATA_HOME/tavern
+//   the proposed folder      ~/Games/Tavern, a visible folder in the home
+//                            directory's Games folder (foldercheck.h
+//                            proposedFolder takes Tavern-2, ... when that
+//                            name is someone else's)
+//   an earlier install       $XDG_DATA_HOME/tavern, which earlier versions
+//                            proposed; still looked into and kept where it
+//                            is when found (resolver.h findEarlierInstall)
 //   before the folder, the store $XDG_CACHE_HOME/tavern/store (found and moved
 //                            into the folder when an older install is kept)
 
@@ -57,8 +63,11 @@ struct Places {
 
 // $XDG_CONFIG_HOME/tavern/settings.json
 QString defaultSettingsPath();
-// $XDG_DATA_HOME/tavern: the folder the first run proposes.
-QString defaultFolder();
+// ~/Games: the folder the first run proposes the Tavern folder in.
+QString gamesFolder();
+// $XDG_DATA_HOME/tavern: where earlier versions kept things and what they
+// proposed; only looked into for an earlier install now.
+QString legacyFolder();
 // Where Tavern kept things before the Tavern folder existed:
 // $XDG_DATA_HOME/tavern/hearthstone and .../game-home, and the store in
 // $XDG_CACHE_HOME/tavern/store.

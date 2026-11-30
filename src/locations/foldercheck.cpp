@@ -124,6 +124,15 @@ qint64 freeBytesAt(const QString &path)
 
 namespace {
 
+// The room the check counts with: the disk's own (freeBytesAt), or the
+// amount a test declares for every disk (the header's testing aid).
+qint64 roomAt(const QString &where)
+{
+    bool number = false;
+    const qint64 declared = qEnvironmentVariable("TAVERN_TEST_FREE_BYTES").toLongLong(&number);
+    return number && declared >= 0 ? declared : freeBytesAt(where);
+}
+
 QString sideOf(const QString &gameDirectory)
 {
     const QFileInfo info(gameDirectory);
@@ -334,7 +343,7 @@ FolderCheck checkOne(const QString &path, const CheckContext &context)
     if (probed.refusal != Finding::None)
         return refuse(probed.refusal);
 
-    check.freeBytes = context.freeSpace ? context.freeSpace(where) : freeBytesAt(where);
+    check.freeBytes = context.freeSpace ? context.freeSpace(where) : roomAt(where);
     if (moving) {
         check.sameFileSystem = !context.currentFolder.isEmpty() && sameDevice(context.currentFolder, where)
                                // An empty folder that is a mount point is another file system.
@@ -351,19 +360,34 @@ FolderCheck checkOne(const QString &path, const CheckContext &context)
     return check;
 }
 
+// The names a new Tavern folder is given inside another: Tavern, then
+// Tavern-2, Tavern-3, ...
+constexpr int nameCount = 99;
+
+QString numberedName(const QString &parent, int number)
+{
+    const QString name = number == 1 ? QStringLiteral("Tavern") : QStringLiteral("Tavern-%1").arg(number);
+    return QDir::cleanPath(parent + QLatin1Char('/') + name);
+}
+
+// Whether `candidate` is free for a new Tavern folder: not there, or an
+// empty folder, or (a choice) a Tavern folder already; never a link.
+bool nameIsFree(const QString &candidate, bool moving)
+{
+    const FolderContents there = lookInto(candidate);
+    struct stat status{};
+    const bool link = ::lstat(native(candidate).constData(), &status) == 0 && S_ISLNK(status.st_mode);
+    return !there.exists || (!link && there.directory && (there.empty || (!moving && there.evidence())));
+}
+
 // The suggestion of the header: the first free name inside the folder
 // asked for, offered only when it passes the check itself.
 QString suggestionFor(const FolderCheck &check, const CheckContext &context)
 {
     const bool moving = context.purpose == CheckContext::Purpose::Move;
-    for (int number = 1; number <= 99; ++number) {
-        const QString name = number == 1 ? QStringLiteral("Tavern") : QStringLiteral("Tavern-%1").arg(number);
-        const QString candidate = QDir::cleanPath(check.asked + QLatin1Char('/') + name);
-        const FolderContents there = lookInto(candidate);
-        struct stat status{};
-        const bool link = ::lstat(native(candidate).constData(), &status) == 0 && S_ISLNK(status.st_mode);
-        const bool free = !there.exists || (!link && there.directory && (there.empty || (!moving && there.evidence())));
-        if (!free)
+    for (int number = 1; number <= nameCount; ++number) {
+        const QString candidate = numberedName(check.asked, number);
+        if (!nameIsFree(candidate, moving))
             continue;
         const FolderCheck again = checkOne(candidate, context);
         return again.ok() ? again.asked : QString();
@@ -384,6 +408,33 @@ FolderCheck checkFolder(const QString &path, const CheckContext &context)
     default: break;
     }
     return check;
+}
+
+QString proposedFolder()
+{
+    // A Games folder that is a link to another disk is proposed where it
+    // leads, as the check would refuse the path through the link
+    // (through-link) and name that place instead. The home directory itself
+    // may be reached through a link (/home -> /var/home); that one is kept.
+    const QString home = QDir::cleanPath(QDir::homePath());
+    const QString games = gamesFolder();
+    QString parent = games;
+    const QString real = realPathOf(games);
+    if (isSameOrBelow(games, home)) {
+        const QString expected = QDir::cleanPath(realPathOf(home) + games.mid(home.size()));
+        if (real != expected && real != games)
+            parent = real;
+    } else if (real != games) {
+        parent = real;
+    }
+    for (int number = 1; number <= nameCount; ++number) {
+        const QString candidate = numberedName(parent, number);
+        if (nameIsFree(candidate, false))
+            return candidate;
+    }
+    // Every name taken: the plain proposal, which the check then refuses
+    // with its own suggestion.
+    return numberedName(parent, 1);
 }
 
 } // namespace tavern::locations

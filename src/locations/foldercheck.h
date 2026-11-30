@@ -77,6 +77,12 @@
 // The probe is a directory ".tavern-probe-<random>" holding a file, a hard
 // link to it, a symbolic link and two directories that are exchanged; it is
 // removed again before the check answers.
+//
+// Testing aid: TAVERN_TEST_FREE_BYTES=<n> makes the check count with n free
+// bytes on every disk instead of asking statvfs, so the tests of folders
+// and moves (which start the tavern command as well) do not depend on the
+// room this machine has. A CheckContext's own freeSpace still comes first;
+// freeBytesAt always asks the disk.
 
 #include "places.h"
 
@@ -173,6 +179,14 @@ struct FolderCheck {
 };
 
 FolderCheck checkFolder(const QString &path, const CheckContext &context);
+
+// The folder the first run proposes: ~/Games/Tavern (places.h gamesFolder),
+// or the first of ~/Games/Tavern-2, Tavern-3, ... that is free, by the same
+// rule as the suggestion above, when that name is taken by something that
+// is not Tavern's. A Games folder that is a link is proposed where it
+// leads. Only names are looked at here; the proposal is then checked as
+// any choice is.
+QString proposedFolder();
 
 // The bytes of every regular file under `path` (not following links).
 qint64 treeBytes(const QString &path);

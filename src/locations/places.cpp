@@ -70,14 +70,19 @@ QString defaultSettingsPath()
     return xdgBase("XDG_CONFIG_HOME", ".config") + QStringLiteral("/tavern/settings.json");
 }
 
-QString defaultFolder()
+QString gamesFolder()
+{
+    return QDir::cleanPath(QDir::homePath() + QStringLiteral("/Games"));
+}
+
+QString legacyFolder()
 {
     return xdgBase("XDG_DATA_HOME", ".local/share") + QStringLiteral("/tavern");
 }
 
 Places legacyPlaces()
 {
-    const QString data = defaultFolder();
+    const QString data = legacyFolder();
     return Places{data + QLatin1Char('/') + QLatin1String(gameDirectoryName), data + QLatin1Char('/') + QLatin1String(gameHomeName),
                   xdgBase("XDG_CACHE_HOME", ".cache") + QStringLiteral("/tavern/store")};
 }

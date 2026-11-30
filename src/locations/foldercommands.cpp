@@ -228,8 +228,9 @@ int show(const CommandContext &context, const QString &settings)
     } else if (layout.source == Source::Custom) {
         out << "separate places, from " << layout.settingsPath << ":\n";
     } else if (layout.source == Source::NotChosen) {
-        out << "no Tavern folder is chosen yet; 'tavern folder --set DIR' chooses one (proposed: " << defaultFolder() << ")\n";
-        json.insert(QStringLiteral("proposed"), defaultFolder());
+        const QString proposed = proposedFolder();
+        out << "no Tavern folder is chosen yet; 'tavern folder --set DIR' chooses one (proposed: " << proposed << ")\n";
+        json.insert(QStringLiteral("proposed"), proposed);
     } else {
         return commandFailed(context, layout.problem,
                              QJsonObject{{QStringLiteral("kind"), layout.source == Source::Moving ? QStringLiteral("moving") : QStringLiteral("settings")}});

@@ -132,9 +132,14 @@ QString describe(const Picture &a, const Picture &b)
     return lines.join(u'\n');
 }
 
+// The room every disk has in these tests (foldercheck.h, the testing aid
+// TAVERN_TEST_FREE_BYTES): plenty, whatever this machine has free. The tests
+// of a full disk put in their own; one test reads the real room.
+constexpr qint64 declaredRoom = 1'000'000'000'000;
+
 // A fake user: HOME and the four XDG directories inside one temporary
 // directory, set for this process (the in-process checks) and handed to
-// every tavern command the test starts.
+// every tavern command the test starts, with the declared room.
 struct FakeUser {
     QTemporaryDir root;
     QHash<QByteArray, QByteArray> saved;
@@ -143,7 +148,8 @@ struct FakeUser {
     {
         if (!root.isValid())
             qFatal("no temporary directory");
-        for (const char *name : {"HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "TAVERN_CRASH_AT"})
+        for (const char *name : {"HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "TAVERN_CRASH_AT",
+                                 "TAVERN_TEST_FREE_BYTES"})
             saved.insert(name, qgetenv(name));
         QDir().mkpath(home());
         set(home(), config(), data(), cache(), state());
@@ -169,6 +175,7 @@ struct FakeUser {
         qputenv("XDG_CACHE_HOME", QFile::encodeName(k));
         qputenv("XDG_STATE_HOME", QFile::encodeName(s));
         qunsetenv("TAVERN_CRASH_AT");
+        qputenv("TAVERN_TEST_FREE_BYTES", QByteArray::number(declaredRoom));
     }
     QString path(const QString &relative) const { return root.path() + QLatin1Char('/') + relative; }
     QString home() const { return path("home"); }
@@ -182,7 +189,7 @@ struct FakeUser {
     QProcessEnvironment environment(const QString &crashAt = {}) const
     {
         QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
-        for (const char *name : {"HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"})
+        for (const char *name : {"HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "TAVERN_TEST_FREE_BYTES"})
             environment.insert(QLatin1String(name), qEnvironmentVariable(name));
         environment.remove(QStringLiteral("TAVERN_CRASH_AT"));
         if (!crashAt.isEmpty())
@@ -823,11 +830,14 @@ private slots:
             QVERIFY(check.ok());
             QCOMPARE(check.downloadBytes, downloadBytes);
         }
-        // The same refusal through `tavern folder --set` (the probe and
-        // the free space are the real ones there, so only where the disk
-        // does not decide).
-        if (setup != "no-links" && setup != "no-symlinks" && setup != "full" && setup != "nearly-full") {
-            const Run run = tavernRun(user, {"folder", "--set", path, "--json"});
+        // The same refusal through `tavern folder --set` (the probe is the
+        // real one there, so only where it does not decide; the room is
+        // declared to the command as well).
+        if (setup != "no-links" && setup != "no-symlinks") {
+            QHash<QString, QString> room;
+            if (context.freeSpace)
+                room.insert(QStringLiteral("TAVERN_TEST_FREE_BYTES"), QString::number(context.freeSpace(path)));
+            const Run run = tavernRun(user, {"folder", "--set", path, "--json"}, {}, 120000, room);
             QCOMPARE(run.exitCode, 1);
             QCOMPARE(jsonOf(run.err).value("kind").toString(), expected);
             QVERIFY(!QFileInfo::exists(user.settings()));
@@ -918,7 +928,7 @@ private slots:
     {
         FakeUser user;
         const Places legacy = legacyPlaces();
-        const QString folder = defaultFolder();
+        const QString folder = legacyFolder();
         makeFolder(user.path("seed"));
         // The layout before the Tavern folder: game and home in the data directory,
         // the store in the cache.
@@ -939,6 +949,8 @@ private slots:
         QVERIFY2(jsonOf(run.err).value("error").toString().contains("'tavern folder --set " + folder + "' keeps using it"), run.err.constData());
         run = tavernRun(user, {"folder", "--json"});
         QCOMPARE(run.json().value("found").toObject().value("version").toString(), QString("1.0.0.100"));
+        // The proposal is the visible folder, not the earlier place.
+        QCOMPARE(run.json().value("proposed").toString(), user.home() + "/Games/Tavern");
 
         run = tavernRun(user, {"folder", "--set", folder, "--json"});
         QCOMPARE(run.exitCode, 0);
@@ -962,6 +974,85 @@ private slots:
         run = tavernRun(user, {"folder", "--json"});
         QCOMPARE(run.json().value("chosen").toBool(), true);
         QVERIFY(!run.json().contains("found"));
+    }
+
+    // ---- the proposal of the first run ------------------------------------------------------
+
+    void theFirstRunProposesAVisibleFolder()
+    {
+        FakeUser user;
+        const QString games = user.home() + "/Games";
+        QCOMPARE(gamesFolder(), games);
+        QCOMPARE(proposedFolder(), games + "/Tavern");
+        Run run = tavernRun(user, {"folder", "--json"});
+        QCOMPARE(run.exitCode, 0);
+        QCOMPARE(run.json().value("chosen").toBool(true), false);
+        QCOMPARE(run.json().value("proposed").toString(), games + "/Tavern");
+        run = tavernRun(user, {"folder"});
+        QVERIFY2(run.out.contains(QString("(proposed: %1/Tavern)").arg(games).toUtf8()), run.out.constData());
+        // Not there yet, and neither is its parent: both are made when the
+        // folder is chosen.
+        QVERIFY(checkFolder(proposedFolder(), CheckContext{}).ok());
+        QVERIFY(!QFileInfo::exists(games));
+        run = tavernRun(user, {"folder", "--set", proposedFolder(), "--json"});
+        QVERIFY2(run.exitCode == 0, run.err.constData());
+        QVERIFY(QFileInfo(games + "/Tavern/" + markerName).isFile());
+        QCOMPARE(user.settingsObject().value("tavernFolder").toString(), games + "/Tavern");
+    }
+
+    void theProposalStepsAsideFromSomeoneElsesFolder()
+    {
+        FakeUser user;
+        const QString games = user.home() + "/Games";
+        // An empty folder and a Tavern folder are proposed as they are.
+        QVERIFY(QDir().mkpath(games + "/Tavern"));
+        QCOMPARE(proposedFolder(), games + "/Tavern");
+        makeFolder(games + "/Tavern");
+        QCOMPARE(proposedFolder(), games + "/Tavern");
+        QVERIFY(QDir(games + "/Tavern").removeRecursively());
+        // Someone else's folder, a file and a link take the name: the next
+        // free one is proposed, and the check takes it.
+        QVERIFY(writeFile(games + "/Tavern/notes.txt", "mine"));
+        QCOMPARE(proposedFolder(), games + "/Tavern-2");
+        QVERIFY(writeFile(games + "/Tavern-2", "a file"));
+        QVERIFY(::symlink("Tavern", QFile::encodeName(games + "/Tavern-3").constData()) == 0);
+        QCOMPARE(proposedFolder(), games + "/Tavern-4");
+        const FolderCheck check = checkFolder(proposedFolder(), CheckContext{});
+        QVERIFY2(check.ok(), qPrintable(nameOf(check.refusal)));
+        const Run run = tavernRun(user, {"folder", "--json"});
+        QCOMPARE(run.json().value("proposed").toString(), games + "/Tavern-4");
+        QCOMPARE(readFile(games + "/Tavern/notes.txt"), QByteArray("mine"));
+    }
+
+    void aLinkedGamesFolderIsProposedWhereItLeads()
+    {
+        FakeUser user;
+        QVERIFY(QDir().mkpath(user.path("disk/Games")));
+        QVERIFY(::symlink(QFile::encodeName(user.path("disk/Games")).constData(), QFile::encodeName(user.home() + "/Games").constData()) == 0);
+        QCOMPARE(proposedFolder(), user.path("disk/Games/Tavern"));
+        QVERIFY(checkFolder(proposedFolder(), CheckContext{}).ok());
+        // The plain path would be refused for the link.
+        QCOMPARE(checkFolder(user.home() + "/Games/Tavern", CheckContext{}).refusal, Finding::ThroughLink);
+    }
+
+    // The one test that asks the disk for its room: a sane number, and
+    // what the check counts with when no room is declared.
+    void theRealRoomIsASaneNumber()
+    {
+        FakeUser user;
+        qunsetenv("TAVERN_TEST_FREE_BYTES");
+        const qint64 free = freeBytesAt(user.home());
+        QVERIFY2(free >= 0 && free < (qint64(1) << 60), qPrintable(QString::number(free)));
+        const FolderCheck check = checkFolder(user.home() + "/Tavern", CheckContext{});
+        // Others write to the same disk meanwhile: near, not equal.
+        QVERIFY2(check.freeBytes >= 0 && check.freeBytes < (qint64(1) << 60), qPrintable(QString::number(check.freeBytes)));
+        QVERIFY2(qAbs(check.freeBytes - free) < 1'000'000'000, qPrintable(QStringLiteral("%1 %2").arg(free).arg(check.freeBytes)));
+        // A declared room is what the check counts with, and it decides.
+        qputenv("TAVERN_TEST_FREE_BYTES", "1000");
+        const FolderCheck full = checkFolder(user.home() + "/Tavern", CheckContext{});
+        QCOMPARE(full.freeBytes, qint64(1000));
+        QCOMPARE(full.refusal, Finding::NoRoom);
+        QCOMPARE(freeBytesAt(user.home()) >= 0, true);
     }
 
     void keepingAStoreAcrossDisksSurvivesKills_data()
@@ -990,21 +1081,21 @@ private slots:
             qputenv("XDG_CACHE_HOME", QFile::encodeName(cache.path()));
         const Places legacy = legacyPlaces();
         makeFolder(user.path("seed"));
-        QVERIFY(QDir().mkpath(defaultFolder()));
+        QVERIFY(QDir().mkpath(legacyFolder()));
         QVERIFY(QFile::rename(user.path("seed/hearthstone"), legacy.gameDirectory));
         QVERIFY(QDir().mkpath(QFileInfo(legacy.store).absolutePath()));
         QVERIFY(QProcess::execute("cp", {"-a", user.path("seed/store"), legacy.store}) == 0);
         const Picture store = pictureOf(legacy.store);
-        Run run = tavernRun(user, {"folder", "--set", defaultFolder(), "--json"}, point);
+        Run run = tavernRun(user, {"folder", "--set", legacyFolder(), "--json"}, point);
         QVERIFY2(run.killed, run.err.constData());
         // Any next start finishes it.
         run = tavernRun(user, {"folder", "--json"});
         QCOMPARE(run.exitCode, 0);
-        QCOMPARE(run.json().value("folder").toString(), defaultFolder());
-        QVERIFY2(pictureOf(defaultFolder() + "/store") == store, qPrintable(describe(store, pictureOf(defaultFolder() + "/store"))));
+        QCOMPARE(run.json().value("folder").toString(), legacyFolder());
+        QVERIFY2(pictureOf(legacyFolder() + "/store") == store, qPrintable(describe(store, pictureOf(legacyFolder() + "/store"))));
         QVERIFY(!QFileInfo::exists(legacy.store));
-        QVERIFY(!QFileInfo::exists(defaultFolder() + "/store.tavern-incoming"));
-        QVERIFY(QDir(defaultFolder()).entryList({".store.tavern-incoming-*"}, QDir::AllEntries | QDir::Hidden).isEmpty());
+        QVERIFY(!QFileInfo::exists(legacyFolder() + "/store.tavern-incoming"));
+        QVERIFY(QDir(legacyFolder()).entryList({".store.tavern-incoming-*"}, QDir::AllEntries | QDir::Hidden).isEmpty());
         QVERIFY(!user.settingsObject().contains("storeFrom"));
         QVERIFY(!user.settingsObject().contains("storeMove"));
         QCOMPARE(QDir(QFileInfo(user.settings()).absolutePath()).entryList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot),
@@ -1538,23 +1629,23 @@ private slots:
         qputenv("XDG_CACHE_HOME", QFile::encodeName(cache.path()));
         const Places legacy = legacyPlaces();
         makeFolder(user.path("seed"));
-        QVERIFY(QDir().mkpath(defaultFolder()));
+        QVERIFY(QDir().mkpath(legacyFolder()));
         QVERIFY(QFile::rename(user.path("seed/hearthstone"), legacy.gameDirectory));
         QVERIFY(QDir().mkpath(QFileInfo(legacy.store).absolutePath()));
         QVERIFY(QProcess::execute("cp", {"-a", user.path("seed/store"), legacy.store}) == 0);
         const Picture store = pictureOf(legacy.store);
         if (what == "incoming")
-            QVERIFY(writeFile(defaultFolder() + "/store.tavern-incoming/precious.txt", "someone's"));
+            QVERIFY(writeFile(legacyFolder() + "/store.tavern-incoming/precious.txt", "someone's"));
         else
-            QVERIFY(writeFile(defaultFolder() + "/store/tavern-store.json", R"({"format": 1, "other": true})"));
-        const Picture own = pictureOf(defaultFolder() + (what == "incoming" ? "/store.tavern-incoming" : "/store"));
-        const Run run = tavernRun(user, {"folder", "--set", defaultFolder(), "--json"});
+            QVERIFY(writeFile(legacyFolder() + "/store/tavern-store.json", R"({"format": 1, "other": true})"));
+        const Picture own = pictureOf(legacyFolder() + (what == "incoming" ? "/store.tavern-incoming" : "/store"));
+        const Run run = tavernRun(user, {"folder", "--set", legacyFolder(), "--json"});
         QCOMPARE(run.exitCode, 0);
         if (what == "incoming") {
-            QCOMPARE(pictureOf(defaultFolder() + "/store.tavern-incoming"), own);
-            QVERIFY2(pictureOf(defaultFolder() + "/store") == store, qPrintable(describe(store, pictureOf(defaultFolder() + "/store"))));
+            QCOMPARE(pictureOf(legacyFolder() + "/store.tavern-incoming"), own);
+            QVERIFY2(pictureOf(legacyFolder() + "/store") == store, qPrintable(describe(store, pictureOf(legacyFolder() + "/store"))));
         } else {
-            QCOMPARE(pictureOf(defaultFolder() + "/store"), own);
+            QCOMPARE(pictureOf(legacyFolder() + "/store"), own);
             QVERIFY2(pictureOf(legacy.store) == store, qPrintable(describe(store, pictureOf(legacy.store))));
             QVERIFY2(run.json().value("problem").toString().contains(legacy.store), run.out.constData());
         }
@@ -1635,7 +1726,11 @@ private slots:
         const QString target = user.path("new/Tavern");
         makeFolder(source);
         QVERIFY(QFile::setPermissions(source, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
-        QVERIFY(QProcess::execute("setfacl", {"-m", "u:65534:r", source + "/game-home/Library/Preferences/Blizzard/Hearthstone/options.txt"}) == 0);
+        // An ACL for another user (nobody, 65534): not possible without
+        // setfacl, on a file system without ACLs, or in a user namespace
+        // that has no such user mapped.
+        if (QProcess::execute("setfacl", {"-m", "u:65534:r", source + "/game-home/Library/Preferences/Blizzard/Hearthstone/options.txt"}) != 0)
+            QSKIP("an ACL for user 65534 cannot be set here (no setfacl, no ACLs on /dev/shm, or no such user in this namespace)");
         QVERIFY(QProcess::execute("setfacl", {"-d", "-m", "u:65534:rx", source + "/game-home/Library"}) == 0);
         // Chosen first: the check's probe changes the folder's own time.
         QVERIFY(chooseFolder(user.settings(), source, true).ok);
@@ -1652,7 +1747,8 @@ private slots:
         // A default ACL where the copy is made gives the copy nothing of its
         // own: its access is the source's.
         QVERIFY(QDir().mkpath(user.path("new")));
-        QVERIFY(QProcess::execute("setfacl", {"-d", "-m", "u:65534:rwx", user.path("new")}) == 0);
+        if (QProcess::execute("setfacl", {"-d", "-m", "u:65534:rwx", user.path("new")}) != 0)
+            QSKIP("the file system of the test folder keeps no POSIX ACLs (setfacl failed)");
         const Run run = tavernRun(user, {"folder", "--move", target, "--json"});
         QCOMPARE(run.exitCode, 0);
         QCOMPARE(run.json().value("copied").toBool(), true);
@@ -2364,7 +2460,7 @@ private slots:
             QSKIP("no C compiler for the system-call logger");
         FakeUser user;
         const Places legacy = legacyPlaces();
-        const QString folder = defaultFolder();
+        const QString folder = legacyFolder();
         makeFolder(user.path("seed"));
         QVERIFY(QDir().mkpath(folder));
         for (const char *name : {"hearthstone", "game-home", ".hearthstone.tavern-token"})
