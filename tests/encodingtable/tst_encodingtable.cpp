@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// The encoding table parser, checked against the recorded table and the
-// numbers an independent reader gives (tools/verify_fixture_formats.py
-// prints: "EN pages=433+285 MD5 OK;
-// CKeys=46320 EKeys=46320 ESpecs=6"), against every entry of the recorded
-// install manifest, and against small tables built here to reach each
+// The encoding table parser, checked against the table of every build under
+// test (tests/fixtures.h: the synthetic builds and any recording) and the
+// numbers in its expected.json, against the recorded table and the numbers
+// an independent reader gives (tools/verify_fixture_formats.py prints:
+// "EN pages=433+285 MD5 OK; CKeys=46320 EKeys=46320 ESpecs=6"), against
+// every entry of each build's install manifest, and against small tables
+// built here to reach each
 // refusal: header variants, sections past the end, page checksums, first
 // keys, key order, padding, records that cross a page, ESpec numbers.
 
@@ -18,7 +20,11 @@
 #include "tactconfig.h"
 
 using namespace tavern;
-using tavern::test::recordedFile;
+using tavern::test::BuildUnderTest;
+using tavern::test::buildExpected;
+using tavern::test::buildFileByRole;
+using tavern::test::buildsUnderTest;
+using tavern::test::recordedDirectory;
 
 namespace {
 
@@ -186,30 +192,29 @@ Table sampleTable()
     return table;
 }
 
-QByteArray decodedRecordedTable()
+// A build's encoding table or install manifest, decoded.
+QByteArray decoded(const QString &directory, const char *role)
 {
-    const auto build = parseBuildConfig(recordedFile(QStringLiteral("db9bf1be15b694c65a3d16cf89c85b75.buildconfig")));
+    const auto build = parseBuildConfig(buildFileByRole(directory, QStringLiteral("build config")));
     if (!build)
-        qFatal("the recorded build config does not parse");
-    const auto decoded = decodeBlte(recordedFile(QStringLiteral("6d15191971932deee40407ac0b0c0c56.encoding")),
-                                    BlteExpected{build->encoding.encodingKey, build->encoding.contentKey,
-                                                 build->encodingEncodedSize, build->encodingDecodedSize});
-    if (!decoded)
-        qFatal("the recorded encoding table does not decode: %s", qUtf8Printable(decoded.error().message));
-    return decoded->content;
+        qFatal("the build config of %s does not parse", qPrintable(directory));
+    const bool encoding = QByteArray(role) == "encoding table";
+    const auto object = decodeBlte(buildFileByRole(directory, QString::fromLatin1(role)),
+                                   encoding ? BlteExpected{build->encoding.encodingKey, build->encoding.contentKey,
+                                                           build->encodingEncodedSize, build->encodingDecodedSize}
+                                            : BlteExpected{*build->installEncodingKey, build->installContentKey,
+                                                           build->installEncodedSize, build->installDecodedSize});
+    if (!object)
+        qFatal("the %s of %s does not decode: %s", role, qPrintable(directory), qUtf8Printable(object.error().message));
+    return object->content;
 }
 
-QByteArray decodedRecordedManifest()
+void addBuildRows(bool withUpdate = true)
 {
-    const auto build = parseBuildConfig(recordedFile(QStringLiteral("db9bf1be15b694c65a3d16cf89c85b75.buildconfig")));
-    if (!build)
-        qFatal("the recorded build config does not parse");
-    const auto decoded = decodeBlte(recordedFile(QStringLiteral("5022101dc4f7e58e2593e40f0330c6dc.install")),
-                                    BlteExpected{*build->installEncodingKey, build->installContentKey,
-                                                 build->installEncodedSize, build->installDecodedSize});
-    if (!decoded)
-        qFatal("the recorded install manifest does not decode: %s", qUtf8Printable(decoded.error().message));
-    return decoded->content;
+    QTest::addColumn<QString>("directory");
+    for (const BuildUnderTest &build : buildsUnderTest())
+        if (withUpdate || build.name != QLatin1String("synthetic update"))
+            QTest::newRow(qPrintable(build.name)) << build.directory;
 }
 
 } // namespace
@@ -217,20 +222,85 @@ QByteArray decodedRecordedManifest()
 class TestEncodingTable : public QObject {
     Q_OBJECT
 
-private:
-    QByteArray m_recorded;
-
 private slots:
-    void initTestCase()
+    // Every build's table against the numbers in its expected.json.
+    void everyBuildsTable_data() { addBuildRows(); }
+
+    void everyBuildsTable()
     {
-        m_recorded = decodedRecordedTable();
-        QCOMPARE(m_recorded.size(), 2964085);
+        QFETCH(QString, directory);
+        const QByteArray data = decoded(directory, "encoding table");
+        const QJsonObject expected = buildExpected(directory).value(QLatin1String("encoding")).toObject();
+        const auto number = [&](const char *name) { return expected.value(QLatin1String(name)).toInteger(-1); };
+        const auto table = parseEncodingTable(data);
+        VERIFY_OK(table);
+        QCOMPARE(qint64(table->contentPageCount()), number("content_pages"));
+        QCOMPARE(qint64(table->encodedPageCount()), number("encoded_pages"));
+        QCOMPARE(qint64(table->contentPageSize()), 1024 * number("content_page_kib"));
+        QCOMPARE(qint64(table->encodedPageSize()), 1024 * number("encoded_page_kib"));
+        QCOMPARE(qint64(table->contentCount()), number("content_keys"));
+        QCOMPARE(qint64(table->encodedCount()), number("encoded_keys"));
+        QCOMPARE(qint64(table->especs().size()), number("especs"));
+        qsizetype dictionary = 0;
+        for (const QString &espec : table->especs())
+            dictionary += espec.size() + 1;
+        QCOMPARE(qint64(dictionary), number("espec_block_bytes"));
+        QCOMPARE(QString::fromLatin1(table->tableEspec()), expected.value(QLatin1String("file_espec")).toString());
+        // The section offsets follow from the counts.
+        QCOMPARE(22 + dictionary + qsizetype(table->contentPageCount()) * (32 + 4096) + qsizetype(table->encodedPageCount()) * (32 + 4096)
+                     + table->tableEspec().size(),
+                 data.size());
+        QCOMPARE(toHex(table->contentAt(0).contentKey), expected.value(QLatin1String("content_key_min")).toString());
+        QCOMPARE(toHex(table->contentAt(table->contentCount() - 1).contentKey), expected.value(QLatin1String("content_key_max")).toString());
+        QCOMPARE(toHex(table->encodedObjects().first().encodingKey), expected.value(QLatin1String("encoded_key_min")).toString());
+        QCOMPARE(toHex(table->encodedObjects().last().encodingKey), expected.value(QLatin1String("encoded_key_max")).toString());
+        qsizetype crossReferenced = 0;
+        qsizetype most = 0;
+        for (qsizetype i = 0; i < table->contentCount(); ++i) {
+            const EncodingContent content = table->contentAt(i);
+            most = std::max<qsizetype>(most, qsizetype(content.encodingKeys.size()));
+            crossReferenced += table->findEncoded(content.encodingKeys.front()).has_value();
+        }
+        QCOMPARE(qint64(most), number("most_encoding_keys_per_content"));
+        QCOMPARE(crossReferenced, table->contentCount());
+    }
+
+    // The install manifest's own keys, as the build config names them; its
+    // ESpec is its two sections (the header and tags compressed, the
+    // entries stored).
+    void installManifestEntry_data() { addBuildRows(); }
+
+    void installManifestEntry()
+    {
+        QFETCH(QString, directory);
+        const auto table = parseEncodingTable(decoded(directory, "encoding table"));
+        VERIFY_OK(table);
+        const auto build = parseBuildConfig(buildFileByRole(directory, QStringLiteral("build config")));
+        VERIFY_OK(build);
+        const auto content = table->findContent(build->installContentKey);
+        QVERIFY(content.has_value());
+        QCOMPARE(content->contentSize, build->installDecodedSize.value());
+        QCOMPARE(content->encodingKeys.size(), std::size_t(1));
+        QCOMPARE(content->encodingKeys.front(), build->installEncodingKey.value());
+        const auto object = table->findEncoded(content->encodingKeys.front());
+        QVERIFY(object.has_value());
+        QCOMPARE(object->encodedSize, build->installEncodedSize.value());
+        const qint64 entries = buildExpected(directory).value(QLatin1String("install")).toObject().value(QLatin1String("entries_start")).toInteger();
+        QCOMPARE(table->especs().at(qsizetype(object->especIndex)),
+                 QStringLiteral("b:{%1=z,%2=n}").arg(entries).arg(qint64(content->contentSize) - entries));
+        QVERIFY(!table->findContent(key("00000000000000000000000000000000")).has_value());
+        QVERIFY(!table->findContent(key("ffffffffffffffffffffffffffffffff")).has_value());
+        // An encoding key is not a content key.
+        QVERIFY(!table->findContent(build->installEncodingKey.value()).has_value());
     }
 
     // The measured numbers for the recorded table.
     void recordedTable()
     {
-        const auto table = parseEncodingTable(m_recorded);
+        TAVERN_REQUIRE_RECORDING();
+        const QByteArray recorded = decoded(recordedDirectory(), "encoding table");
+        QCOMPARE(recorded.size(), 2964085);
+        const auto table = parseEncodingTable(recorded);
         VERIFY_OK(table);
         QCOMPARE(table->contentPageCount(), 433u);
         QCOMPARE(table->encodedPageCount(), 285u);
@@ -249,7 +319,7 @@ private slots:
         // The section offsets follow from the counts:
         // 22 + 106 = 128, + 433 * 32 = 13 984, + 433 * 4096 = 1 787 552,
         // + 285 * 32 = 1 796 672, + 285 * 4096 = 2 964 032, + 53 = the end.
-        QCOMPARE(22 + 106 + 433 * 32 + 433 * 4096 + 285 * 32 + 285 * 4096 + 53, m_recorded.size());
+        QCOMPARE(22 + 106 + 433 * 32 + 433 * 4096 + 285 * 32 + 285 * 4096 + 53, recorded.size());
 
         // The extreme keys, in record order.
         QCOMPARE(toHex(table->contentAt(0).contentKey), QStringLiteral("00003470fb6909d5859dbbb0208c6bf0"));
@@ -274,7 +344,8 @@ private slots:
     // recording name them.
     void recordedInstallManifestEntry()
     {
-        const auto table = parseEncodingTable(m_recorded);
+        TAVERN_REQUIRE_RECORDING();
+        const auto table = parseEncodingTable(decoded(recordedDirectory(), "encoding table"));
         VERIFY_OK(table);
         const auto content = table->findContent(key("fb2177ba7265ff0a4b351d6c3956c509"));
         QVERIFY(content.has_value());
@@ -293,13 +364,17 @@ private slots:
 
     // Acceptance criterion 2: the lookup works for every entry of the
     // install manifest, with the size the manifest gives.
+    void everyManifestEntryResolves_data() { addBuildRows(); }
+
     void everyManifestEntryResolves()
     {
-        const auto table = parseEncodingTable(m_recorded);
+        QFETCH(QString, directory);
+        const auto table = parseEncodingTable(decoded(directory, "encoding table"));
         VERIFY_OK(table);
-        const auto manifest = parseInstallManifest(decodedRecordedManifest());
+        const auto manifest = parseInstallManifest(decoded(directory, "install manifest"));
         VERIFY_OK(manifest);
-        QCOMPARE(manifest->entries().size(), 47342);
+        const qsizetype entries = qsizetype(buildExpected(directory).value(QLatin1String("install")).toObject().value(QLatin1String("entries")).toInteger());
+        QCOMPARE(manifest->entries().size(), entries);
         QElapsedTimer timer;
         timer.start();
         qsizetype found = 0;
@@ -312,11 +387,11 @@ private slots:
             sameSize += content->contentSize == entry.size;
         }
         const qint64 elapsed = timer.nsecsElapsed();
-        QCOMPARE(found, 47342);
-        QCOMPARE(sameSize, 47342);
-        qInfo("47342 lookups in %.2f ms", double(elapsed) / 1e6);
-        // A binary search over 46 320 records; a linear scan would take
-        // seconds, this takes well under one.
+        QCOMPARE(found, entries);
+        QCOMPARE(sameSize, entries);
+        qInfo("%lld lookups in %.2f ms", static_cast<long long>(entries), double(elapsed) / 1e6);
+        // A binary search (46 320 records in the recorded build); a linear
+        // scan would take seconds, this takes well under one.
         QVERIFY(elapsed < 1'000'000'000);
     }
 
@@ -477,10 +552,13 @@ private slots:
     }
 
     // Every prefix and a spread of single-byte changes of the sample table,
-    // and a spread of prefixes and changes of the recorded one: each is a
-    // value or an error, never a crash (the sanitizer stage runs this too).
+    // and a spread of prefixes and changes of each build's: each is a value
+    // or an error, never a crash (the sanitizer stage runs this too).
+    void truncatedAndCorrupted_data() { addBuildRows(false); }
+
     void truncatedAndCorrupted()
     {
+        QFETCH(QString, directory);
         const QByteArray sample = sampleTable().bytes();
         for (qsizetype length = 0; length < sample.size(); ++length) {
             // Cutting into the table ESpec still leaves a valid table.
@@ -499,13 +577,17 @@ private slots:
         }
         QVERIFY(refused > 0);
 
-        // Each of these parses the whole 3 MB table, so a few are enough;
-        // the sample above covers every byte.
-        const qsizetype step = m_recorded.size() / 16;
-        for (qsizetype length = 0; length < m_recorded.size() - 53; length += step)
-            QVERIFY(!parseEncodingTable(QByteArrayView(m_recorded).first(length)).ok());
-        for (qsizetype i = 0; i < m_recorded.size() - 53; i += step) {
-            QByteArray copy = m_recorded;
+        // Each of these parses the whole table (3 MB for the recorded build),
+        // so a few are enough; the sample above covers every byte.
+        const QByteArray whole = decoded(directory, "encoding table");
+        const auto parsed = parseEncodingTable(whole);
+        VERIFY_OK(parsed);
+        const qsizetype pages = whole.size() - parsed->tableEspec().size();
+        const qsizetype step = whole.size() / 16;
+        for (qsizetype length = 0; length < pages; length += step)
+            QVERIFY(!parseEncodingTable(QByteArrayView(whole).first(length)).ok());
+        for (qsizetype i = 0; i < pages; i += step) {
+            QByteArray copy = whole;
             copy[i] = static_cast<char>(copy.at(i) ^ 0x40);
             QVERIFY(!parseEncodingTable(copy).ok());
         }

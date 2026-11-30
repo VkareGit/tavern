@@ -2,12 +2,15 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Serve a recorded build as if it were Blizzard's patch service and CDN.
 
-    tools/fake_patch_service.py --fixture fixtures/ngdp/37.0.2.256589.255790-eu \\
+    tools/fake_patch_service.py --fixture build/recordings/37.0.2.256589.255790-eu \\
         [--version 37.0.3.999999.255790 --build-id 999999] [--file-index] \\
         [--port 0] [--port-file FILE]
 
 For trying bin/watch-game-version and bin/record-fixtures without the
-network. It answers on 127.0.0.1:
+network. FIXTURE is a directory in the layout bin/record-fixtures writes: a
+recording (build/recordings, not part of the repository) or a synthetic
+build written by tavern-synthetic-build (tests/synthetictool), which is
+there on every checkout. It answers on 127.0.0.1:
 
   /hsb/versions, /hsb/cdns     the build's recorded tables; with --version and
                                --build-id every row's VersionsName and BuildId
@@ -21,9 +24,10 @@ network. It answers on 127.0.0.1:
   /<path>/data/xx/yy/<key>.index
                                a recorded archive index
 
-and 404 for anything else. The recording holds no loose-object index (the
+and 404 for anything else. A recording holds no loose-object index (the
 CDN config's file-index is 1.5 MB of Blizzard's bytes and is not recorded),
-so a client asking for it gets 404. With --file-index the service writes one
+so a client asking for it gets 404; a synthetic build written with
+--with-file-index holds its own, served under its name. With --file-index the service writes one
 itself: a loose-object index listing the recorded loose objects at their
 recorded lengths (the layout of src/engine/fileindex.h),
 served under its own name, and a CDN config that names it instead of

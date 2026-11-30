@@ -15,7 +15,8 @@
 //       The one real-network smoke check: the two recorded archive indexes
 //       (74 KB) and the three recorded sample objects (2.1 MB) from
 //       Blizzard's CDN through NetworkSource and ContentFetcher, each
-//       compared with the content key in fixtures/.../index.json. It also
+//       compared with the content key in the recording's index.json
+//       (tests/fixtures.h; it needs that recording). It also
 //       prints every CDN request's attempts and its body's speed from the
 //       first byte, against the speed floor (net/request.h), so a
 //       floor that cut a working line would show as a retry here.
@@ -286,6 +287,10 @@ int runReal(const QStringList &arguments, int &argc, char **argv)
     auto store = ObjectStore::open(root);
     if (!store)
         qFatal("%s", qPrintable(store.error().message));
+    if (!tavern::test::haveRecording()) {
+        std::fprintf(stderr, "fetchbench real: %s\n", qPrintable(tavern::test::recordingMissing()));
+        return 2;
+    }
     const QJsonObject index =
         QJsonDocument::fromJson(tavern::test::recordedFile(QStringLiteral("index.json"))).object();
     // The CDN hosts and path the recorded cdns row gives for eu; taken from the recording so no patch-service request and no

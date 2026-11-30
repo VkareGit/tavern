@@ -6,9 +6,11 @@
     tools/verify_fixture_formats.py --all
     tools/verify_fixture_formats.py --write-expected BUILD_DIR
 
-BUILD_DIR is a directory bin/record-fixtures wrote (fixtures/ngdp/<version>-
-<region>; the first recorded build when none is given). --all checks every
-directory under fixtures/ngdp that has an index.json.
+BUILD_DIR is a directory bin/record-fixtures wrote (<recordings>/<version>-
+<region>, where <recordings> is $TAVERN_RECORDINGS or build/recordings; the
+first recorded build when none is given), or one tests/synthetictool wrote
+(tavern-synthetic-build). --all checks every directory under <recordings>
+that has an index.json.
 
 The format rules (TACT/NGDP as https://wowdev.wiki/TACT describes it, and
 our own measurements of the recorded build) are checked by the code below for
@@ -17,7 +19,9 @@ gives, every key names the bytes it should, BLTE chunks and pages carry the
 right checksums, keys rise, tags and masks have the right lengths, and so on.
 The numbers that belong to one build (row counts, key ranges, sizes, the
 selected file count) are measured the same way and compared with the
-build's own expected.json, which lives beside its files.
+build's own expected.json, which lives beside its files. For a synthetic
+build the generator wrote that file from what it built, so this script is
+the independent reader that checks the generator (tests/generator).
 
 --write-expected measures a build and writes its expected.json. It is the
 file a person reviews when a new build is recorded (bin/watch-game-version
@@ -30,14 +34,15 @@ Pure standard library. Exit status 0 when every build checked is consistent.
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import struct
 import sys
 import zlib
 
-RECORDED = Path(__file__).resolve().parents[1] / "fixtures" / "ngdp"
-# The first recorded build; tools/make_fuzz_seeds.py cuts its seeds from it.
+RECORDED = Path(os.environ.get("TAVERN_RECORDINGS", Path(__file__).resolve().parents[1] / "build" / "recordings"))
+# The first recorded build.
 FIXTURE = RECORDED / "37.0.2.256589.255790-eu"
 EXPECTED = "expected.json"
 # The tags the install selects for macOS, English and the production client
@@ -133,7 +138,7 @@ def read_capture(build_dir, measured):
     # The seven responses of the first recording, plus the objects of a few
     # selected files that bin/record-fixtures adds (any number of each).
     base = {"versions", "cdns", "build config", "CDN config", "encoding table", "install manifest", "archive index"}
-    selected = {"selected archive index", "selected archive range", "selected loose object"}
+    selected = {"selected archive index", "selected archive range", "selected loose object", "loose object index"}
     check(set(files) & base == base and set(files) <= base | selected, "Wrong capture inventory")
     for role in ("versions", "cdns"):
         check(urls[role].endswith(f"/hsb/{role}"), f"{role} URL {urls[role]}")
@@ -325,11 +330,12 @@ def install_manifest(data, content, measured):
     print(f"IN tags={tag_count} entries={count} selected={matched} unique CKeys={len(keys)} bytes={total}")
 
 
-def archive_index(data, archive_key, encoded=None):
-    """Checks one archive index; returns its numbers."""
+def archive_index(data, archive_key, encoded=None, offsets=True):
+    """Checks one archive index (or, without offsets, the loose-object
+    index the CDN config names as file-index); returns its numbers."""
     footer = data[-28:]
     check(len(footer) == 28 and md5(footer).hex() == archive_key, "Index filename hash")
-    check(footer[8:16] == bytes([1, 0, 0, 4, 4, 4, 16, 8]), "Index footer profile")
+    check(footer[8:16] == bytes([1, 0, 0, 4, 4 if offsets else 0, 4, 16, 8]), "Index footer profile")
     count = int.from_bytes(footer[16:20], "little")
     check(md5(footer[8:20] + bytes(8))[:8] == footer[20:], "Index footer")
     kib, off, size, key_size, h = footer[11:16]
@@ -351,7 +357,7 @@ def archive_index(data, archive_key, encoded=None):
             key = r.take(key_size)
             if not any(key):
                 break
-            length, offset = r.integer(size), r.integer(off)
+            length, offset = r.integer(size), r.integer(off) if off else 0
             check(key > previous and length > 0, "Index entry ordering or size")
             records[key] = (length, offset)
             previous = key
@@ -359,7 +365,8 @@ def archive_index(data, archive_key, encoded=None):
         check(used and previous == end and not any(r.take(r.remaining)), "Index block end or padding")
     check(len(records) == count and not tr.remaining, "Index element count")
     low, high = min(records), max(records)
-    print(f"INDEX blocks={block_count} entries={count} TOC={footer[:h].hex()} footer={footer[20:].hex()} ({archive_key})")
+    kind = "INDEX" if offsets else "loose-object index"
+    print(f"{kind} blocks={block_count} entries={count} TOC={footer[:h].hex()} footer={footer[20:].hex()} ({archive_key})")
     return {"bytes": len(data), "blocks": block_count, "entries": count, "toc_checksum": footer[:8].hex(),
             "footer_checksum": footer[20:].hex(),
             "first": [low.hex(), *records[low]], "last": [high.hex(), *records[high]],
@@ -387,6 +394,9 @@ def measure(build_dir):
             if name not in indexes:
                 indexes[name] = archive_index(blob, name[:32], encoded if role == "archive index" else None)
     measured["archive_indexes"] = indexes
+    for record, blob in records.get("loose object index", []):
+        check(record["file"][:32] in measured["file_index"], "The recorded loose-object index is not the CDN config's")
+        measured["loose_object_index"] = archive_index(blob, record["file"][:32], offsets=False)
     objects = {}
     for role in ("selected archive range", "selected loose object"):
         for record, blob in records.get(role, []):
@@ -423,7 +433,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0], formatter_class=argparse.RawDescriptionHelpFormatter,
                                      epilog=__doc__[__doc__.index("\n"):])
     parser.add_argument("builds", nargs="*", type=Path)
-    parser.add_argument("--all", action="store_true", help="every build under fixtures/ngdp")
+    parser.add_argument("--all", action="store_true", help=f"every build under {RECORDED}")
     parser.add_argument("--write-expected", action="store_true", help="measure and write BUILD_DIR/expected.json")
     args = parser.parse_args()
     builds = recorded_builds() if args.all else (args.builds or [FIXTURE])

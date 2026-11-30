@@ -13,8 +13,9 @@
 //   it with that name gives the same answer as parsing it directly;
 // - keys survive a round trip through hex.
 //
-// The seed corpus is the four recorded text responses (bin/check copies
-// them). Run by bin/check; by hand:
+// The seeds are the four text responses of the synthetic builds and of any
+// recording (tools/make_fuzz_seeds.py; bin/fuzz writes them). Run by
+// bin/check; by hand:
 //   build/check/fuzz/tests/fuzz/textparsers/fuzz_textparsers -max_total_time=60 build/fuzz-corpus/textparsers build/check/fuzz-seeds/textparsers
 
 #include <QByteArrayView>

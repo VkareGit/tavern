@@ -4,8 +4,12 @@
 
 The files are stored exactly as received and become test inputs with known
 hashes, so the parsers can be developed and checked without the network.
+They are Blizzard's bytes and stay out of the repository: the default place,
+build/recordings (or $TAVERN_RECORDINGS), is where the tests look for them
+(tests/fixtures.h). Without a recording the tests run on synthetic builds
+(tests/synthetic) and the checks that need real bytes say they skipped.
 
-    bin/record-fixtures [--region eu] [--out fixtures/ngdp]
+    bin/record-fixtures [--region eu] [--out DIR] [--cache DIR]
     bin/record-fixtures --patch-service http://127.0.0.1:8123/hsb --cdn-base http://127.0.0.1:8123
                        (record from a local server; tools/fake_patch_service.py
                         serves a recorded build that way)
@@ -44,8 +48,8 @@ the bytes of that file, a few objects of files the install selects
       <ekey>.loose                 its BLTE object, fetched by its key
 
 Finding which archive holds a key means reading every archive index; they
-are kept in build/record-cache/ (not in the fixtures), so a re-run does not
-fetch them again. The choice depends only on the recorded encoding table and
+are kept in build/record-cache/ (--cache; not in the recording), so a re-run
+does not fetch them again. The choice depends only on the recorded encoding table and
 install manifest, so a re-run picks the same files.
 
 A re-run for the same build changes nothing; a new game version gets its own
@@ -54,6 +58,7 @@ directory, so old samples stay available as regression inputs.
 import argparse
 import hashlib
 import json
+import os
 import ssl
 import sys
 import urllib.request
@@ -283,7 +288,11 @@ def record_selected(out, cache, host, path, archives, encoding_blob, install_blo
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--region", default="eu")
-    parser.add_argument("--out", default="fixtures/ngdp")
+    root = Path(__file__).resolve().parent.parent
+    parser.add_argument("--out", type=Path, default=Path(os.environ.get("TAVERN_RECORDINGS", root / "build" / "recordings")),
+                        help="where the build's directory goes (default: $TAVERN_RECORDINGS or build/recordings)")
+    parser.add_argument("--cache", type=Path, default=root / "build" / "record-cache",
+                        help="where the archive indexes read to find the samples are kept between runs")
     parser.add_argument("--locale", default="enUS", help="the locale whose selected files are sampled")
     parser.add_argument("--patch-service",
                         help="the patch service's product URL (default: "
@@ -298,7 +307,6 @@ def main() -> int:
     print(f"tables from {service}" + ("" if service.startswith("https://")
                                        else " (not https: the tables are not authenticated; a test server)"))
 
-    root = Path(__file__).resolve().parent.parent
     recorded: list[dict[str, object]] = []
     old_records: list[dict[str, object]] = []
 
@@ -383,7 +391,7 @@ def main() -> int:
 
     if install_blob is not None:
         record_selected(
-            out, root / "build" / "record-cache", host, path, cdn_config["archives"], encoding_blob, install_blob,
+            out, args.cache, host, path, cdn_config["archives"], encoding_blob, install_blob,
             ["OSX", args.locale, "Production"], keep,
         )
 

@@ -1,6 +1,14 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Compare Tavern with the independent parser, or replay its saved fingerprints."""
+"""Compare Tavern with the independent parser, or replay its saved fingerprints.
+
+Two builds are compared. The synthetic build (tests/synthetic, written for
+each run with the build's tavern-synthetic-build) is always there; its
+fingerprints in synthetic.json were made by cascette-py from that build
+(--write-synthetic). The recorded build is compared when its recording is
+present (build/recordings or $TAVERN_RECORDINGS; not part of the
+repository), against recorded.json; otherwise the run says it skipped it.
+"""
 import argparse
 from collections import Counter
 import hashlib
@@ -13,17 +21,18 @@ import tempfile
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-FIXTURES = ROOT / "fixtures/ngdp/37.0.2.256589.255790-eu"
+RECORDINGS = Path(os.environ.get("TAVERN_RECORDINGS", ROOT / "build" / "recordings"))
+RECORDED = RECORDINGS / "37.0.2.256589.255790-eu"
 PIN = "dc0dfb89b146d80b363741de25c2be340c2da8fd"
 
 
-def tavern_dump(build, output):
+def tavern_dump(build, fixtures, output):
     helper = output.parent / "dump"
     flags = shlex.split(subprocess.check_output(["pkg-config", "--cflags", "--libs", "Qt6Core", "zlib"], text=True))
     subprocess.run(["c++", "-std=c++20", "-fPIC", "-Wall", "-Wextra", "-Werror", "-I", ROOT / "src/engine",
                     HERE / "dump.cpp", build / "src/engine/libtavern-engine.a", *flags, "-o", helper], check=True)
     plan = json.loads(subprocess.check_output([build / "tavern", "plan", "--region", "eu", "--locale", "enUS",
-                                               "--fixtures", FIXTURES, "--json"]))
+                                               "--fixtures", fixtures, "--json"]))
     with (output / "selected").open("w", encoding="utf-8", newline="\n") as out:
         for row in plan["files"] + plan["dropped"]:
             print(row["source"], row["contentKey"], row["size"], sep="\t", file=out)
@@ -32,8 +41,8 @@ def tavern_dump(build, output):
         with (output / name).open("wb") as out:
             subprocess.run([helper, action, path, key], stdout=out, check=True)
 
-    for item in json.loads((FIXTURES / "index.json").read_bytes())["files"]:
-        path = FIXTURES / item["file"]
+    for item in json.loads((fixtures / "index.json").read_bytes())["files"]:
+        path = fixtures / item["file"]
         kind = path.suffix
         key = item.get("encoding_key", path.stem)
         if kind in (".buildconfig", ".cdnconfig"):
@@ -70,56 +79,95 @@ def differences(name, actual, reference):
             print(f"  {side} x{count}: {row.decode('utf-8')}")
 
 
+def compare(label, fixtures, saved_file, args, envdir, tmp):
+    """Compares one build; returns (passed, comparisons)."""
+    for item in json.loads((fixtures / "index.json").read_bytes())["files"]:
+        data = (fixtures / item["file"]).read_bytes()
+        if len(data) != item["size"] or hashlib.sha256(data).hexdigest() != item["sha256"]:
+            raise SystemExit(f"{label}: the file differs from its index.json: {item['file']}")
+    expected = json.loads(saved_file.read_text()) if saved_file.exists() else {}
+    actual, reference = tmp / label / "tavern", tmp / label / "referee"
+    actual.mkdir(parents=True)
+    reference.mkdir(parents=True)
+    live = not args.offline
+    if live:
+        source = envdir / "cascette"
+        subprocess.run([envdir / "cascette-env/bin/python", "-B", HERE / "cascette_dump.py", fixtures, reference],
+                       env={**os.environ, "PYTHONPATH": str(source)}, check=True)
+    if args.write_synthetic:
+        saved = {path.name: canonical(path)[1] for path in sorted(reference.iterdir())}
+        saved_file.write_text(json.dumps(saved, indent=2, sort_keys=True) + "\n")
+        print(f"wrote {saved_file.relative_to(ROOT)}: {len(saved)} fingerprints from cascette-py {PIN}")
+        expected = saved
+    tavern_dump(args.build.resolve(), fixtures, actual)
+    passed = True
+    names = set(expected) | {p.name for p in actual.iterdir()} | {p.name for p in reference.iterdir()}
+    for name in sorted(names):
+        if name not in expected or not (actual / name).exists() or (live and not (reference / name).exists()):
+            print(f"FAIL {label} {name}: missing or unexpected comparison item")
+            passed = False
+            continue
+        data, result = canonical(actual / name)
+        saved = expected[name]
+        other = saved
+        if live:
+            ref_data, other = canonical(reference / name)
+            if ref_data != data:
+                differences(name, data, ref_data)
+        ok = result == other == saved and (not live or ref_data == data)
+        passed &= ok
+        unit, algorithm = ("bytes", "md5") if "bytes" in result else ("rows", "sha256")
+        print(f"{'PASS' if ok else 'FAIL'} {label} {name} {unit}={result[unit]}/{other[unit]} "
+              f"{algorithm}={result[algorithm]}/{other[algorithm]}")
+        if other != saved:
+            print(f"  saved referee: {saved}")
+    return passed, len(names)
+
+
+def synthetic_build(build, out):
+    """The base synthetic build, written by the build's tavern-synthetic-build."""
+    tool = build / "tests" / "synthetictool" / "tavern-synthetic-build"
+    if not tool.is_file():
+        raise SystemExit(f"{tool} is missing; build Tavern first (bin/build)")
+    return Path(subprocess.check_output([tool, "--out", out, "--base-only"], text=True).split()[0])
+
+
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0], formatter_class=argparse.RawDescriptionHelpFormatter,
+                                     epilog=__doc__[__doc__.index("\n"):])
     parser.add_argument("--offline", action="store_true", help="use only the committed referee fingerprints")
     parser.add_argument("--build", type=Path, default=ROOT / "build", help="completed bin/build directory")
+    parser.add_argument("--write-synthetic", action="store_true",
+                        help="run cascette-py on the synthetic build and save its fingerprints in synthetic.json")
     args = parser.parse_args()
-    expected = json.loads((HERE / "expected.json").read_text())
-    for item in json.loads((FIXTURES / "index.json").read_bytes())["files"]:
-        data = (FIXTURES / item["file"]).read_bytes()
-        if len(data) != item["size"] or hashlib.sha256(data).hexdigest() != item["sha256"]:
-            raise SystemExit(f"Fixture differs from recording: {item['file']}")
+    if args.offline and args.write_synthetic:
+        parser.error("--write-synthetic needs the live referee")
+    envdir = Path(os.environ.get("TAVERN_REFEREE_DIR", ROOT / "build/referee-env")).resolve()
+    if args.offline:
+        print("Mode: offline (saved Cascette digests)", flush=True)
+    else:
+        print(f"Mode: live (cascette-py {PIN})", flush=True)
+        source = envdir / "cascette"
+        if not (envdir / "cascette-env/bin/python").exists():
+            raise SystemExit("Install the referee first (tools/referee/README.md), or pass --offline.")
+        head = subprocess.check_output(["git", "-C", source, "rev-parse", "HEAD"], text=True).strip()
+        changes = subprocess.check_output(["git", "-C", source, "status", "--porcelain", "--", "cascette_tools", "uv.lock"])
+        if head != PIN or changes:
+            raise SystemExit("Referee checkout differs from the pinned source.")
     with tempfile.TemporaryDirectory(prefix="tavern-referee-") as tmp:
-        actual, reference = Path(tmp) / "tavern", Path(tmp) / "referee"
-        actual.mkdir()
-        reference.mkdir()
-        envdir = Path(os.environ.get("TAVERN_REFEREE_DIR", ROOT / "build/referee-env")).resolve()
-        if args.offline:
-            print("Mode: offline (saved Cascette digests)", flush=True)
+        tmp = Path(tmp)
+        synthetic = synthetic_build(args.build.resolve(), tmp / "synthetic-build")
+        passed, count = compare("synthetic", synthetic, HERE / "synthetic.json", args, envdir, tmp)
+        if args.write_synthetic:
+            pass
+        elif (RECORDED / "index.json").is_file():
+            recorded_passed, recorded_count = compare("recorded", RECORDED, HERE / "recorded.json", args, envdir, tmp)
+            passed &= recorded_passed
+            count += recorded_count
         else:
-            print(f"Mode: live (cascette-py {PIN})", flush=True)
-            source = envdir / "cascette"
-            if not (envdir / "cascette-env/bin/python").exists():
-                raise SystemExit("Install the referee first (tools/referee/README.md), or pass --offline.")
-            head = subprocess.check_output(["git", "-C", source, "rev-parse", "HEAD"], text=True).strip()
-            changes = subprocess.check_output(["git", "-C", source, "status", "--porcelain", "--", "cascette_tools", "uv.lock"])
-            if head != PIN or changes:
-                raise SystemExit("Referee checkout differs from the pinned source.")
-            subprocess.run([envdir / "cascette-env/bin/python", "-B", HERE / "cascette_dump.py", FIXTURES, reference],
-                           env={**os.environ, "PYTHONPATH": str(source)}, check=True)
-        tavern_dump(args.build.resolve(), actual)
-        passed = True
-        names = set(expected) | {p.name for p in actual.iterdir()} | {p.name for p in reference.iterdir()}
-        for name in sorted(names):
-            if name not in expected or not (actual / name).exists() or (not args.offline and not (reference / name).exists()):
-                print(f"FAIL {name}: missing or unexpected comparison item")
-                passed = False
-                continue
-            data, result = canonical(actual / name)
-            saved = expected[name]
-            other = saved
-            if not args.offline:
-                ref_data, other = canonical(reference / name)
-                if ref_data != data:
-                    differences(name, data, ref_data)
-            ok = result == other == saved and (args.offline or ref_data == data)
-            passed &= ok
-            unit, algorithm = ("bytes", "md5") if "bytes" in result else ("rows", "sha256")
-            print(f"{'PASS' if ok else 'FAIL'} {name} {unit}={result[unit]}/{other[unit]} "
-                  f"{algorithm}={result[algorithm]}/{other[algorithm]}")
-            if other != saved:
-                print(f"  saved referee: {saved}")
+            print(f"SKIP recorded: no recording of build {RECORDED.name} in {RECORDINGS} "
+                  "(bin/record-fixtures writes recordings there; TAVERN_RECORDINGS names another place)")
+        print(f"{'OK' if passed else 'FAILED'}: {count} comparisons")
         return 0 if passed else 1
 
 

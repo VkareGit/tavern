@@ -23,7 +23,8 @@
 // date made from the input's numbers, printed, parses to its seconds.
 //
 // The seeds are the Content-Range values bin/record-fixtures saved with the
-// recorded ranges (fixtures/ngdp/*/index.json) and hand-written edge cases.
+// recorded ranges (the index.json of every build the seeds are cut from:
+// the synthetic builds and any recording) and hand-written edge cases.
 
 #include <QByteArray>
 #include <QByteArrayView>

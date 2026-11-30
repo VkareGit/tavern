@@ -15,8 +15,9 @@
 //    what was read (a parser that invents entries would show here).
 //
 // The seeds are state files in the documented format built from the
-// recorded reference install (fixtures/reference-manifest.tsv: real paths,
-// sizes and MD5s; tools/make_fuzz_seeds.py installstate).
+// install manifests of the seed builds (the synthetic ones and any
+// recording: paths, sizes and MD5s) and, when it is there, the reference
+// install's file list (tools/make_fuzz_seeds.py installstate).
 
 #include <cstdint>
 

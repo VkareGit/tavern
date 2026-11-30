@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The streaming BLTE decoder (src/engine/bltestream.h) against the
-// in-memory one (blte.h) and against Blizzard's own keys: the two recorded
-// metadata objects and the two recorded archive members and the loose object
-// of fixtures/ngdp/37.0.2.256589.255790-eu (index.json gives each one's
-// encoding key, content key and size), fed in pieces of every awkward size.
+// in-memory one (blte.h) and against the keys every build under test names
+// (tests/fixtures.h: the synthetic builds, and Blizzard's own keys when a
+// recording is present): the two metadata objects and the recorded archive
+// members and loose object (index.json gives each one's encoding key,
+// content key and size), fed in pieces of every awkward size.
 // Then the same tampering the in-memory decoder refuses, and a 200 MB object
 // that passes through without its content ever being held.
 
@@ -21,7 +22,11 @@
 #include "md5.h"
 
 using namespace tavern;
-using tavern::test::recordedFile;
+using tavern::test::BuildUnderTest;
+using tavern::test::buildExpected;
+using tavern::test::buildFile;
+using tavern::test::buildRecords;
+using tavern::test::buildsUnderTest;
 
 namespace {
 
@@ -32,20 +37,28 @@ struct Recorded {
     quint64 contentSize = 0;
 };
 
-// Every BLTE object of the recording with the keys index.json gives (for the
-// two metadata objects, the build config's keys).
-QList<Recorded> recordedObjects()
+// Every BLTE object of a build's recording with the keys index.json gives
+// (for the two metadata objects, the build config's keys).
+QList<Recorded> recordedObjects(const QString &directory)
 {
-    QList<Recorded> objects{
-        {QStringLiteral("6d15191971932deee40407ac0b0c0c56.encoding"), *md5FromHex(u"6d15191971932deee40407ac0b0c0c56"),
-         *md5FromHex(u"885bc7a88efd9bfc5754b894576de928"), 2964085},
-        {QStringLiteral("5022101dc4f7e58e2593e40f0330c6dc.install"), *md5FromHex(u"5022101dc4f7e58e2593e40f0330c6dc"),
-         *md5FromHex(u"fb2177ba7265ff0a4b351d6c3956c509"), 4174043},
-    };
-    const QJsonObject index = QJsonDocument::fromJson(recordedFile(QStringLiteral("index.json"))).object();
-    for (const QJsonValue &value : index.value(QLatin1String("files")).toArray()) {
-        const QJsonObject file = value.toObject();
+    QList<Recorded> objects;
+    for (const QJsonObject &file : buildRecords(directory)) {
         const QString role = file.value(QLatin1String("role")).toString();
+        if (role == QLatin1String("build config")) {
+            const QByteArray config = buildFile(directory, file.value(QLatin1String("file")).toString());
+            for (const QByteArray &line : config.split('\n')) {
+                const QList<QByteArray> words = line.simplified().split(' ');
+                if (words.size() == 4 && (words.at(0) == "encoding" || words.at(0) == "install") && words.at(1) == "=") {
+                    const QString suffix = words.at(0) == "encoding" ? QStringLiteral(".encoding") : QStringLiteral(".install");
+                    objects.append(Recorded{QString::fromLatin1(words.at(3)) + suffix, *md5FromHex(QString::fromLatin1(words.at(3))),
+                                            *md5FromHex(QString::fromLatin1(words.at(2))), 0});
+                }
+                if (words.size() == 4 && (words.at(0) == "encoding-size" || words.at(0) == "install-size"))
+                    for (Recorded &object : objects)
+                        if (object.file.endsWith(words.at(0) == "encoding-size" ? QStringLiteral(".encoding") : QStringLiteral(".install")))
+                            object.contentSize = words.at(2).toULongLong();
+            }
+        }
         if (role != QLatin1String("selected archive range") && role != QLatin1String("selected loose object"))
             continue;
         objects.append(Recorded{file.value(QLatin1String("file")).toString(),
@@ -131,6 +144,7 @@ class TestBlteStream : public QObject {
 private slots:
     void recordedObjectsInPieces_data();
     void recordedObjectsInPieces();
+    void sameVerdictAsInMemoryDecoder_data();
     void sameVerdictAsInMemoryDecoder();
     void tamperedObjectsAreRefused();
     void expectationsAreChecked();
@@ -141,18 +155,22 @@ private slots:
 
 void TestBlteStream::recordedObjectsInPieces_data()
 {
+    QTest::addColumn<QString>("directory");
     QTest::addColumn<int>("step");
-    for (int step : {0, 1, 7, 24, 4096, 65537})
-        QTest::newRow(qPrintable(QStringLiteral("step %1").arg(step))) << step;
+    for (const BuildUnderTest &build : buildsUnderTest())
+        for (int step : {0, 1, 7, 24, 4096, 65537})
+            QTest::newRow(qPrintable(QStringLiteral("%1, step %2").arg(build.name).arg(step))) << build.directory << step;
 }
 
 void TestBlteStream::recordedObjectsInPieces()
 {
+    QFETCH(QString, directory);
     QFETCH(int, step);
-    const QList<Recorded> objects = recordedObjects();
-    QCOMPARE(objects.size(), 5);
+    const QList<Recorded> objects = recordedObjects(directory);
+    // The two manifests and every object expected.json lists.
+    QCOMPARE(objects.size(), 2 + buildExpected(directory).value(QLatin1String("objects")).toObject().size());
     for (const Recorded &recorded : objects) {
-        const QByteArray object = recordedFile(recorded.file);
+        const QByteArray object = buildFile(directory, recorded.file);
         QVERIFY2(!object.isEmpty(), qPrintable(recorded.file));
         // Byte by byte is slow for the two 3 MB metadata objects; they get a
         // 3-byte step instead, which still splits every field.
@@ -175,15 +193,26 @@ void TestBlteStream::recordedObjectsInPieces()
     }
 }
 
-// Single bytes of the recorded install manifest's header and first chunks
-// changed one at a time: both decoders must agree on every one.
+// Single bytes of a build's recorded archive members (stored and zlib
+// chunks) changed one at a time: both decoders must agree on every one.
+void TestBlteStream::sameVerdictAsInMemoryDecoder_data()
+{
+    QTest::addColumn<QString>("directory");
+    for (const BuildUnderTest &build : buildsUnderTest())
+        if (build.name != QLatin1String("synthetic update"))
+            QTest::newRow(qPrintable(build.name)) << build.directory;
+}
+
 void TestBlteStream::sameVerdictAsInMemoryDecoder()
 {
-    const QByteArray original = recordedFile(QStringLiteral("76ac32f6a96482834d4b2e5e55a117cd.233686156-233688311.range"));
-    const QByteArray zlibObject = recordedFile(QStringLiteral("839fbe893e28e1e82cd1b8f22b45821c.268435388-268435438.range"));
-    QVERIFY(!original.isEmpty() && !zlibObject.isEmpty());
+    QFETCH(QString, directory);
+    QList<QByteArray> members;
+    for (const Recorded &recorded : recordedObjects(directory))
+        if (recorded.file.endsWith(QLatin1String(".range")) && recorded.contentSize < 100000)
+            members.append(buildFile(directory, recorded.file));
+    QVERIFY(members.size() >= 2);
     int agreed = 0;
-    for (const QByteArray &base : {original, zlibObject}) {
+    for (const QByteArray &base : std::as_const(members)) {
         for (qsizetype at = 0; at < base.size(); at += std::max<qsizetype>(1, base.size() / 300)) {
             for (const quint8 flip : {quint8(0x01), quint8(0x80)}) {
                 QByteArray object = base;

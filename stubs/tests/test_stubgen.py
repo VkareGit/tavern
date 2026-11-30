@@ -329,6 +329,22 @@ class Diff(unittest.TestCase):
     def test_stored_listing_against_itself(self):
         self.assertEqual(stubgen.diff(SNAPSHOT, SNAPSHOT), {"libraries": {}})
 
+    def test_a_fresh_listing_with_managed_names_equals_the_stored_one(self):
+        """tools/list_native_imports.py names each import's managed type and
+        method; the stored listing does not (snapshot drops them), and the diff
+        does not tell the two apart."""
+        stored = json.loads(SNAPSHOT.read_text(encoding="utf-8"))
+        self.assertFalse([item for item in stored["imports"] if "managed" in item])
+        fresh = copy.deepcopy(stored)
+        for item in fresh["imports"]:
+            item["managed"] = {"type": "Some.Type", "method": item["entry_point"], "token": "0x06000001", "preserve_sig": True}
+        with tempfile.TemporaryDirectory() as directory:
+            fresh_path = write_json(directory, "fresh.json", fresh)
+            self.assertEqual(stubgen.diff(SNAPSHOT, fresh_path), {"libraries": {}})
+            stubgen.snapshot(fresh_path, Path(directory) / "stored.json")
+            again = json.loads((Path(directory) / "stored.json").read_text(encoding="utf-8"))
+        self.assertEqual(again["imports"], stored["imports"])
+
 
 class Install(unittest.TestCase):
     CONFIG = '<configuration>\n\t<dllmap dll="libc" target="libc.so.6" os="!windows"/>\n</configuration>\n'

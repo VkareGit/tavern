@@ -7,15 +7,16 @@
 # package (tests/unity), and starts the tavern binary next to it.
 include($$TAVERN_ROOT/common.pri)
 include($$TAVERN_ROOT/src/install/install.pri)
+include($$TAVERN_ROOT/tests/synthetic/synthetic.pri)
 
 TEMPLATE = app
 TARGET = tavern-kill-test
 QT = core network
 CONFIG += console
 
-INCLUDEPATH += $$TAVERN_ROOT/tests/install $$TAVERN_ROOT/tests/net $$TAVERN_ROOT/tests/unity
+INCLUDEPATH += $$TAVERN_ROOT/tests/net $$TAVERN_ROOT/tests/unity
 DEFINES += TAVERN_BUILD_ROOT=\\\"$$clean_path($$OUT_PWD/../..)\\\" TAVERN_SOURCE_ROOT=\\\"$$TAVERN_ROOT\\\"
 
-HEADERS += $$TAVERN_ROOT/tests/install/syntheticbuild.h $$TAVERN_ROOT/tests/net/testserver.h $$TAVERN_ROOT/tests/unity/testpackages.h
-SOURCES += main.cpp $$TAVERN_ROOT/tests/install/syntheticbuild.cpp $$TAVERN_ROOT/tests/net/testserver.cpp \
+HEADERS += $$TAVERN_ROOT/tests/net/testserver.h $$TAVERN_ROOT/tests/unity/testpackages.h
+SOURCES += main.cpp $$TAVERN_ROOT/tests/net/testserver.cpp \
     $$TAVERN_ROOT/tests/unity/testpackages.cpp

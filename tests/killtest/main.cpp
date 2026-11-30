@@ -4,7 +4,7 @@
 // complete previous build or the complete new build, and that running the
 // same command again finishes the install. Run through tests/install/kill-test.
 //
-// What it does. Two synthetic builds of a small fake game (tests/install/
+// What it does. Two synthetic builds of a small fake game (tests/synthetic/
 // syntheticbuild.h; the second changes, removes and adds files) and a fake
 // Unity release API and package are served by the local test server of
 // tests/net, with a delay on every content request so a run lasts long

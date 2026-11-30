@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The installer (src/install), offline: two synthetic
-// builds of a tiny fake game (tests/install/syntheticbuild.h) with added,
+// builds of a tiny fake game (tests/synthetic/syntheticbuild.h) with added,
 // changed, removed, shared, dropped and unselected files, served by the
 // local test server of tests/net together with a fake Unity release API and
 // package (tests/unity/testpackages.h). Every check is made from outside the

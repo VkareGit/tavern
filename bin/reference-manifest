@@ -2,6 +2,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Lists every file of the reference install with its size and MD5, sorted by
 # path. The result is the target a fresh install by tavern must reproduce.
+# It names the game's files, so it stays out of the repository: by default it
+# goes beside the recordings ($TAVERN_RECORDINGS or build/recordings), where
+# tests/plan and bin/compare-install read it.
 #
 #   bin/reference-manifest [install-dir] [output.tsv]
 #
@@ -9,7 +12,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 install_dir="${1:-reference/game}"
-output="${2:-fixtures/reference-manifest.tsv}"
+output="${2:-${TAVERN_RECORDINGS:-build/recordings}/reference-manifest.tsv}"
 
 [ -d "$install_dir" ] || { echo "no such directory: $install_dir" >&2; exit 1; }
 

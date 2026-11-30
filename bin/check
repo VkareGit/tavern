@@ -148,11 +148,17 @@ else
     report window SKIP "not run: the build failed"
 fi
 
-# An outside referee: what the engine reads from the recorded build must
-# equal the digests an independent implementation (cascette-py) produced.
+# An outside referee: what the engine reads from the synthetic build, and
+# from the recorded build when its recording is present, must equal the
+# digests an independent implementation (cascette-py) produced.
 if [ -x "$CHECK/build/tavern" ]; then
     if stage referee "$ROOT/tools/referee/run" --offline --build "$CHECK/build"; then
-        report referee PASS "13 comparisons against saved cascette-py digests (${elapsed}s)"
+        comparisons="$(sed -n 's/^OK: \([0-9]*\) comparisons$/\1/p' "$LOGS/referee.log")"
+        if grep -q '^SKIP recorded' "$LOGS/referee.log"; then
+            report referee PASS "$comparisons comparisons against saved cascette-py digests, the synthetic build only; the recorded build skipped (listed below) (${elapsed}s)"
+        else
+            report referee PASS "$comparisons comparisons against saved cascette-py digests, the synthetic and the recorded build (${elapsed}s)"
+        fi
     else
         report referee FAIL "the engine disagrees with the independent implementation"
     fi
@@ -243,9 +249,19 @@ else
     report fuzz FAIL "$(grep -m1 '^bin/fuzz: FAILED\|^bin/fuzz: the build' "$LOGS/fuzz.log" || echo 'see the log')"
 fi
 
+# Every check that skipped inside a stage, with its reason, so a run without
+# a recording (or without reference/) says what it left out. The sanitizer
+# stage runs the same tests and skips the same ones.
+skips="$( { sed -n 's/^SKIP   : \(.*\)$/test: \1/p' "$LOGS/test.log" 2>/dev/null
+            sed -n 's/^SKIP \(.*\)$/referee: \1/p' "$LOGS/referee.log" 2>/dev/null; } | sort -u)"
+
 echo
 echo "bin/check summary:"
 printf '%s' "$summary"
+if [ -n "$skips" ]; then
+    echo "skipped inside the stages ($(printf '%s\n' "$skips" | wc -l); the sanitize stage skips the same tests):"
+    printf '%s\n' "$skips" | sed 's/^/  /'
+fi
 if [ "$failures" -gt 0 ]; then
     echo "bin/check: FAILED ($failures stage(s))"
     exit 1

@@ -22,7 +22,9 @@
 // (bltestream.h), fed in pieces whose size the input picks, and the two must
 // agree: both accept with the same content, or both refuse.
 //
-// The seed corpus is the two recorded BLTE objects (bin/check copies them).
+// The seeds are the BLTE objects of the synthetic builds and of any
+// recording: the two manifests and the recorded archive members and loose
+// object (tools/make_fuzz_seeds.py blte; bin/fuzz writes them).
 // Run by bin/check; by hand:
 //   build/check/fuzz/tests/fuzz/blte/fuzz_blte -max_total_time=60 build/fuzz-corpus/blte build/check/fuzz-seeds/blte
 

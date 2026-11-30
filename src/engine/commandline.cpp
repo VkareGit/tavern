@@ -74,7 +74,7 @@ constexpr CommandOption planOptions[] = {
     {QLatin1StringView("--region"), QLatin1StringView("R"), QLatin1StringView("the region of the build: eu, us, kr, cn (required)")},
     {QLatin1StringView("--locale"), QLatin1StringView("L"), QLatin1StringView("the language, e.g. enUS, plPL (required)")},
     {QLatin1StringView("--fixtures"), QLatin1StringView("DIR"),
-     QLatin1StringView("a recorded build (fixtures/ngdp/<build>), read instead of the network (required)")},
+     QLatin1StringView("a recorded build (build/recordings/<build>), read instead of the network (required)")},
 };
 constexpr CommandOption storeOptions[] = {
     {QLatin1StringView("status"), {}, QLatin1StringView("what the store holds")},

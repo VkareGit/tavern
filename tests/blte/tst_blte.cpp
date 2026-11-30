@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// The BLTE decoder, checked against the two recorded BLTE objects and the
-// numbers an independent reader gives (tools/verify_fixture_formats.py
-// prints them), and against small objects built
+// The BLTE decoder, checked against the two BLTE manifests of every build
+// under test (the synthetic ones of tests/synthetic and any recording,
+// tests/fixtures.h) and the numbers beside them in expected.json, the
+// recorded build's against the numbers an independent reader gives
+// (tools/verify_fixture_formats.py prints them), and against small objects built
 // here to reach each refusal: unsupported modes and table formats, every
 // checksum, sizes that lie, zlib streams that are cut, overlong or followed
 // by junk, and size fields chosen to make the decoder allocate too much.
@@ -14,6 +16,10 @@
 #include "tactconfig.h"
 
 using namespace tavern;
+using tavern::test::BuildUnderTest;
+using tavern::test::buildExpected;
+using tavern::test::buildFileByRole;
+using tavern::test::buildsUnderTest;
 using tavern::test::recordedFile;
 
 namespace {
@@ -118,6 +124,27 @@ QString modesOf(const BlteObject &object)
     return modes;
 }
 
+// A build's two BLTE manifests and the build config that names them.
+struct Manifests {
+    BuildConfig config;
+    QByteArray encoding, install;
+};
+
+Manifests manifestsOf(const QString &directory)
+{
+    const auto build = parseBuildConfig(buildFileByRole(directory, QStringLiteral("build config")));
+    if (!build)
+        qFatal("the build config of %s does not parse: %s", qPrintable(directory), qUtf8Printable(build.error().message));
+    return {*build, buildFileByRole(directory, QStringLiteral("encoding table")), buildFileByRole(directory, QStringLiteral("install manifest"))};
+}
+
+void addBuildRows()
+{
+    QTest::addColumn<QString>("directory");
+    for (const BuildUnderTest &build : buildsUnderTest())
+        QTest::newRow(qPrintable(build.name)) << build.directory;
+}
+
 BuildConfig recordedBuildConfig()
 {
     const auto build = parseBuildConfig(recordedFile(QStringLiteral("db9bf1be15b694c65a3d16cf89c85b75.buildconfig")));
@@ -142,8 +169,38 @@ class TestBlte : public QObject {
     Q_OBJECT
 
 private slots:
+    // Both manifests of every build decode to the bytes the build config
+    // names, in the chunks expected.json lists.
+    void manifestsDecode_data() { addBuildRows(); }
+
+    void manifestsDecode()
+    {
+        QFETCH(QString, directory);
+        const Manifests m = manifestsOf(directory);
+        const QJsonObject expected = buildExpected(directory);
+        const auto encoding = decodeBlte(m.encoding, BlteExpected{m.config.encoding.encodingKey, m.config.encoding.contentKey,
+                                                                  m.config.encodingEncodedSize, m.config.encodingDecodedSize});
+        VERIFY_OK(encoding);
+        QCOMPARE(encoding->content.size(), expected.value(QLatin1String("encoding_bytes")).toInteger());
+        QCOMPARE(modesOf(*encoding), expected.value(QLatin1String("encoding_blte_modes")).toString());
+        QCOMPARE(encoding->headerSize, quint32(12 + 24 * encoding->chunks.size()));
+        QVERIFY(encoding->content.startsWith("EN"));
+        QCOMPARE(md5Of(QByteArrayView(m.encoding).first(encoding->headerSize)), m.config.encoding.encodingKey);
+        const auto install = decodeBlte(m.install, BlteExpected{m.config.installEncodingKey.value(), m.config.installContentKey,
+                                                                m.config.installEncodedSize, m.config.installDecodedSize});
+        VERIFY_OK(install);
+        QCOMPARE(install->content.size(), expected.value(QLatin1String("install_bytes")).toInteger());
+        QCOMPARE(modesOf(*install), expected.value(QLatin1String("install_blte_modes")).toString());
+        QVERIFY(install->content.startsWith("IN"));
+        // The install manifest's first chunk is its header and tags: the
+        // entries start where the second chunk does.
+        QCOMPARE(qint64(install->chunks.at(0).decodedSize),
+                 expected.value(QLatin1String("install")).toObject().value(QLatin1String("entries_start")).toInteger());
+    }
+
     void recordedEncodingTable()
     {
+        TAVERN_REQUIRE_RECORDING();
         const QByteArray object = recordedFile(QStringLiteral("6d15191971932deee40407ac0b0c0c56.encoding"));
         QCOMPARE(object.size(), 2964247);
         const BuildConfig config = recordedBuildConfig();
@@ -165,6 +222,7 @@ private slots:
 
     void recordedInstallManifest()
     {
+        TAVERN_REQUIRE_RECORDING();
         const QByteArray object = recordedFile(QStringLiteral("5022101dc4f7e58e2593e40f0330c6dc.install"));
         QCOMPARE(object.size(), 3692543);
         const BuildConfig config = recordedBuildConfig();
@@ -182,10 +240,14 @@ private slots:
         QCOMPARE(toHex(md5Of(object)), QStringLiteral("9cd00b863d919d7e4a94ca3c3c58cc1f"));
     }
 
-    void recordedObjectsTampered()
+    void objectsTampered_data() { addBuildRows(); }
+
+    void objectsTampered()
     {
-        const QByteArray object = recordedFile(QStringLiteral("5022101dc4f7e58e2593e40f0330c6dc.install"));
-        const BuildConfig config = recordedBuildConfig();
+        QFETCH(QString, directory);
+        const Manifests m = manifestsOf(directory);
+        const QByteArray &object = m.install;
+        const BuildConfig &config = m.config;
         const BlteExpected expected{config.installEncodingKey.value(), config.installContentKey, config.installEncodedSize,
                                     config.installDecodedSize};
         // A byte inside a chunk: that chunk's MD5 fails.
@@ -205,11 +267,11 @@ private slots:
         wrongContent.contentKey = config.encoding.contentKey;
         VERIFY_ERROR(decodeBlte(object, wrongContent), ErrorKind::Mismatch, "not the content key");
         BlteExpected wrongSize = expected;
-        wrongSize.decodedSize = 4174042;
-        VERIFY_ERROR(decodeBlte(object, wrongSize), ErrorKind::Mismatch, "expected 4174042");
+        wrongSize.decodedSize = *config.installDecodedSize - 1;
+        VERIFY_ERROR(decodeBlte(object, wrongSize), ErrorKind::Mismatch, qPrintable(QStringLiteral("expected %1").arg(*wrongSize.decodedSize)));
         BlteExpected wrongLength = expected;
-        wrongLength.encodedSize = 3692542;
-        VERIFY_ERROR(decodeBlte(object, wrongLength), ErrorKind::Mismatch, "expected 3692542");
+        wrongLength.encodedSize = *config.installEncodedSize - 1;
+        VERIFY_ERROR(decodeBlte(object, wrongLength), ErrorKind::Mismatch, qPrintable(QStringLiteral("expected %1").arg(*wrongLength.encodedSize)));
         // One byte short or one byte extra: the table no longer covers it.
         BlteExpected anyLength = expected;
         anyLength.encodedSize.reset();
@@ -402,18 +464,22 @@ private slots:
         VERIFY_ERROR(decodeBlte(built.object, built.expected), ErrorKind::Malformed, "");
     }
 
-    // The recorded objects cut at many lengths and with bytes changed in the
-    // header region: always an error, never a crash.
-    void recordedTruncations()
+    // Every build's encoding table cut at many lengths and with bytes changed
+    // in its header: always an error, never a crash.
+    void truncations_data() { addBuildRows(); }
+
+    void truncations()
     {
-        const QByteArray object = recordedFile(QStringLiteral("6d15191971932deee40407ac0b0c0c56.encoding"));
-        const BuildConfig config = recordedBuildConfig();
-        const BlteExpected expected{config.encoding.encodingKey, {}, {}, {}};
+        QFETCH(QString, directory);
+        const Manifests m = manifestsOf(directory);
+        const QByteArray &object = m.encoding;
+        const BlteExpected expected{m.config.encoding.encodingKey, {}, {}, {}};
+        const qsizetype header = qsizetype(12 + 24 * quint8(object.at(11)));
         for (qsizetype length = 0; length < 400; ++length)
             QVERIFY(!decodeBlte(QByteArrayView(object).first(length), expected).ok());
-        for (qsizetype length = 400; length < object.size(); length += 99991)
+        for (qsizetype length = 400; length < object.size(); length += std::max<qsizetype>(1, object.size() / 31))
             QVERIFY(!decodeBlte(QByteArrayView(object).first(length), expected).ok());
-        for (qsizetype i = 0; i < 180; ++i) {
+        for (qsizetype i = 0; i < header; ++i) {
             QByteArray copy = object;
             copy[i] = static_cast<char>(copy[i] ^ 0x80);
             QVERIFY(!decodeBlte(copy, expected).ok());

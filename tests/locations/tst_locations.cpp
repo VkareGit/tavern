@@ -15,6 +15,7 @@
 #include "resolver.h"
 #include "savedlocations.h"
 #include "space.h"
+#include "fixtures.h"
 #include "syntheticbuild.h"
 #include "testpackages.h"
 #include "testserver.h"
@@ -36,6 +37,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstring>
+#include <vector>
 #include <csignal>
 #include <map>
 #include <thread>
@@ -882,9 +884,11 @@ private slots:
     // The numbers the first run shows are the recorded build's (space.h).
     void theRoomNeededIsTheRecordedBuilds()
     {
+        QVERIFY(gameBytes + downloadBytes > 13'500'000'000 && gameBytes + downloadBytes < 14'500'000'000);
+        TAVERN_REQUIRE_RECORDING();
         QProcess plan;
-        plan.start(QStringLiteral(TAVERN_BINARY), {"plan", "--region", "eu", "--locale", "enUS", "--fixtures",
-                                                    QStringLiteral(TAVERN_SOURCE_ROOT "/fixtures/ngdp/37.0.2.256589.255790-eu"), "--json"});
+        plan.start(QStringLiteral(TAVERN_BINARY),
+                   {"plan", "--region", "eu", "--locale", "enUS", "--fixtures", tavern::test::recordedDirectory(), "--json"});
         QVERIFY(plan.waitForFinished(60000));
         QCOMPARE(plan.exitCode(), 0);
         const QJsonObject object = QJsonDocument::fromJson(plan.readAllStandardOutput()).object();
@@ -897,11 +901,15 @@ private slots:
         for (qsizetype i = 0; i < 8 && i < sizes.size(); ++i)
             largest += sizes.at(i);
         QCOMPARE(storeShareBytes, largest);
-        // The Unity player beside it, when the reference copy is here.
+    }
+
+    // The Unity player's share of it, measured on the reference copy.
+    void theRoomOfThePlayerIsTheReferenceCopys()
+    {
         const QString player = QStringLiteral(TAVERN_SOURCE_ROOT "/reference/unity-player/6000.3.11f1");
-        if (QFileInfo(player).isDir())
-            QCOMPARE(treeBytes(player), playerBytes);
-        QVERIFY(gameBytes + downloadBytes > 13'500'000'000 && gameBytes + downloadBytes < 14'500'000'000);
+        if (!QFileInfo(player).isDir())
+            QSKIP(qPrintable(QStringLiteral("needs the reference copy of the Unity player in %1 (not part of the repository)").arg(player)));
+        QCOMPARE(treeBytes(player), playerBytes);
     }
 
     // ---- criterion 4: an earlier install is kept --------------------------------------------
@@ -2725,6 +2733,53 @@ private slots:
         // The old folder keeps its own, with the person's entries.
         QCOMPARE(xattrHex(source, "system.posix_acl_access"), access);
         QCOMPARE(QDir(source).entryList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot), theirs);
+    }
+
+    // The new folder is made with this user's group; giving it the old
+    // folder's group fails for a group this user is not in. The move goes
+    // on and its result says so, in the note the command and the window
+    // show (here the failure is the tests' stand-in for that EPERM).
+    void aMoveSaysWhenTheFolderCannotKeepItsGroup()
+    {
+        FakeUser user;
+        const QString source = user.path("games");
+        const QString target = user.path("new/gamez");
+        makeFolder(source);
+        addTheirs(source);
+        QVERIFY(chooseFolder(user.settings(), source, true).ok);
+        // A group of this user's besides its own that a folder may be given
+        // (in a user namespace the others show as the overflow group, which
+        // cannot be).
+        std::vector<gid_t> groups(64);
+        const int count = ::getgroups(int(groups.size()), groups.data());
+        gid_t other = gid_t(-1);
+        for (int i = 0; i < count && other == gid_t(-1); ++i) {
+            const gid_t group = groups[std::size_t(i)];
+            if (group != ::getegid() && ::chown(QFile::encodeName(source).constData(), uid_t(-1), group) == 0)
+                other = group;
+        }
+        if (other == gid_t(-1))
+            QSKIP("the test user is in no other group a folder may be given, so the old folder cannot have another group");
+        MoveRequest request;
+        request.settingsPath = user.settings();
+        request.to = target;
+        testing::failGroupChange = true;
+        const MoveOutcome outcome = moveFolder(request);
+        testing::failGroupChange = false;
+        QVERIFY2(outcome.ok, qPrintable(outcome.error));
+        QVERIFY2(outcome.error.startsWith(target + " has the group "), qPrintable(outcome.error));
+        QVERIFY2(outcome.error.contains(QString::fromLocal8Bit(std::strerror(EPERM))), qPrintable(outcome.error));
+        struct stat moved{};
+        QCOMPARE(::stat(QFile::encodeName(target).constData(), &moved), 0);
+        QVERIFY(moved.st_gid != other);
+        // Where the group can be given, it is, and nothing is said.
+        QCOMPARE(::chown(QFile::encodeName(target).constData(), uid_t(-1), other), 0);
+        request.to = user.path("again/gamez");
+        const MoveOutcome again = moveFolder(request);
+        QVERIFY2(again.ok, qPrintable(again.error));
+        QVERIFY2(!again.error.contains(" has the group "), qPrintable(again.error));
+        QCOMPARE(::stat(QFile::encodeName(request.to).constData(), &moved), 0);
+        QCOMPARE(moved.st_gid, other);
     }
 
     // Settings of the shape before the folder existed, whose places make a

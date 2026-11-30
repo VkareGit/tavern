@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Build output.
+# Build output, and the recordings of Blizzard's servers bin/record-fixtures
+# writes into build/recordings (Blizzard's bytes, never part of the
+# repository).
 build/
 *.o
 moc_*

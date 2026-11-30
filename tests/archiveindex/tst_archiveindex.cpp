@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// The archive index parser, checked against the three recorded indexes and
-// the numbers an independent reader gives (tools/verify_fixture_formats.py
+// The archive index parser, checked against the indexes of every build
+// under test (tests/fixtures.h: the synthetic builds and any recording) and
+// the numbers in its expected.json, the three recorded indexes against the
+// numbers an independent reader gives (tools/verify_fixture_formats.py
 // prints "INDEX blocks=7 entries=1056
 // TOC=137c8973f5d6528c footer=fac976710efe7907"), against small indexes
 // built here to reach each refusal, and end to end, offline: from a path in
@@ -10,7 +12,8 @@
 //
 // The loose-object index (fileindex.h, the CDN config's file-index) shares
 // the layout with a zero-byte offset field; it is built here the same way
-// and refused at each check. Its real bytes are not in the repository: with
+// and refused at each check, and the synthetic build's is read whole. Its
+// real bytes are not recorded: with
 // TAVERN_LOOSE_INDEX naming the fetched file (the CDN config's file-index
 // key, fetched from data/ as src/engine/cdnurl.h builds the URL), the
 // test also reads Blizzard's and checks it against its measured numbers and
@@ -33,12 +36,18 @@
 #include "fixtures.h"
 #include "installmanifest.h"
 #include "md5.h"
+#include "syntheticgame.h"
 #include "tactconfig.h"
 #include "tactsource.h"
 
 using namespace tavern;
-using tavern::test::fixturePath;
-using tavern::test::recordedBuild;
+using tavern::test::BuildUnderTest;
+using tavern::test::buildExpected;
+using tavern::test::buildFile;
+using tavern::test::buildFileByRole;
+using tavern::test::buildRecords;
+using tavern::test::buildsUnderTest;
+using tavern::test::recordedDirectory;
 using tavern::test::recordedFile;
 
 namespace {
@@ -228,12 +237,7 @@ Result<ArchiveIndex> recordedIndex(const char *name)
     return parseArchiveIndex(recordedFile(QString::fromLatin1(name) + QStringLiteral(".index")), key(name));
 }
 
-QString recordedDirectory()
-{
-    return fixturePath(QLatin1String(recordedBuild));
-}
-
-// What the build's own tables say about the recorded build.
+// What a build's own tables say about it.
 struct Build {
     BuildConfig build;
     CdnConfig cdn;
@@ -243,28 +247,36 @@ struct Build {
     QByteArray manifestBytes;
 };
 
-Build recordedBuildTables()
+Build buildTables(const QString &directory)
 {
     Build out;
-    const auto build = parseBuildConfig(recordedFile(QStringLiteral("db9bf1be15b694c65a3d16cf89c85b75.buildconfig")));
-    const auto cdn = parseCdnConfig(recordedFile(QStringLiteral("dfe3d976961f045f3b057ee3b984b565.cdnconfig")));
+    const auto build = parseBuildConfig(buildFileByRole(directory, QStringLiteral("build config")));
+    const auto cdn = parseCdnConfig(buildFileByRole(directory, QStringLiteral("CDN config")));
     if (!build || !cdn)
-        qFatal("the recorded configs do not parse");
+        qFatal("the configs of %s do not parse", qPrintable(directory));
     out.build = *build;
     out.cdn = *cdn;
-    out.host = QStringLiteral("level3.blizzard.com");
-    out.path = QStringLiteral("tpr/hs");
-    const auto encoding = decodeBlte(recordedFile(QStringLiteral("6d15191971932deee40407ac0b0c0c56.encoding")),
+    const QJsonObject index = QJsonDocument::fromJson(buildFile(directory, QStringLiteral("index.json"))).object();
+    out.host = index.value(QLatin1String("cdn_host")).toString();
+    out.path = index.value(QLatin1String("cdn_path")).toString();
+    const auto encoding = decodeBlte(buildFileByRole(directory, QStringLiteral("encoding table")),
                                      BlteExpected{build->encoding.encodingKey, build->encoding.contentKey,
                                                   build->encodingEncodedSize, build->encodingDecodedSize});
-    const auto manifest = decodeBlte(recordedFile(QStringLiteral("5022101dc4f7e58e2593e40f0330c6dc.install")),
+    const auto manifest = decodeBlte(buildFileByRole(directory, QStringLiteral("install manifest")),
                                      BlteExpected{*build->installEncodingKey, build->installContentKey,
                                                   build->installEncodedSize, build->installDecodedSize});
     if (!encoding || !manifest)
-        qFatal("the recorded encoding table or install manifest does not decode");
+        qFatal("the encoding table or install manifest of %s does not decode", qPrintable(directory));
     out.encodingBytes = encoding->content;
     out.manifestBytes = manifest->content;
     return out;
+}
+
+void addBuildRows()
+{
+    QTest::addColumn<QString>("directory");
+    for (const BuildUnderTest &build : buildsUnderTest())
+        QTest::newRow(qPrintable(build.name)) << build.directory;
 }
 
 } // namespace
@@ -273,9 +285,58 @@ class TestArchiveIndex : public QObject {
     Q_OBJECT
 
 private slots:
+    // Every index a build's recording holds, against its expected.json:
+    // the layout, the first and last entries, a lookup for every entry, and
+    // for the first archive how many of its keys the build's encoding table
+    // lists.
+    void everyBuildsIndexes_data() { addBuildRows(); }
+
+    void everyBuildsIndexes()
+    {
+        QFETCH(QString, directory);
+        const QJsonObject indexes = buildExpected(directory).value(QLatin1String("archive_indexes")).toObject();
+        QVERIFY(!indexes.isEmpty());
+        const auto encoding = parseEncodingTable(buildTables(directory).encodingBytes);
+        VERIFY_OK(encoding);
+        for (auto it = indexes.begin(); it != indexes.end(); ++it) {
+            const QJsonObject numbers = it.value().toObject();
+            const QByteArray data = buildFile(directory, it.key());
+            QCOMPARE(data.size(), numbers.value(QLatin1String("bytes")).toInteger());
+            const auto index = parseArchiveIndex(data, key(qPrintable(it.key().left(32))));
+            VERIFY_OK(index);
+            QCOMPARE(qint64(index->blockCount()), numbers.value(QLatin1String("blocks")).toInteger());
+            QCOMPARE(qint64(index->entries().size()), numbers.value(QLatin1String("entries")).toInteger());
+            QCOMPARE(hex8(index->footer().tocHash), numbers.value(QLatin1String("toc_checksum")).toString());
+            QCOMPARE(hex8(index->footer().footerHash), numbers.value(QLatin1String("footer_checksum")).toString());
+            const QJsonArray first = numbers.value(QLatin1String("first")).toArray();
+            const QJsonArray last = numbers.value(QLatin1String("last")).toArray();
+            QCOMPARE(toHex(index->entries().first().encodingKey), first.at(0).toString());
+            QCOMPARE(qint64(index->entries().first().size), first.at(1).toInteger());
+            QCOMPARE(qint64(index->entries().first().offset), first.at(2).toInteger());
+            QCOMPARE(toHex(index->entries().last().encodingKey), last.at(0).toString());
+            QCOMPARE(qint64(index->entries().last().size), last.at(1).toInteger());
+            QCOMPARE(qint64(index->entries().last().offset), last.at(2).toInteger());
+            for (const ArchiveIndexEntry &entry : index->entries()) {
+                const auto found = index->find(entry.encodingKey);
+                QVERIFY(found.has_value());
+                QCOMPARE(found->size, entry.size);
+                QCOMPARE(found->offset, entry.offset);
+            }
+            QVERIFY(!index->find(key("00000000000000000000000000000000")).has_value());
+            QVERIFY(!index->find(key("ffffffffffffffffffffffffffffffff")).has_value());
+            if (numbers.contains(QLatin1String("keys_in_encoding_table"))) {
+                qsizetype inBuild = 0;
+                for (const ArchiveIndexEntry &entry : index->entries())
+                    inBuild += encoding->findEncoded(entry.encodingKey).has_value();
+                QCOMPARE(qint64(inBuild), numbers.value(QLatin1String("keys_in_encoding_table")).toInteger());
+            }
+        }
+    }
+
     // The measured numbers for the first archive of the CDN config.
     void recordedFirstIndex()
     {
+        TAVERN_REQUIRE_RECORDING();
         const QByteArray data = recordedFile(QStringLiteral("01a1eb34da1545335a6de51713f60a47.index"));
         QCOMPARE(data.size(), 28868);
         const auto index = recordedIndex("01a1eb34da1545335a6de51713f60a47");
@@ -322,7 +383,7 @@ private slots:
         QVERIFY(!index->find(key("0034e0ff2f918568f7ca8fe32732939e")).has_value());
 
         // As measured, none of its keys belongs to this build.
-        const Build tables = recordedBuildTables();
+        const Build tables = buildTables(recordedDirectory());
         const auto encoding = parseEncodingTable(tables.encodingBytes);
         VERIFY_OK(encoding);
         qsizetype inBuild = 0;
@@ -333,6 +394,7 @@ private slots:
 
     void recordedSelectedIndexes()
     {
+        TAVERN_REQUIRE_RECORDING();
         const auto z = recordedIndex("839fbe893e28e1e82cd1b8f22b45821c");
         VERIFY_OK(z);
         const auto pkgInfo = z->find(key("eed2d3c5f9831e604fa1a8d8b9526bcd"));
@@ -354,14 +416,16 @@ private slots:
     // index.json describes each recorded object of a selected file; its
     // URLs are what the engine builds for the same keys, and its ranges are
     // what the parsed index says.
-    void recordedObjectsMatchIndexJson()
+    void objectsMatchIndexJson_data() { addBuildRows(); }
+
+    void objectsMatchIndexJson()
     {
-        const QJsonObject index = QJsonDocument::fromJson(recordedFile(QStringLiteral("index.json"))).object();
+        QFETCH(QString, directory);
+        const Build tables = buildTables(directory);
         int ranges = 0;
         int loose = 0;
         int indexes = 0;
-        for (const QJsonValue &value : index.value(QLatin1String("files")).toArray()) {
-            const QJsonObject record = value.toObject();
+        for (const QJsonObject &record : buildRecords(directory)) {
             const QString role = record.value(QLatin1String("role")).toString();
             const QString file = record.value(QLatin1String("file")).toString();
             const QString url = record.value(QLatin1String("url")).toString();
@@ -369,16 +433,16 @@ private slots:
                 ++indexes;
                 const auto archive = md5FromHex(file.left(32));
                 QVERIFY(archive.has_value());
-                QCOMPARE(*archiveIndexUrl(u"level3.blizzard.com", u"tpr/hs", *archive), url);
-                const auto parsed = parseArchiveIndex(recordedFile(file), *archive);
+                QCOMPARE(*archiveIndexUrl(tables.host, tables.path, *archive), url);
+                const auto parsed = parseArchiveIndex(buildFile(directory, file), *archive);
                 VERIFY_OK(parsed);
                 QVERIFY(parsed->find(*md5FromHex(record.value(QLatin1String("encoding_key")).toString())).has_value());
             } else if (role == QLatin1String("selected archive range")) {
                 ++ranges;
                 const auto archive = md5FromHex(file.left(32));
                 QVERIFY(archive.has_value());
-                QCOMPARE(*dataUrl(u"level3.blizzard.com", u"tpr/hs", *archive), url);
-                const auto parsed = parseArchiveIndex(recordedFile(file.left(32) + QStringLiteral(".index")), *archive);
+                QCOMPARE(*dataUrl(tables.host, tables.path, *archive), url);
+                const auto parsed = parseArchiveIndex(buildFile(directory, file.left(32) + QStringLiteral(".index")), *archive);
                 VERIFY_OK(parsed);
                 const auto entry = parsed->find(*md5FromHex(record.value(QLatin1String("encoding_key")).toString()));
                 QVERIFY(entry.has_value());
@@ -391,39 +455,49 @@ private slots:
                 ++loose;
                 const auto encodingKey = md5FromHex(file.left(32));
                 QVERIFY(encodingKey.has_value());
-                QCOMPARE(*dataUrl(u"level3.blizzard.com", u"tpr/hs", *encodingKey), url);
+                QCOMPARE(*dataUrl(tables.host, tables.path, *encodingKey), url);
             }
         }
-        QCOMPARE(indexes, 2);
-        QCOMPARE(ranges, 2);
+        // One archive member per ESpec the selected files use, with its
+        // archive's index, and one loose object (expected.json lists them).
+        const QStringList objects = buildExpected(directory).value(QLatin1String("objects")).toObject().keys();
+        QCOMPARE(qsizetype(ranges), objects.filter(QStringLiteral(".range")).size());
+        QCOMPARE(indexes, ranges);
         QCOMPARE(loose, 1);
+        QVERIFY(ranges >= 2);
     }
 
     // The offline chain: path -> content key -> encoding key -> archive
     // index entry (or loose object) -> recorded bytes -> BLTE -> MD5. The
-    // three files are the ones bin/record-fixtures chooses: the smallest
-    // selected file of each encoding spec stored in an archive ('z' and
-    // 'n'), and the smallest selected file stored loose.
+    // files are the ones bin/record-fixtures chooses (expected.json lists
+    // them): the smallest selected file of each encoding spec stored in an
+    // archive, and the smallest selected file stored loose.
     void pathToContentOffline_data()
     {
+        QTest::addColumn<QString>("directory");
         QTest::addColumn<QString>("path");
         QTest::addColumn<bool>("inArchive");
         QTest::addColumn<QString>("modes");
-        QTest::newRow("archive, zlib")
-            << QStringLiteral("BlizzardBrowser/BlizzardBrowser.app/Contents/Frameworks/BlizzardBrowser Helper (GPU).app/Contents/PkgInfo")
-            << true << QStringLiteral("Z");
-        QTest::newRow("archive, stored") << QStringLiteral("Data/OSX/initial_bgs_global-0516e06c-texture-0.unity3d") << true
-                                         << QStringLiteral("N");
-        QTest::newRow("loose, stored") << QStringLiteral("Data/OSX/playsound_base_enus-0dbe0cab-audio-0.unity3d") << false
-                                       << QString(33, u'N');
+        for (const BuildUnderTest &build : buildsUnderTest()) {
+            const QJsonObject objects = buildExpected(build.directory).value(QLatin1String("objects")).toObject();
+            for (auto it = objects.begin(); it != objects.end(); ++it) {
+                const QJsonObject object = it.value().toObject();
+                const bool inArchive = it.key().endsWith(QLatin1String(".range"));
+                QTest::newRow(qPrintable(QStringLiteral("%1, %2, %3").arg(build.name, inArchive ? QStringLiteral("archive") : QStringLiteral("loose"),
+                                                                          object.value(QLatin1String("espec")).toString())))
+                    << build.directory << object.value(QLatin1String("for_path")).toString() << inArchive
+                    << object.value(QLatin1String("blte_modes")).toString();
+            }
+        }
     }
 
     void pathToContentOffline()
     {
+        QFETCH(QString, directory);
         QFETCH(QString, path);
         QFETCH(bool, inArchive);
         QFETCH(QString, modes);
-        const Build tables = recordedBuildTables();
+        const Build tables = buildTables(directory);
         const auto encoding = parseEncodingTable(tables.encodingBytes);
         const auto manifest = parseInstallManifest(tables.manifestBytes);
         VERIFY_OK(encoding);
@@ -449,7 +523,7 @@ private slots:
 
         // Encoding key -> the recorded bytes, through the indexes of the
         // archives the CDN config lists and the recording holds.
-        RecordedSource source(recordedDirectory());
+        RecordedSource source(directory);
         QByteArray bytes;
         int indexesRead = 0;
         for (const Md5 &archive : tables.cdn.archives) {
@@ -467,7 +541,7 @@ private slots:
             VERIFY_OK(range);
             bytes = *range;
         }
-        QCOMPARE(indexesRead, 3);
+        QCOMPARE(qsizetype(indexesRead), buildExpected(directory).value(QLatin1String("archive_indexes")).toObject().size());
         if (!inArchive) {
             QVERIFY(bytes.isEmpty());
             const auto loose = source.object(TactObject::LooseObject, encodingKey);
@@ -491,12 +565,22 @@ private slots:
 
     void recordedSourceRefusals()
     {
-        RecordedSource source(recordedDirectory());
-        VERIFY_ERROR(source.archiveRange(key("839fbe893e28e1e82cd1b8f22b45821c"), 268435388, 50), ErrorKind::NotFound, "is not in");
-        VERIFY_ERROR(source.archiveRange(key("839fbe893e28e1e82cd1b8f22b45821c"), 0, 0), ErrorKind::Malformed, "is not a range");
-        VERIFY_ERROR(source.archiveRange(key("839fbe893e28e1e82cd1b8f22b45821c"), ~quint64(0), 2), ErrorKind::Malformed,
-                     "is not a range");
-        VERIFY_ERROR(source.object(TactObject::LooseObject, key("839fbe893e28e1e82cd1b8f22b45821c")), ErrorKind::NotFound, "is not in");
+        // A recorded range of the synthetic build, asked for one byte short.
+        const QString directory = tavern::test::standardRecording();
+        QString file;
+        for (const QJsonObject &record : buildRecords(directory))
+            if (record.value(QLatin1String("role")).toString() == QLatin1String("selected archive range"))
+                file = record.value(QLatin1String("file")).toString();
+        QVERIFY(!file.isEmpty());
+        const Md5 archive = key(qPrintable(file.left(32)));
+        const QStringList span = file.sliced(33).chopped(6).split(u'-');
+        const quint64 first = span.at(0).toULongLong(), last = span.at(1).toULongLong();
+        RecordedSource source(directory);
+        VERIFY_OK(source.archiveRange(archive, first, last - first + 1));
+        VERIFY_ERROR(source.archiveRange(archive, first, last - first), ErrorKind::NotFound, "is not in");
+        VERIFY_ERROR(source.archiveRange(archive, 0, 0), ErrorKind::Malformed, "is not a range");
+        VERIFY_ERROR(source.archiveRange(archive, ~quint64(0), 2), ErrorKind::Malformed, "is not a range");
+        VERIFY_ERROR(source.object(TactObject::LooseObject, archive), ErrorKind::NotFound, "is not in");
         VERIFY_ERROR(source.patchTable(u"../versions"), ErrorKind::NotFound, "no patch-service table");
         RecordedSource nowhere(QStringLiteral("/nonexistent/tavern"));
         VERIFY_ERROR(nowhere.patchTable(u"versions"), ErrorKind::NotFound, "is not in");
@@ -724,14 +808,43 @@ private slots:
         }
     }
 
+    // The synthetic build's loose-object index, as its CDN config names it:
+    // every loose object at its length, no archive member.
+    void syntheticLooseIndex()
+    {
+        const tavern::test::SyntheticBuild &build = tavern::test::standardBuilds().base;
+        QVERIFY(build.fileIndex.has_value());
+        const QByteArray bytes = build.whole.value("/" + cdnPath(u"tpr/hs", CdnArea::Data, *build.fileIndex, u".index")->toLatin1());
+        const auto index = parseFileIndex(bytes, *build.fileIndex);
+        VERIFY_OK(index);
+        QCOMPARE(index->footer().offsetBytes, quint8(0));
+        QCOMPARE(index->footer().sizeBytes, quint8(4));
+        qsizetype loose = 0, archived = 0;
+        for (const tavern::test::SyntheticObject &object : build.objects) {
+            const auto found = index->find(object.encodingKey);
+            if (object.loose) {
+                ++loose;
+                QVERIFY(found.has_value());
+                QCOMPARE(found->size, object.encodedSize);
+            } else {
+                ++archived;
+                QVERIFY(!found.has_value());
+            }
+        }
+        QCOMPARE(index->entries().size(), loose);
+        QCOMPARE(qint64(index->footer().entryCount), qint64(loose));
+        QVERIFY(loose >= 10 && archived > 300);
+    }
+
     // Blizzard's loose-object index of the recorded build, when it was
-    // fetched (not in the repository): its measured numbers, the recorded
-    // loose object listed at its length, the recorded archive members not.
+    // fetched (not recorded): its measured numbers, the recorded loose
+    // object listed at its length, the recorded archive members not.
     void recordedBuildLooseIndex()
     {
         const QString path = qEnvironmentVariable("TAVERN_LOOSE_INDEX");
         if (path.isEmpty())
             QSKIP("TAVERN_LOOSE_INDEX is not set (the index is fetched, not recorded)");
+        TAVERN_REQUIRE_RECORDING();
         QFile file(path);
         QVERIFY(file.open(QIODevice::ReadOnly));
         const QByteArray bytes = file.readAll();
@@ -770,15 +883,20 @@ private slots:
               qlonglong(index->entries().size()), qlonglong(index->blockCount()), archived);
     }
 
-    // Every prefix of the sample and a spread of single-byte changes of the
-    // recorded index: an error each, never a crash.
+    // Every prefix of the sample and a spread of single-byte changes of
+    // each build's first index: an error each, never a crash.
+    void truncatedAndCorrupted_data() { addBuildRows(); }
+
     void truncatedAndCorrupted()
     {
+        QFETCH(QString, directory);
         const BuiltIndex good = buildIndex(sampleSpec());
         for (qsizetype length = 0; length < good.bytes.size(); ++length)
             QVERIFY(!parseArchiveIndex(QByteArrayView(good.bytes).first(length), good.name).ok());
-        const QByteArray recorded = recordedFile(QStringLiteral("01a1eb34da1545335a6de51713f60a47.index"));
-        const Md5 name = key("01a1eb34da1545335a6de51713f60a47");
+        const QString file = tavern::test::buildFileOfRole(directory, QStringLiteral("archive index"));
+        const QByteArray recorded = buildFile(directory, file);
+        QVERIFY(!recorded.isEmpty());
+        const Md5 name = key(qPrintable(file.left(32)));
         for (qsizetype i = 0; i < recorded.size(); i += 61) {
             QByteArray copy = recorded;
             copy[i] = static_cast<char>(copy.at(i) ^ 0x10);

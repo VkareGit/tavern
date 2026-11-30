@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The install manifest parser and its tag filter, checked against the
-// recorded manifest and the numbers an independent reader gives
+// manifest of every build under test (tests/fixtures.h: the synthetic builds
+// and any recording) and the numbers in its expected.json, the synthetic
+// build's selection against the tags its generator gave each file, the
+// recorded manifest against the numbers an independent reader gives
 // (tools/verify_fixture_formats.py prints "IN tags=82
 // entries=47342 selected=5524 unique CKeys=5497 bytes=13287983093"), and
 // against small manifests built here to reach each refusal.
@@ -12,10 +15,15 @@
 #include "fixtures.h"
 #include "installmanifest.h"
 #include "md5.h"
+#include "syntheticgame.h"
 #include "tactconfig.h"
 
 using namespace tavern;
-using tavern::test::recordedFile;
+using tavern::test::BuildUnderTest;
+using tavern::test::buildExpected;
+using tavern::test::buildFileByRole;
+using tavern::test::buildsUnderTest;
+using tavern::test::recordedDirectory;
 
 namespace {
 
@@ -91,17 +99,25 @@ QList<Entry> sampleEntries()
     return entries;
 }
 
-QByteArray decodedRecordedManifest()
+// A build's install manifest, decoded.
+QByteArray decodedManifest(const QString &directory)
 {
-    const auto build = parseBuildConfig(recordedFile(QStringLiteral("db9bf1be15b694c65a3d16cf89c85b75.buildconfig")));
+    const auto build = parseBuildConfig(buildFileByRole(directory, QStringLiteral("build config")));
     if (!build)
-        qFatal("the recorded build config does not parse");
-    const auto decoded = decodeBlte(recordedFile(QStringLiteral("5022101dc4f7e58e2593e40f0330c6dc.install")),
+        qFatal("the build config of %s does not parse", qPrintable(directory));
+    const auto decoded = decodeBlte(buildFileByRole(directory, QStringLiteral("install manifest")),
                                     BlteExpected{*build->installEncodingKey, build->installContentKey,
                                                  build->installEncodedSize, build->installDecodedSize});
     if (!decoded)
-        qFatal("the recorded install manifest does not decode: %s", qUtf8Printable(decoded.error().message));
+        qFatal("the install manifest of %s does not decode: %s", qPrintable(directory), qUtf8Printable(decoded.error().message));
     return decoded->content;
+}
+
+void addBuildRows()
+{
+    QTest::addColumn<QString>("directory");
+    for (const BuildUnderTest &build : buildsUnderTest())
+        QTest::newRow(qPrintable(build.name)) << build.directory;
 }
 
 QStringList strings(std::initializer_list<const char *> list)
@@ -117,19 +133,85 @@ QStringList strings(std::initializer_list<const char *> list)
 class TestInstallManifest : public QObject {
     Q_OBJECT
 
-private:
-    QByteArray m_recorded;
-
 private slots:
-    void initTestCase()
+    // Every build's manifest and selection against its expected.json.
+    void everyBuildsManifest_data() { addBuildRows(); }
+
+    void everyBuildsManifest()
     {
-        m_recorded = decodedRecordedManifest();
-        QCOMPARE(m_recorded.size(), 4174043);
+        QFETCH(QString, directory);
+        const QByteArray data = decodedManifest(directory);
+        const QJsonObject expected = buildExpected(directory).value(QLatin1String("install")).toObject();
+        const auto number = [&](const char *name) { return expected.value(QLatin1String(name)).toInteger(-1); };
+        const auto manifest = parseInstallManifest(data);
+        VERIFY_OK(manifest);
+        QCOMPARE(qint64(manifest->tags().size()), number("tags"));
+        QCOMPARE(qint64(manifest->entries().size()), number("entries"));
+        qsizetype entriesStart = 10;
+        for (const InstallTag &tag : manifest->tags()) {
+            QCOMPARE(tag.mask.size(), (manifest->entries().size() + 7) / 8);
+            entriesStart += tag.name.toUtf8().size() + 1 + 2 + tag.mask.size();
+        }
+        QCOMPARE(qint64(entriesStart), number("entries_start"));
+        QStringList selection;
+        for (const QJsonValue &tag : expected.value(QLatin1String("selection_tags")).toArray())
+            selection.append(tag.toString());
+        const QJsonArray groups = expected.value(QLatin1String("selection_tag_groups")).toArray();
+        for (qsizetype i = 0; i < selection.size(); ++i)
+            QCOMPARE(qint64((*manifest->tag(selection.at(i)))->type), groups.at(i).toInteger());
+        const auto selected = manifest->select(selection);
+        VERIFY_OK(selected);
+        QCOMPARE(qint64(selected->size()), number("selected_files"));
+        QSet<QString> paths;
+        QSet<QString> keys;
+        quint64 bytes = 0;
+        for (const qsizetype i : *selected) {
+            const InstallEntry &entry = manifest->entries().at(i);
+            paths.insert(entry.path);
+            keys.insert(toHex(entry.contentKey));
+            bytes += entry.size;
+        }
+        QCOMPARE(qint64(paths.size()), number("selected_files"));
+        QCOMPARE(qint64(keys.size()), number("selected_unique_content_keys"));
+        QCOMPARE(qint64(bytes), number("selected_bytes"));
+        VERIFY_ERROR(manifest->select(strings({"OSX", "xxYY"})), ErrorKind::NotFound, "there is no tag 'xxYY'");
+    }
+
+    // The synthetic manifest's selection is the files the generator tagged
+    // so (tests/synthetic/syntheticgame.cpp), the region's tag included or not.
+    void syntheticSelection()
+    {
+        const auto &builds = tavern::test::standardBuilds();
+        const auto manifest = parseInstallManifest(decodedManifest(tavern::test::standardRecording()));
+        VERIFY_OK(manifest);
+        QCOMPARE(manifest->tags().size(), tavern::test::standardLayout().tags.size());
+        for (const tavern::test::SyntheticTag &tag : tavern::test::standardLayout().tags)
+            QCOMPARE((*manifest->tag(QString::fromLatin1(tag.name)))->type, tag.type);
+        for (const QList<QByteArray> &tags : QList<QList<QByteArray>>{{"OSX", "enUS", "Production"}, {"OSX", "enUS", "Production", "EU"},
+                                                                       {"OSX", "deDE", "Production"}, {"Windows", "enUS", "Production"},
+                                                                       {"OSX", "enUS", "Development"}}) {
+            QStringList names;
+            for (const QByteArray &tag : tags)
+                names.append(QString::fromLatin1(tag));
+            QList<qsizetype> declared;
+            for (qsizetype i = 0; i < builds.base.files.size(); ++i)
+                if (tavern::test::hasTags(builds.base.files.at(i), tags))
+                    declared.append(i);
+            const auto selected = manifest->select(names);
+            VERIFY_OK(selected);
+            QCOMPARE(QList<qsizetype>(selected->begin(), selected->end()), declared);
+        }
+        // The region's tag would leave out the files only some regions carry.
+        QVERIFY(manifest->select(strings({"OSX", "enUS", "Production", "EU"}))->size()
+                < manifest->select(strings({"OSX", "enUS", "Production"}))->size());
     }
 
     void recordedManifest()
     {
-        const auto manifest = parseInstallManifest(m_recorded);
+        TAVERN_REQUIRE_RECORDING();
+        const QByteArray recorded = decodedManifest(recordedDirectory());
+        QCOMPARE(recorded.size(), 4174043);
+        const auto manifest = parseInstallManifest(recorded);
         VERIFY_OK(manifest);
         QCOMPARE(manifest->tags().size(), 82);
         QCOMPARE(manifest->entries().size(), 47342);
@@ -150,7 +232,8 @@ private slots:
     // Acceptance criterion 2: OSX + enUS + Production gives 5 524 entries.
     void recordedSelection()
     {
-        const auto manifest = parseInstallManifest(m_recorded);
+        TAVERN_REQUIRE_RECORDING();
+        const auto manifest = parseInstallManifest(decodedManifest(recordedDirectory()));
         VERIFY_OK(manifest);
         const auto selected = manifest->select(strings({"OSX", "enUS", "Production"}));
         VERIFY_OK(selected);
@@ -282,10 +365,13 @@ private slots:
                      "path of entry 4 is not valid UTF-8");
     }
 
-    // Every prefix of the sample, and a spread of prefixes of the recorded
+    // Every prefix of the sample, and a spread of prefixes of each build's
     // manifest: an error each, never a crash.
+    void truncated_data() { addBuildRows(); }
+
     void truncated()
     {
+        QFETCH(QString, directory);
         const QByteArray good = manifestBytes(sampleTags(), sampleEntries());
         for (qsizetype length = 0; length < good.size(); ++length)
             QVERIFY(!parseInstallManifest(QByteArrayView(good).first(length)).ok());
@@ -299,9 +385,10 @@ private slots:
                     QVERIFY(result->entries().size() <= 9);
             }
         }
-        const qsizetype step = m_recorded.size() / 97;
-        for (qsizetype length = 0; length < m_recorded.size(); length += step)
-            QVERIFY(!parseInstallManifest(QByteArrayView(m_recorded).first(length)).ok());
+        const QByteArray whole = decodedManifest(directory);
+        const qsizetype step = whole.size() / 97;
+        for (qsizetype length = 0; length < whole.size(); length += step)
+            QVERIFY(!parseInstallManifest(QByteArrayView(whole).first(length)).ok());
     }
 };
 

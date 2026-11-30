@@ -1,21 +1,22 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Fetching a build's objects (src/fetch), against the scripted
-// local server of tests/net serving the recorded build
-// fixtures/ngdp/37.0.2.256589.255790-eu: the patch tables, both configs,
-// the encoding table, the install manifest, the three recorded archive
-// indexes, the two recorded archive members at their real offsets and the
-// recorded loose object. Nothing here touches the internet.
+// local server of tests/net serving each build under test (tests/fixtures.h:
+// the synthetic recordings of tests/synthetic, and Blizzard's recorded build
+// when it is present): the patch tables, both configs, the encoding table,
+// the install manifest, the recorded archive indexes, the recorded archive
+// members at their offsets and the recorded loose object. Nothing here
+// touches the internet.
 //
-// Blizzard's keys are the referee: the plan over the network must equal the
-// plan from the recording, and the three sample files must come out of the
-// store with the content keys the install manifest gives. Then the ways a
+// The build's own keys are the referee: the plan over the network must
+// equal the plan from the recording, and the sample files must come out of
+// the store with the content keys the install manifest gives. Then the ways a
 // mirror goes wrong (a dropped body, wrong bytes at the right length, a
 // 404), each shown to keep a bad object out of the store while a retry or
 // the next mirror recovers; cancellation; the parallel limit; progress; and
 // coalesced ranges.
 //
 // The loose-object index against synthetic builds
-// (tests/install/syntheticbuild.h), whose CDN config names one as
+// (tests/synthetic/syntheticbuild.h), whose CDN config names one as
 // Blizzard's do: proven, cached and used, so no loose object is asked for
 // on a guess and an object on no path is never asked for; each way it can
 // be missing or wrong falls back to the guess and never stores a wrong
@@ -48,11 +49,13 @@
 #include "testserver.h"
 
 using namespace tavern;
+using tavern::test::BuildUnderTest;
 using tavern::test::Script;
 using tavern::test::TestServer;
-using tavern::test::fixturePath;
-using tavern::test::recordedBuild;
-using tavern::test::recordedFile;
+using tavern::test::buildExpected;
+using tavern::test::buildFile;
+using tavern::test::buildRecords;
+using tavern::test::buildsUnderTest;
 using namespace std::chrono_literals;
 
 namespace {
@@ -85,18 +88,12 @@ QByteArray urlPath(const QString &url)
     return QUrl(url).path().toLatin1();
 }
 
-QJsonArray recordedFiles()
+// Every recorded response of a build under the path it was recorded from;
+// the archive members as slices of their archives at their offsets.
+void serveRecording(TestServer &server, const QString &directory)
 {
-    return QJsonDocument::fromJson(recordedFile(QStringLiteral("index.json"))).object().value(QLatin1String("files")).toArray();
-}
-
-// Every recorded response under the path it was recorded from; the archive
-// members as slices of their archives at their real offsets.
-void serveRecording(TestServer &server)
-{
-    for (const QJsonValue &value : recordedFiles()) {
-        const QJsonObject file = value.toObject();
-        const QByteArray body = recordedFile(file.value(QLatin1String("file")).toString());
+    for (const QJsonObject &file : buildRecords(directory)) {
+        const QByteArray body = buildFile(directory, file.value(QLatin1String("file")).toString());
         QVERIFY(!body.isEmpty());
         const QByteArray path = urlPath(file.value(QLatin1String("url")).toString());
         const QString role = file.value(QLatin1String("role")).toString();
@@ -108,13 +105,73 @@ void serveRecording(TestServer &server)
             script.body = body;
             script.bodyOffset = parts.at(0).toLongLong();
             script.completeLength = parts.at(2).toLongLong();
-            server.route(path.startsWith("/") ? path : "/" + path, script);
+            // Routed by its Range header too: an archive may have several
+            // recorded members.
+            server.route(path.startsWith("/") ? path : "/" + path, file.value(QLatin1String("range")).toString().toLatin1(), {script});
             continue;
         }
-        // The recording used us.patch.battle.net:1119/hsb/...; the local
+        // The recording used the patch service's own host; the local
         // server answers the same paths.
         server.route(path, Script{.body = body});
     }
+}
+
+// What a recording holds, for the tests below: its archive indexes (the
+// first archive's, then the selected ones) with their sizes and entry
+// counts, and its samples of selected files.
+struct Recording {
+    QList<Md5> indexes;
+    QList<qsizetype> indexBytes;
+    qint64 indexEntries = 0;
+    QJsonObject firstEntry;
+    struct Sample {
+        QString file;
+        QString forPath;
+        Md5 encodingKey{};
+        bool loose = false;
+        Md5 archive{};
+        quint64 offset = 0;
+        quint64 size = 0;
+        quint64 contentSize = 0;
+    };
+    QList<Sample> samples;
+    QByteArray indexPath(qsizetype i) const
+    {
+        return "/" + cdnPath(QStringLiteral("tpr/hs"), CdnArea::Data, indexes.at(i), u".index")->toLatin1();
+    }
+};
+
+Recording recordingOf(const QString &directory)
+{
+    Recording recording;
+    for (const QJsonObject &record : buildRecords(directory)) {
+        const QString role = record.value(QLatin1String("role")).toString();
+        const QString file = record.value(QLatin1String("file")).toString();
+        if ((role == QLatin1String("archive index") || role == QLatin1String("selected archive index"))
+            && !recording.indexes.contains(*md5FromHex(file.left(32)))) {
+            recording.indexes.append(*md5FromHex(file.left(32)));
+            recording.indexBytes.append(qsizetype(record.value(QLatin1String("size")).toInteger()));
+        }
+        if (role == QLatin1String("selected archive range") || role == QLatin1String("selected loose object")) {
+            Recording::Sample sample;
+            sample.file = file;
+            sample.forPath = record.value(QLatin1String("for_path")).toString();
+            sample.encodingKey = *md5FromHex(record.value(QLatin1String("encoding_key")).toString());
+            sample.loose = role == QLatin1String("selected loose object");
+            sample.size = quint64(record.value(QLatin1String("size")).toInteger());
+            sample.contentSize = quint64(record.value(QLatin1String("content_size")).toInteger());
+            if (!sample.loose) {
+                sample.archive = *md5FromHex(file.left(32));
+                sample.offset = file.sliced(33).section(u'-', 0, 0).toULongLong();
+            }
+            recording.samples.append(sample);
+        }
+    }
+    const QJsonObject indexes = buildExpected(directory).value(QLatin1String("archive_indexes")).toObject();
+    for (auto it = indexes.begin(); it != indexes.end(); ++it)
+        recording.indexEntries += it.value().toObject().value(QLatin1String("entries")).toInteger();
+    recording.firstEntry = indexes.value(toHex(recording.indexes.first()) + QStringLiteral(".index")).toObject();
+    return recording;
 }
 
 NetworkSourceOptions optionsFor(const TestServer &server, int parallel = 4)
@@ -297,6 +354,13 @@ Archive makeArchive(int count, qsizetype gap, quint32 seed)
     return archive;
 }
 
+void addBuildRows()
+{
+    QTest::addColumn<QString>("directory");
+    for (const BuildUnderTest &build : buildsUnderTest())
+        QTest::newRow(qPrintable(build.name)) << build.directory;
+}
+
 QByteArray archivePath(const Md5 &name)
 {
     return "/" + cdnPath(cdnPathOfRecording, CdnArea::Data, name)->toLatin1();
@@ -311,11 +375,16 @@ private slots:
     void init();
     void cleanup();
 
+    void planOverTheNetworkEqualsRecording_data() { addBuildRows(); }
     void planOverTheNetworkEqualsRecording();
+    void storeKeepsTheMetadata_data() { addBuildRows(); }
     void storeKeepsTheMetadata();
+    void indexesAreFetchedProvenAndCached_data() { addBuildRows(); }
     void indexesAreFetchedProvenAndCached();
+    void corruptIndexNeverEntersTheStore_data() { addBuildRows(); }
     void corruptIndexNeverEntersTheStore();
-    void threeRecordedSamplesEndToEnd();
+    void recordedSamplesEndToEnd_data() { addBuildRows(); }
+    void recordedSamplesEndToEnd();
     void droppedBodyIsRetried();
     void wrongBytesRightLengthNeverStored();
     void wrongBytesOnEveryAttemptFails();
@@ -327,8 +396,11 @@ private slots:
     void coalescedRanges();
     void sinkAndDestinationAreExclusive();
     // Limits on what the network may make Tavern hold, and where trust starts.
+    void indexesHaveATotalBudget_data() { addBuildRows(); }
     void indexesHaveATotalBudget();
+    void theIndexBudgetIsChargedWhileTheBytesArrive_data() { addBuildRows(); }
     void theIndexBudgetIsChargedWhileTheBytesArrive();
+    void theIndexBudgetsHoldBeforeAnythingIsReadOrKept_data() { addBuildRows(); }
     void theIndexBudgetsHoldBeforeAnythingIsReadOrKept();
     void theVersionTablesComeOverHttps();
     // A broken body resumes into the same sink.
@@ -336,6 +408,7 @@ private slots:
     void brokenLooseObjectResumes();
     void brokenSpanResumesInAMemberAndInAGap_data();
     void brokenSpanResumesInAMemberAndInAGap();
+    void brokenIndexResumesWithinItsBudget_data() { addBuildRows(); }
     void brokenIndexResumesWithinItsBudget();
 
     void looseObjectsComeFromTheirIndex();
@@ -373,14 +446,16 @@ void TestFetch::cleanup()
 
 void TestFetch::planOverTheNetworkEqualsRecording()
 {
-    serveRecording(*m_server);
+    QFETCH(QString, directory);
+    serveRecording(*m_server, directory);
     NetworkSource network(optionsFor(*m_server));
     const auto overNetwork = planInstall(network, PlanRequest{QStringLiteral("eu"), QStringLiteral("enUS")});
     VERIFY_OK(overNetwork);
-    RecordedSource recorded(fixturePath(QLatin1String(recordedBuild)));
+    RecordedSource recorded(directory);
     const auto fromRecording = planInstall(recorded, PlanRequest{QStringLiteral("eu"), QStringLiteral("enUS")});
     VERIFY_OK(fromRecording);
-    QCOMPARE(overNetwork->files.size(), 5390);
+    QCOMPARE(qint64(overNetwork->files.size() + overNetwork->dropped.size()),
+             buildExpected(directory).value(QLatin1String("install")).toObject().value(QLatin1String("selected_files")).toInteger());
     QCOMPARE(overNetwork->files.size(), fromRecording->files.size());
     for (qsizetype i = 0; i < overNetwork->files.size(); ++i) {
         QCOMPARE(overNetwork->files.at(i).path, fromRecording->files.at(i).path);
@@ -394,7 +469,8 @@ void TestFetch::planOverTheNetworkEqualsRecording()
 
 void TestFetch::storeKeepsTheMetadata()
 {
-    serveRecording(*m_server);
+    QFETCH(QString, directory);
+    serveRecording(*m_server, directory);
     {
         NetworkSource network(optionsFor(*m_server), &*m_store);
         VERIFY_OK(planInstall(network, PlanRequest{QStringLiteral("eu"), QStringLiteral("enUS")}));
@@ -412,40 +488,48 @@ void TestFetch::storeKeepsTheMetadata()
 
 void TestFetch::indexesAreFetchedProvenAndCached()
 {
-    serveRecording(*m_server);
-    const QList<Md5> archives = {*md5FromHex(u"01a1eb34da1545335a6de51713f60a47"), *md5FromHex(u"76ac32f6a96482834d4b2e5e55a117cd"),
-                                 *md5FromHex(u"839fbe893e28e1e82cd1b8f22b45821c")};
+    QFETCH(QString, directory);
+    serveRecording(*m_server, directory);
+    const Recording recording = recordingOf(directory);
+    const QList<Md5> &archives = recording.indexes;
     NetworkSource network(optionsFor(*m_server), &*m_store);
     const auto locator = network.locateArchives(archives);
     VERIFY_OK(locator);
-    QCOMPARE(locator->archiveCount(), 3);
-    // 1 056 entries in the first index (tools/verify_fixture_formats.py); the other two are recorded
-    // for the two sample files.
-    QVERIFY(locator->entryCount() > 1056);
-    const auto first = locator->find(*md5FromHex(u"0034e0ff2f918568f7ca8fe32732939d"));
+    QCOMPARE(locator->archiveCount(), archives.size());
+    QCOMPARE(qint64(locator->entryCount()), recording.indexEntries);
+    // The first index's first entry (expected.json, as
+    // tools/verify_fixture_formats.py measured it for the recorded build).
+    const QJsonArray firstEntry = recording.firstEntry.value(QLatin1String("first")).toArray();
+    const auto first = locator->find(*md5FromHex(firstEntry.at(0).toString()));
     QVERIFY(first);
-    QCOMPARE(first->offset, quint64(165445187));
-    QCOMPARE(first->size, quint64(55204));
-    const auto pkgInfo = locator->find(*md5FromHex(u"eed2d3c5f9831e604fa1a8d8b9526bcd"));
-    QVERIFY(pkgInfo);
-    QCOMPARE(pkgInfo->archive, archives.at(2));
-    QCOMPARE(pkgInfo->offset, quint64(268435388));
-    QCOMPARE(pkgInfo->size, quint64(51));
-    QVERIFY(!locator->find(*md5FromHex(u"40563c9104d6e73f4fb15e288213aba7")));
-    QCOMPARE(m_store->usage()->index.objects, 3);
+    QCOMPARE(qint64(first->offset), firstEntry.at(2).toInteger());
+    QCOMPARE(qint64(first->size), firstEntry.at(1).toInteger());
+    // Every recorded member where its file name says, the loose object nowhere.
+    for (const Recording::Sample &sample : recording.samples) {
+        const auto found = locator->find(sample.encodingKey);
+        QCOMPARE(found.has_value(), !sample.loose);
+        if (!sample.loose) {
+            QCOMPARE(found->archive, sample.archive);
+            QCOMPARE(found->offset, sample.offset);
+            QCOMPARE(found->size, sample.size);
+        }
+    }
+    QCOMPARE(qsizetype(m_store->usage()->index.objects), archives.size());
 
     NetworkSource again(optionsFor(*m_server), &*m_store);
     VERIFY_OK(again.locateArchives(archives));
-    QCOMPARE(again.storeHits(), 3);
-    QCOMPARE(m_server->hitCount(urlPath(QStringLiteral("/tpr/hs/data/01/a1/01a1eb34da1545335a6de51713f60a47.index"))), 1);
+    QCOMPARE(qsizetype(again.storeHits()), archives.size());
+    QCOMPARE(m_server->hitCount(recording.indexPath(0)), 1);
 }
 
 void TestFetch::corruptIndexNeverEntersTheStore()
 {
-    serveRecording(*m_server);
-    const Md5 archive = *md5FromHex(u"76ac32f6a96482834d4b2e5e55a117cd");
-    const QByteArray good = recordedFile(QStringLiteral("76ac32f6a96482834d4b2e5e55a117cd.index"));
-    const QByteArray path = "/tpr/hs/data/76/ac/76ac32f6a96482834d4b2e5e55a117cd.index";
+    QFETCH(QString, directory);
+    serveRecording(*m_server, directory);
+    const Recording recording = recordingOf(directory);
+    const Md5 archive = recording.indexes.last();
+    const QByteArray good = buildFile(directory, toHex(archive) + QStringLiteral(".index"));
+    const QByteArray path = recording.indexPath(recording.indexes.size() - 1);
     // An entry changed: same length, so only the proof can tell.
     m_server->route(path, Script{.body = flipped(good, 100)});
     NetworkSource network(optionsFor(*m_server), &*m_store);
@@ -462,47 +546,53 @@ void TestFetch::corruptIndexNeverEntersTheStore()
     QVERIFY(m_store->contains(StoreArea::Index, archive));
 }
 
-// The three files whose objects bin/record-fixtures kept: a PkgInfo of the
-// browser (zlib, inside archive 839f...), a texture bundle (stored, inside
-// archive 76ac...) and a sound bundle (a 2 MB loose object). Each is found
-// through the plan and the indexes, fetched, decoded into the store and
-// compared with the content key Blizzard's manifest gives.
-void TestFetch::threeRecordedSamplesEndToEnd()
+// The files whose objects bin/record-fixtures kept (for the recorded
+// build: a PkgInfo of the browser, zlib, inside archive 839f...; a texture
+// bundle, stored, inside archive 76ac...; a 2 MB sound bundle, loose). Each
+// one the install keeps is found through the plan and the indexes,
+// fetched, decoded into the store and compared with the content key the
+// build's manifest gives.
+void TestFetch::recordedSamplesEndToEnd()
 {
-    serveRecording(*m_server);
+    QFETCH(QString, directory);
+    serveRecording(*m_server, directory);
+    const Recording recording = recordingOf(directory);
     NetworkSource network(optionsFor(*m_server), &*m_store);
     const auto plan = planInstall(network, PlanRequest{QStringLiteral("eu"), QStringLiteral("enUS")});
     VERIFY_OK(plan);
-    const auto locator = network.locateArchives({*md5FromHex(u"76ac32f6a96482834d4b2e5e55a117cd"), *md5FromHex(u"839fbe893e28e1e82cd1b8f22b45821c")});
+    const auto locator = network.locateArchives(recording.indexes);
     VERIFY_OK(locator);
 
     QSet<QString> samplePaths;
-    for (const QJsonValue &value : recordedFiles())
-        if (value.toObject().contains(QLatin1String("for_path")))
-            samplePaths.insert(value.toObject().value(QLatin1String("for_path")).toString());
-    QCOMPARE(samplePaths.size(), 3);
+    for (const Recording::Sample &sample : recording.samples)
+        samplePaths.insert(sample.forPath);
+    QCOMPARE(samplePaths.size(), recording.samples.size());
     QList<FetchItem> items;
     int inArchives = 0;
+    qint64 contentBytes = 0, encodedBytes = 0;
     for (const PlannedFile &file : plan->files) {
         if (!samplePaths.contains(file.source))
             continue;
         items.append(locateItem(ObjectRequest{file.contentKey, file.encodingKey, file.size, file.encodedSize}, *locator));
         inArchives += items.last().archive ? 1 : 0;
+        contentBytes += qint64(file.size);
+        encodedBytes += qint64(file.encodedSize.value_or(0));
     }
-    QCOMPARE(items.size(), 3);
-    QCOMPARE(inArchives, 2);
+    // The loose one and at least one from an archive.
+    QVERIFY(items.size() >= 2);
+    QCOMPARE(inArchives, items.size() - 1);
 
     QList<FetchProgress> seen;
     const FetchReport report = fetchContent(**network.cdnDownloader(), *m_store, items, fetchOptions(),
                                             [&](const FetchProgress &progress, ContentFetcher &) { seen.append(progress); });
     QVERIFY2(report.ok(), qPrintable(report.failures.isEmpty() ? QString() : report.failures.front().message));
-    QCOMPARE(report.progress.filesTotal, 3);
-    QCOMPARE(report.progress.filesDone, 3);
-    QCOMPARE(report.progress.bytesTotal, qint64(8 + 2119 + 2103684));
+    QCOMPARE(report.progress.filesTotal, items.size());
+    QCOMPARE(report.progress.filesDone, items.size());
+    QCOMPARE(report.progress.bytesTotal, contentBytes);
     QCOMPARE(report.progress.bytesDone, report.progress.bytesTotal);
-    QCOMPARE(report.progress.bytesReceived, qint64(51 + 2156 + 2104521));
+    QCOMPARE(report.progress.bytesReceived, encodedBytes);
     QVERIFY(!seen.isEmpty());
-    QCOMPARE(seen.last().filesDone, 3);
+    QCOMPARE(seen.last().filesDone, items.size());
     for (const FetchItem &item : items) {
         const auto stored = m_store->read(StoreArea::Content, item.object.contentKey);
         VERIFY_OK(stored);
@@ -732,18 +822,23 @@ void TestFetch::sinkAndDestinationAreExclusive()
 
 void TestFetch::indexesHaveATotalBudget()
 {
-    serveRecording(*m_server);
-    const QList<Md5> archives = {*md5FromHex(u"01a1eb34da1545335a6de51713f60a47"), *md5FromHex(u"76ac32f6a96482834d4b2e5e55a117cd"),
-                                 *md5FromHex(u"839fbe893e28e1e82cd1b8f22b45821c")};
-    // Together the three recorded indexes hold more than these budgets.
+    QFETCH(QString, directory);
+    serveRecording(*m_server, directory);
+    const Recording recording = recordingOf(directory);
+    const QList<Md5> &archives = recording.indexes;
+    QVERIFY(archives.size() >= 3);
+    qsizetype totalBytes = 0;
+    for (const qsizetype bytes : recording.indexBytes)
+        totalBytes += bytes;
+    // Together the recorded indexes hold more than these budgets.
     NetworkSourceOptions bytes = optionsFor(*m_server);
-    bytes.maxIndexBytesTotal = 40000;
+    bytes.maxIndexBytesTotal = totalBytes - 1;
     bytes.indexBatch = 1;
     const auto tooLarge = NetworkSource(bytes).locateArchives(archives);
     QVERIFY(!tooLarge);
     QCOMPARE(tooLarge.error().kind, ErrorKind::TooLarge);
     NetworkSourceOptions entries = optionsFor(*m_server);
-    entries.maxIndexEntriesTotal = 1500;
+    entries.maxIndexEntriesTotal = recording.indexEntries - 1;
     const auto tooMany = NetworkSource(entries).locateArchives(archives);
     QVERIFY(!tooMany);
     QCOMPARE(tooMany.error().kind, ErrorKind::TooLarge);
@@ -755,17 +850,19 @@ void TestFetch::indexesHaveATotalBudget()
     const auto whole = NetworkSource(optionsFor(*m_server)).locateArchives(archives);
     VERIFY_OK(whole);
     QCOMPARE(batched->entryCount(), whole->entryCount());
-    QCOMPARE(batched->find(*md5FromHex(u"eed2d3c5f9831e604fa1a8d8b9526bcd"))->offset, quint64(268435388));
+    for (const Recording::Sample &sample : recording.samples)
+        if (!sample.loose)
+            QCOMPARE(batched->find(sample.encodingKey)->offset, sample.offset);
     // An archive listed twice is refused before anything is fetched.
-    const int before = m_server->hitCount(urlPath(QStringLiteral("/tpr/hs/data/01/a1/01a1eb34da1545335a6de51713f60a47.index")));
+    const int before = m_server->hitCount(recording.indexPath(0));
     NetworkSource twice(optionsFor(*m_server));
     const auto doubled = twice.locateArchives({archives.at(0), archives.at(1), archives.at(0)});
     QVERIFY(!doubled);
     QCOMPARE(doubled.error().kind, ErrorKind::Ambiguous);
-    QCOMPARE(m_server->hitCount(urlPath(QStringLiteral("/tpr/hs/data/01/a1/01a1eb34da1545335a6de51713f60a47.index"))), before);
+    QCOMPARE(m_server->hitCount(recording.indexPath(0)), before);
     // And a CDN config that lists one twice does not parse.
-    const QByteArray config = "# CDN Configuration\n\narchives = 01a1eb34da1545335a6de51713f60a47 76ac32f6a96482834d4b2e5e55a117cd "
-                              "01a1eb34da1545335a6de51713f60a47\n";
+    const QByteArray config = "# CDN Configuration\n\narchives = " + toHex(archives.at(0)).toLatin1() + " " + toHex(archives.at(1)).toLatin1() + " "
+                              + toHex(archives.at(0)).toLatin1() + "\n";
     const auto parsed = parseCdnConfig(config);
     QVERIFY(!parsed);
     QCOMPARE(parsed.error().kind, ErrorKind::Ambiguous);
@@ -780,29 +877,31 @@ void TestFetch::theIndexBudgetIsChargedWhileTheBytesArrive()
     // stopped at the budget (TooLarge), not received whole and then
     // refused by its proof, and the two good indexes fetched with it are not
     // stored either.
-    serveRecording(*m_server);
-    const QList<Md5> archives = {*md5FromHex(u"01a1eb34da1545335a6de51713f60a47"), *md5FromHex(u"76ac32f6a96482834d4b2e5e55a117cd"),
-                                 *md5FromHex(u"839fbe893e28e1e82cd1b8f22b45821c")};
-    m_server->route("/tpr/hs/data/83/9f/839fbe893e28e1e82cd1b8f22b45821c.index", Script{.body = QByteArray(4 << 20, 'x')});
+    QFETCH(QString, directory);
+    serveRecording(*m_server, directory);
+    const Recording recording = recordingOf(directory);
+    const QList<Md5> archives = recording.indexes;
+    QVERIFY(archives.size() >= 3);
+    m_server->route(recording.indexPath(2), Script{.body = QByteArray(4 << 20, 'x')});
     NetworkSourceOptions options = optionsFor(*m_server);
-    options.maxIndexBytesTotal = 28868 + 45348 + 1000;
+    options.maxIndexBytesTotal = recording.indexBytes.at(0) + recording.indexBytes.at(1) + 1000;
     NetworkSource network(options, &*m_store);
     const auto refused = network.locateArchives(archives);
     QVERIFY(!refused);
     QVERIFY2(refused.error().kind == ErrorKind::TooLarge, qPrintable(refused.error().message));
     QCOMPARE(m_store->usage()->index.objects, 0);
     // An index the store holds counts too, before anything is fetched.
-    serveRecording(*m_server);
+    serveRecording(*m_server, directory);
     {
         NetworkSource first(optionsFor(*m_server), &*m_store);
         VERIFY_OK(first.locateArchives({archives.at(1)}));
     }
-    options.maxIndexBytesTotal = 45348 - 1;
-    const int before = m_server->hitCount(urlPath(QStringLiteral("/tpr/hs/data/01/a1/01a1eb34da1545335a6de51713f60a47.index")));
+    options.maxIndexBytesTotal = recording.indexBytes.at(1) - 1;
+    const int before = m_server->hitCount(recording.indexPath(0));
     const auto overStored = NetworkSource(options, &*m_store).locateArchives({archives.at(1), archives.at(0)});
     QVERIFY(!overStored);
     QCOMPARE(overStored.error().kind, ErrorKind::TooLarge);
-    QCOMPARE(m_server->hitCount(urlPath(QStringLiteral("/tpr/hs/data/01/a1/01a1eb34da1545335a6de51713f60a47.index"))), before);
+    QCOMPARE(m_server->hitCount(recording.indexPath(0)), before);
 }
 
 void TestFetch::theVersionTablesComeOverHttps()
@@ -834,9 +933,9 @@ void TestFetch::theIndexBudgetsHoldBeforeAnythingIsReadOrKept()
     // into the store. The byte budget: an index in the store larger than
     // what is left is refused before it is read into memory (a 512 MiB one
     // here; the process's peak memory shows whether it was read).
-    serveRecording(*m_server);
-    const QList<Md5> archives = {*md5FromHex(u"01a1eb34da1545335a6de51713f60a47"), *md5FromHex(u"76ac32f6a96482834d4b2e5e55a117cd"),
-                                 *md5FromHex(u"839fbe893e28e1e82cd1b8f22b45821c")};
+    QFETCH(QString, directory);
+    serveRecording(*m_server, directory);
+    const QList<Md5> archives = recordingOf(directory).indexes;
     NetworkSourceOptions entries = optionsFor(*m_server);
     entries.maxIndexEntriesTotal = 10;
     const auto tooMany = NetworkSource(entries, &*m_store).locateArchives(archives);
@@ -979,14 +1078,19 @@ void TestFetch::brokenIndexResumesWithinItsBudget()
     // The budgeted index sink keeps what it was charged across the break,
     // and charges only the rest: a budget of exactly the index's size
     // holds, which a second charge for the resumed bytes would not.
-    serveRecording(*m_server);
-    const Md5 archive = *md5FromHex(u"76ac32f6a96482834d4b2e5e55a117cd");
-    const QByteArray path = "/tpr/hs/data/76/ac/76ac32f6a96482834d4b2e5e55a117cd.index";
-    const QByteArray index = recordedFile(QStringLiteral("76ac32f6a96482834d4b2e5e55a117cd.index"));
-    QCOMPARE(index.size(), qsizetype(45348));
+    QFETCH(QString, directory);
+    serveRecording(*m_server, directory);
+    // The largest recorded index, broken in its middle.
+    const Recording recording = recordingOf(directory);
+    const qsizetype largest = qsizetype(std::max_element(recording.indexBytes.begin(), recording.indexBytes.end()) - recording.indexBytes.begin());
+    const Md5 archive = recording.indexes.at(largest);
+    const QByteArray path = recording.indexPath(largest);
+    const QByteArray index = buildFile(directory, toHex(archive) + QStringLiteral(".index"));
+    QCOMPARE(index.size(), recording.indexBytes.at(largest));
+    const qint64 breakAt = index.size() / 2;
     const Script whole{.body = index, .lastModified = "Thu, 21 May 2026 15:25:54 GMT", .date = "Mon, 30 Nov 2026 07:29:20 GMT"};
     Script broken = whole;
-    broken.sendBytes = 20000;
+    broken.sendBytes = breakAt;
     m_server->route(path, QByteArray(), QList<Script>{broken, whole});
     m_server->route(path, whole);
     NetworkSourceOptions options = optionsFor(*m_server);
@@ -998,7 +1102,7 @@ void TestFetch::brokenIndexResumesWithinItsBudget()
     QVERIFY(located->entryCount() > 0);
     const QList<test::Hit> resumed = rangedHits(*m_server, path);
     QCOMPARE(resumed.size(), 1);
-    QCOMPARE(resumed[0].range, QByteArray("bytes=20000-45347"));
+    QCOMPARE(resumed[0].range, "bytes=" + QByteArray::number(breakAt) + "-" + QByteArray::number(index.size() - 1));
     QCOMPARE(resumed[0].ifRange, QByteArray("Thu, 21 May 2026 15:25:54 GMT"));
     QCOMPARE(*m_store->read(StoreArea::Index, archive), index);
 }

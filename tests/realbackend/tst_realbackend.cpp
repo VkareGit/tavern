@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// The real backend (src/app/realbackend.h), offline: the synthetic builds of tests/install served by the local test
+// The real backend (src/app/realbackend.h), offline: the synthetic builds of tests/synthetic served by the local test
 // server of tests/net with a fake Unity release API and package (tests/unity),
 // whose Linux player is a small shell script standing in for the game. The
 // script records what it was started with (its environment, its arguments,

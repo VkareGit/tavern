@@ -16,8 +16,9 @@
 // every ESpec number inside the dictionary, and every record found again by
 // its own key. A broken promise traps like a crash does.
 //
-// The seeds are small tables cut from the recorded, BLTE-decoded encoding
-// table (tools/make_fuzz_seeds.py; bin/check writes them). By hand:
+// The seeds are small tables cut from the BLTE-decoded encoding tables of
+// the synthetic builds and of any recording, and the synthetic tables whole
+// (tools/make_fuzz_seeds.py; bin/fuzz writes them). By hand:
 //   build/check/fuzz/tests/fuzz/encodingtable/fuzz_encodingtable -max_total_time=60 \
 //       build/fuzz-corpus/encodingtable build/check/fuzz-seeds/encodingtable
 

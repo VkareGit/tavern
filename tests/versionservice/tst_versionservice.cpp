@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The patch-service tables, the two config files and the CDN URLs, checked
-// against the recorded build and the numbers an independent reader gives
-// (tools/verify_fixture_formats.py prints them), and
-// against broken input that must give an error, never a crash.
+// against the synthetic builds (tests/synthetic) and the numbers their
+// generator declares, against the recorded build when it is present
+// (tests/fixtures.h) and the numbers an independent reader gives for it
+// (tools/verify_fixture_formats.py prints them), and against broken input
+// that must give an error, never a crash.
 
 #include <QtTest>
 
@@ -14,11 +16,19 @@
 #include "cdnurl.h"
 #include "fixtures.h"
 #include "md5.h"
+#include "syntheticgame.h"
 #include "tactconfig.h"
 #include "versionservice.h"
 
 using namespace tavern;
+using tavern::test::BuildUnderTest;
+using tavern::test::buildFile;
+using tavern::test::buildFileByRole;
+using tavern::test::buildRecords;
+using tavern::test::buildsUnderTest;
 using tavern::test::recordedFile;
+using tavern::test::standardBuilds;
+using tavern::test::standardLayout;
 
 namespace {
 
@@ -32,14 +42,20 @@ Md5 key(const char *hex)
 
 QString hex(const Md5 &value) { return toHex(value); }
 
-// The recorded URLs by role, from index.json.
-QHash<QString, QString> recordedUrls()
+// A build's recorded URLs by role, from its index.json.
+QHash<QString, QString> recordedUrls(const QString &directory)
 {
-    const QJsonObject index = QJsonDocument::fromJson(recordedFile(QStringLiteral("index.json"))).object();
     QHash<QString, QString> urls;
-    for (const QJsonValue &record : index.value(QLatin1String("files")).toArray())
+    for (const QJsonObject &record : buildRecords(directory))
         urls.insert(record[QLatin1String("role")].toString(), record[QLatin1String("url")].toString());
     return urls;
+}
+
+void addBuildRows()
+{
+    QTest::addColumn<QString>("directory");
+    for (const BuildUnderTest &build : buildsUnderTest())
+        QTest::newRow(qPrintable(build.name)) << build.directory;
 }
 
 QJsonObject recordedIndex()
@@ -60,6 +76,7 @@ class TestVersionService : public QObject {
 private slots:
     void recordedVersions()
     {
+        TAVERN_REQUIRE_RECORDING();
         const QByteArray data = recordedFile(QStringLiteral("versions"));
         QCOMPARE(data.size(), 1795);
         const auto table = parseBpsv(data);
@@ -101,6 +118,7 @@ private slots:
 
     void recordedCdns()
     {
+        TAVERN_REQUIRE_RECORDING();
         const QByteArray data = recordedFile(QStringLiteral("cdns"));
         QCOMPARE(data.size(), 1418);
         const auto table = parseBpsv(data);
@@ -128,6 +146,7 @@ private slots:
 
     void recordedBuildConfig()
     {
+        TAVERN_REQUIRE_RECORDING();
         const QByteArray body = recordedFile(QStringLiteral("db9bf1be15b694c65a3d16cf89c85b75.buildconfig"));
         QCOMPARE(body.size(), 836);
         const Md5 name = key("db9bf1be15b694c65a3d16cf89c85b75");
@@ -150,6 +169,7 @@ private slots:
 
     void recordedCdnConfig()
     {
+        TAVERN_REQUIRE_RECORDING();
         const QByteArray body = recordedFile(QStringLiteral("dfe3d976961f045f3b057ee3b984b565.cdnconfig"));
         QCOMPARE(body.size(), 5774);
         const auto cdn = readCdnConfig(body, key("dfe3d976961f045f3b057ee3b984b565"));
@@ -169,25 +189,128 @@ private slots:
         QVERIFY(cdn->patchFileIndexSize.has_value());
     }
 
+    // The synthetic build's tables, with the rows and numbers the generator
+    // declares (tests/synthetic/syntheticbuild.cpp writes them).
+    void syntheticVersions()
+    {
+        const auto &build = standardBuilds().base;
+        const auto layout = standardLayout();
+        const auto table = parseBpsv(build.facts.versionsTable);
+        QVERIFY2(table.ok(), table.ok() ? "" : qPrintable(table.error().message));
+        QCOMPARE(table->rows.size(), build.facts.versionsRows);
+        QCOMPARE(table->rows.size(), layout.versionsRegions.size() + 1);
+        QCOMPARE(table->columns.size(), 7);
+        QCOMPARE(table->seqn, std::optional<quint64>(build.facts.versionsSeqn));
+        // The header spells one type `String:0`, as Blizzard's does; it reads as STRING.
+        QCOMPARE(table->columns.at(5).type, BpsvType::String);
+        for (const QByteArray &region : layout.versionsRegions) {
+            const auto row = findVersion(*table, QString::fromLatin1(region));
+            QVERIFY2(row.ok(), row.ok() ? "" : qPrintable(row.error().message));
+            QCOMPARE(row->buildId, build.buildId);
+            QCOMPARE(row->versionsName, build.versionsName);
+            QCOMPARE(row->buildConfig, build.buildConfig);
+            QCOMPARE(row->cdnConfig, build.cdnConfig);
+            QVERIFY(!row->keyRing);
+            QVERIFY(row->productConfig.has_value());
+        }
+        // The row of another build, so the lookup is by name.
+        const auto other = findVersion(*table, QString::fromLatin1(layout.otherBuildRegion));
+        QVERIFY(other.ok());
+        QCOMPARE(other->buildId, build.buildId + 1);
+        QVERIFY(other->buildConfig != build.buildConfig);
+        const auto missing = findVersion(*table, u"tw");
+        QVERIFY(!missing.ok());
+        QCOMPARE(missing.error().kind, ErrorKind::NotFound);
+        // Exact match only: no prefix ("android" of "android_google"), no case folding.
+        QVERIFY(!findVersion(*table, u"EU").ok());
+        QVERIFY(!findVersion(*table, u"android").ok());
+    }
+
+    void syntheticCdns()
+    {
+        const auto &build = standardBuilds().base;
+        const auto layout = standardLayout();
+        const auto table = parseBpsv(build.facts.cdnsTable);
+        QVERIFY2(table.ok(), table.ok() ? "" : qPrintable(table.error().message));
+        QCOMPARE(table->rows.size(), build.facts.cdnsRows);
+        QCOMPARE(table->seqn, std::optional<quint64>(build.facts.cdnsSeqn));
+        for (const QByteArray &region : layout.cdnsRegions) {
+            const auto row = findCdn(*table, QString::fromLatin1(region));
+            QVERIFY2(row.ok(), row.ok() ? "" : qPrintable(row.error().message));
+            QCOMPARE(row->path, QStringLiteral("tpr/hs"));
+            QCOMPARE(row->configPath, QStringLiteral("tpr/configs/data"));
+            QStringList hosts;
+            for (const QByteArray &host : build.facts.cdnHosts.value(region))
+                hosts.append(QString::fromLatin1(host));
+            QCOMPARE(row->hosts, hosts);
+            // An http and an https server per host.
+            QCOMPARE(row->servers.size(), 2 * hosts.size());
+            QCOMPARE(row->servers.first(), QStringLiteral("http://%1/?maxhosts=4").arg(hosts.first()));
+        }
+        // One row names a third host.
+        QCOMPARE(findCdn(*table, u"kr")->hosts.size(), 3);
+        QCOMPARE(findCdn(*table, u"android_google").error().kind, ErrorKind::NotFound);
+    }
+
+    void syntheticConfigs()
+    {
+        const auto &build = standardBuilds().base;
+        const QByteArray buildBody = build.whole.value("/tpr/hs/config/" + toHex(build.buildConfig).toLatin1().left(2) + "/"
+                                                       + toHex(build.buildConfig).toLatin1().mid(2, 2) + "/" + toHex(build.buildConfig).toLatin1());
+        QVERIFY(verifyConfigName(buildBody, build.buildConfig).ok());
+        const auto config = readBuildConfig(buildBody, build.buildConfig);
+        QVERIFY2(config.ok(), config.ok() ? "" : qPrintable(config.error().message));
+        QCOMPARE(config->encoding.contentKey, build.encodingContentKey);
+        QCOMPARE(config->encoding.encodingKey, build.encodingKey);
+        QCOMPARE(config->encodingDecodedSize, quint64(build.facts.encodingBytes));
+        QCOMPARE(config->installContentKey, build.installContentKey);
+        QCOMPARE(config->installEncodingKey.value(), build.installKey);
+        QCOMPARE(config->installDecodedSize, std::optional<quint64>(build.facts.installBytes));
+        QVERIFY(config->root.has_value());
+        QCOMPARE(config->buildUid, QStringLiteral("hsb"));
+        QCOMPARE(config->buildName, build.versionsName);
+        QCOMPARE(config->buildProduct, QStringLiteral("Hearthstone"));
+
+        const QByteArray cdnBody = build.whole.value("/tpr/hs/config/" + toHex(build.cdnConfig).toLatin1().left(2) + "/"
+                                                     + toHex(build.cdnConfig).toLatin1().mid(2, 2) + "/" + toHex(build.cdnConfig).toLatin1());
+        const auto cdn = readCdnConfig(cdnBody, build.cdnConfig);
+        QVERIFY2(cdn.ok(), cdn.ok() ? "" : qPrintable(cdn.error().message));
+        QCOMPARE(cdn->archives, build.archiveList);
+        QCOMPARE(cdn->archiveIndexSizes.size(), build.archiveList.size());
+        QCOMPARE(qsizetype(cdn->archiveIndexSizes.first()), build.facts.indexes.value(toHex(build.archiveList.first()).toLatin1()).bytes);
+        QCOMPARE(toHex(cdn->archiveGroup.value()).toLatin1(), build.facts.archiveGroup.first());
+        QCOMPARE(cdn->fileIndex, build.fileIndex);
+        QCOMPARE(qsizetype(cdn->fileIndexSize.value()), build.facts.indexes.value(toHex(*build.fileIndex).toLatin1()).bytes);
+        QCOMPARE(cdn->patchArchives.size(), build.facts.patchArchives.size());
+        QCOMPARE(cdn->patchArchiveIndexSizes.size(), build.facts.patchArchives.size());
+        QVERIFY(cdn->patchArchiveGroup.has_value());
+        QVERIFY(cdn->patchFileIndex.has_value());
+        QVERIFY(cdn->patchFileIndexSize.has_value());
+    }
+
     // Every CDN URL the recorder fetched, rebuilt from the parsed tables and
     // configs, must equal the recorded one character for character.
-    void recordedUrlsRebuilt()
+    void urlsRebuilt_data() { addBuildRows(); }
+
+    void urlsRebuilt()
     {
-        const auto versions = parseBpsv(recordedFile(QStringLiteral("versions")));
-        const auto cdns = parseBpsv(recordedFile(QStringLiteral("cdns")));
+        QFETCH(QString, directory);
+        const QJsonObject index = QJsonDocument::fromJson(buildFile(directory, QStringLiteral("index.json"))).object();
+        const QString region = index.value(QLatin1String("region")).toString();
+        const auto versions = parseBpsv(buildFileByRole(directory, QStringLiteral("versions")));
+        const auto cdns = parseBpsv(buildFileByRole(directory, QStringLiteral("cdns")));
         QVERIFY(versions.ok() && cdns.ok());
-        const auto version = findVersion(*versions, u"eu");
-        const auto cdn = findCdn(*cdns, u"eu");
+        const auto version = findVersion(*versions, region);
+        const auto cdn = findCdn(*cdns, region);
         QVERIFY(version.ok() && cdn.ok());
-        const auto build = readBuildConfig(recordedFile(QStringLiteral("db9bf1be15b694c65a3d16cf89c85b75.buildconfig")),
-                                           version->buildConfig);
-        const auto cdnConfig = readCdnConfig(recordedFile(QStringLiteral("dfe3d976961f045f3b057ee3b984b565.cdnconfig")),
-                                             version->cdnConfig);
+        const auto build = readBuildConfig(buildFileByRole(directory, QStringLiteral("build config")), version->buildConfig);
+        const auto cdnConfig = readCdnConfig(buildFileByRole(directory, QStringLiteral("CDN config")), version->cdnConfig);
         QVERIFY(build.ok() && cdnConfig.ok());
 
         const QString host = cdn->hosts.first();
-        const QHash<QString, QString> urls = recordedUrls();
-        // The seven responses of the first recording, and three roles for
+        QCOMPARE(host, index.value(QLatin1String("cdn_host")).toString());
+        const QHash<QString, QString> urls = recordedUrls(directory);
+        // The seven responses of every recording, and three roles for
         // the objects of selected files (their URLs are checked in
         // tst_archiveindex).
         QCOMPARE(urls.size(), 10);
@@ -205,10 +328,11 @@ private slots:
             QVERIFY2(entry.url.ok(), entry.role);
             QCOMPARE(*entry.url, urls.value(QLatin1String(entry.role)));
         }
+        const QString first = hex(cdnConfig->archives.first());
         QCOMPARE(*archiveIndexUrl(host, cdn->path, cdnConfig->archives.first()),
-                 QStringLiteral("http://level3.blizzard.com/tpr/hs/data/01/a1/01a1eb34da1545335a6de51713f60a47.index"));
+                 QStringLiteral("http://%1/tpr/hs/data/%2/%3/%4.index").arg(host, first.left(2), first.mid(2, 2), first));
         QCOMPARE(*cdnUrl(host, cdn->path, CdnArea::Patch, cdnConfig->archives.first()),
-                 QStringLiteral("http://level3.blizzard.com/tpr/hs/patch/01/a1/01a1eb34da1545335a6de51713f60a47"));
+                 QStringLiteral("http://%1/tpr/hs/patch/%2/%3/%4").arg(host, first.left(2), first.mid(2, 2), first));
     }
 
     void urlRefusesUnsafeParts()
@@ -227,8 +351,11 @@ private slots:
 
     void configNameMismatch()
     {
-        QByteArray body = recordedFile(QStringLiteral("db9bf1be15b694c65a3d16cf89c85b75.buildconfig"));
-        const Md5 name = key("db9bf1be15b694c65a3d16cf89c85b75");
+        const QString directory = tavern::test::standardRecording();
+        const QByteArray body = buildFileByRole(directory, QStringLiteral("build config"));
+        const QByteArray cdnBody = buildFileByRole(directory, QStringLiteral("CDN config"));
+        const Md5 name = md5Of(body);
+        QVERIFY(verifyConfigName(body, name).ok());
         // The MD5 covers every byte, so even dropping the final newline or
         // changing a comment is a mismatch.
         QByteArray noNewline = body;
@@ -238,7 +365,7 @@ private slots:
         comment[2] = 'b';
         QCOMPARE(readBuildConfig(comment, name).error().kind, ErrorKind::Mismatch);
         // A body read as the other config: its MD5 is not that config's name.
-        QCOMPARE(readCdnConfig(body, key("dfe3d976961f045f3b057ee3b984b565")).error().kind, ErrorKind::Mismatch);
+        QCOMPARE(readCdnConfig(body, md5Of(cdnBody)).error().kind, ErrorKind::Mismatch);
     }
 
     void bpsvErrors_data()
@@ -426,18 +553,18 @@ private slots:
                     .message.contains(QLatin1String("2 values, expected 1")));
     }
 
-    // Every prefix of every recorded text file is parsed, and every single
+    // Every prefix of every text file of a build is parsed, and every single
     // byte of them is replaced once by a few hostile values. Nothing may
     // crash (the sanitizer stage runs this too); a result must be either a
     // value or an error.
+    void truncatedAndCorrupted_data() { addBuildRows(); }
+
     void truncatedAndCorrupted()
     {
-        const QStringList files = {QStringLiteral("versions"), QStringLiteral("cdns"),
-                                   QStringLiteral("db9bf1be15b694c65a3d16cf89c85b75.buildconfig"),
-                                   QStringLiteral("dfe3d976961f045f3b057ee3b984b565.cdnconfig")};
+        QFETCH(QString, directory);
         int failures = 0;
-        for (const QString &file : files) {
-            const QByteArray data = recordedFile(file);
+        for (const char *role : {"versions", "cdns", "build config", "CDN config"}) {
+            const QByteArray data = buildFileByRole(directory, QString::fromLatin1(role));
             QVERIFY(!data.isEmpty());
             const auto parseAll = [&](QByteArrayView input) {
                 const auto table = parseBpsv(input);

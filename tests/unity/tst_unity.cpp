@@ -1345,7 +1345,13 @@ private slots:
             QStringLiteral("Data/MonoBleedingEdge/x86_64/libMonoPosixHelper.so"),
         };
         QHash<QString, QPair<QString, qint64>> manifest;
-        for (const QByteArray &line : readFile(sourcePath(QStringLiteral("fixtures/reference-manifest.tsv"))).split('\n')) {
+        // The reference install's file list lives beside the recordings
+        // (bin/reference-manifest; not part of the repository).
+        const QString recordings = qEnvironmentVariableIsSet("TAVERN_RECORDINGS") ? qEnvironmentVariable("TAVERN_RECORDINGS")
+                                                                                  : sourcePath(QStringLiteral("build/recordings"));
+        const QByteArray list = readFile(recordings + QStringLiteral("/reference-manifest.tsv"));
+        QVERIFY2(!list.isEmpty(), qPrintable(recordings + QStringLiteral("/reference-manifest.tsv is needed (bin/reference-manifest)")));
+        for (const QByteArray &line : list.split('\n')) {
             const QList<QByteArray> fields = line.split('\t');
             if (fields.size() == 3)
                 manifest.insert(QString::fromUtf8(fields[2]), {QString::fromLatin1(fields[0]), fields[1].toLongLong()});

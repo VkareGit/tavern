@@ -10,8 +10,10 @@ directory starts with one of the --only prefixes (all files without one):
   1. the recorded install manifest, read by tools/compare_install.py's own
      reader (OSX + enUS + Production, the mapping of src/engine/installlayout.h): every Blizzard file
      must be there with the manifest's size and MD5;
-  2. fixtures/reference-manifest.tsv, the working install of the earlier
-     launcher: every Blizzard file must have the reference's size and MD5,
+  2. the reference install's file list (bin/reference-manifest writes it
+     beside the recordings, build/recordings/reference-manifest.tsv or
+     $TAVERN_RECORDINGS; not part of the repository), the working install of
+     the earlier launcher: every Blizzard file must have the reference's size and MD5,
      except the three DLLs the earlier launcher patched, which Tavern leaves
      as Blizzard ships them (it changes no Blizzard file); for those the
      reference must hold exactly the patched variant of the manifest's MD5.
@@ -49,7 +51,8 @@ def main():
     parser.add_argument("install", type=Path)
     parser.add_argument("--only", action="append", default=[])
     parser.add_argument("--fixture", type=Path, default=compare_install.FIXTURE)
-    parser.add_argument("--reference", type=Path, default=ROOT / "fixtures/reference-manifest.tsv")
+    parser.add_argument("--reference", type=Path,
+                        default=Path(os.environ.get("TAVERN_RECORDINGS", ROOT / "build" / "recordings")) / "reference-manifest.tsv")
     args = parser.parse_args()
     try:
         expected = {}

@@ -2,124 +2,152 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Write small, valid seed inputs for the fuzz harnesses.
 
-    tools/make_fuzz_seeds.py HARNESS OUT_DIR
+    tools/make_fuzz_seeds.py HARNESS OUT_DIR [--build DIR ...]
 
 HARNESS is one of the harnesses of tests/fuzz and tests/unity/fuzz; bin/fuzz
-calls this for each before it runs it. Every seed is a recorded input or is
-cut from one (the source is named next to each maker below); a few formats
-that no recording covers in the tree get hand-written seeds in the
-documented format. Sources outside git (reference/, build/) are used when
-they are there and skipped otherwise, so a harness may start from fewer
-seeds on another machine; its corpus in build/fuzz-corpus keeps what earlier
-runs found either way.
+calls this for each before it runs it. Every seed is a real input of the
+format or is cut from one (the source is named next to each maker below); a
+few formats get hand-written seeds in the documented format.
 
-The recorded encoding table and install manifest are 3 and 4 MB after BLTE
+Each --build DIR is a build in the layout bin/record-fixtures writes: the
+synthetic builds bin/fuzz writes into its own directory with
+tests/synthetictool (the same bytes on every machine), and every recording
+of Blizzard's servers that is present (build/recordings, not part of the
+repository). The patch-service, BLTE, encoding-table, install-manifest,
+archive-index, Content-Range and install-state seeds come from them, so a
+fresh checkout fuzzes the parsers from the same starting points as a
+machine with a recording, only from smaller builds. Other sources outside
+git (reference/, build/) are used when they are there and skipped
+otherwise, so those harnesses may start from fewer seeds on another
+machine; their corpus in build/fuzz-corpus keeps what earlier runs found
+either way.
+
+A recorded encoding table and install manifest are 3 and 4 MB after BLTE
 decoding, more than libFuzzer mutates well (it caps inputs at 1 MB), so the
-seeds are cut from them: whole pages of the encoding table with their real
-page index entries, and a few entries of the install manifest with every tag
-and the masks recomputed for those entries. The cuts keep the format's
-rules: pages stay in their order, so keys still rise, and every mask is
-rebuilt at the new length. The archive
-index seeds are the recorded indexes as they are, plus loose-object indexes
-(the CDN config's file-index, which is not recorded): written by
-fake_patch_service.loose_object_index from the keys and sizes of a recorded
-archive index, in 1 KiB and 4 KiB blocks, and, when Blizzard's own was
-fetched into build/loose-index/ (the CDN config's file-index key, fetched from data/ as src/engine/cdnurl.h builds the URL), its first blocks'
-entries written out again as a small index of the same layout. bin/check runs this before
-the fuzz stage; the BLTE decoding is the independent one in
+seeds are cut from each build's: whole pages of the encoding table with
+their page index entries, and a few entries of the install manifest with
+every tag and the masks recomputed for those entries. The cuts keep the
+format's rules: pages stay in their order, so keys still rise, and every
+mask is rebuilt at the new length. The archive index seeds are each build's
+indexes as they are (its loose-object index too, when the build has one),
+plus loose-object indexes written by fake_patch_service.loose_object_index
+from the keys and sizes of an archive index, in 1 KiB and 4 KiB blocks, and,
+when Blizzard's own was fetched into build/loose-index/ (the CDN config's
+file-index key, fetched from data/ as src/engine/cdnurl.h builds the URL),
+its first blocks' entries written out again as a small index of the same
+layout. The BLTE decoding is the independent one in
 verify_fixture_formats.py, not the engine's.
 """
+import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
 from fake_patch_service import loose_object_index
-from verify_fixture_formats import FIXTURE, config, decode_blte
+from verify_fixture_formats import config, decode_blte
 
-BUILD_CONFIG = "db9bf1be15b694c65a3d16cf89c85b75.buildconfig"
+# The builds given with --build.
+BUILDS: list[Path] = []
 
 
-def decoded(field, modes):
-    build = config((FIXTURE / BUILD_CONFIG).read_bytes())
-    suffix = {"encoding": ".encoding", "install": ".install"}[field]
-    blob = (FIXTURE / (build[field][1] + suffix)).read_bytes()
-    return decode_blte(blob, build[field], build[f"{field}-size"], modes)
+def records(build):
+    return json.loads((build / "index.json").read_text())["files"]
+
+
+def file_of_role(build, role):
+    return next(build / r["file"] for r in records(build) if r["role"] == role)
+
+
+def decoded(build, field):
+    settings = config(file_of_role(build, "build config").read_bytes())
+    role = {"encoding": "encoding table", "install": "install manifest"}[field]
+    return decode_blte(file_of_role(build, role).read_bytes(), settings[field], settings[f"{field}-size"])
 
 
 def encoding_seeds():
-    data = decoded("encoding", b"NZNNNNZ")
-    c_page, e_page = 1024 * int.from_bytes(data[5:7], "big"), 1024 * int.from_bytes(data[7:9], "big")
-    c_count, e_count = int.from_bytes(data[9:13], "big"), int.from_bytes(data[13:17], "big")
-    spec_size = int.from_bytes(data[18:22], "big")
-    especs = data[22:22 + spec_size]
-    at = 22 + spec_size
-    c_index = [data[at + 32 * i:at + 32 * (i + 1)] for i in range(c_count)]
-    at += 32 * c_count
-    c_pages = [data[at + c_page * i:at + c_page * (i + 1)] for i in range(c_count)]
-    at += c_page * c_count
-    e_index = [data[at + 32 * i:at + 32 * (i + 1)] for i in range(e_count)]
-    at += 32 * e_count
-    e_pages = [data[at + e_page * i:at + e_page * (i + 1)] for i in range(e_count)]
-    tail = data[at + e_page * e_count:]
+    seeds = {}
+    for build in BUILDS:
+        data = decoded(build, "encoding")
+        c_page, e_page = 1024 * int.from_bytes(data[5:7], "big"), 1024 * int.from_bytes(data[7:9], "big")
+        c_count, e_count = int.from_bytes(data[9:13], "big"), int.from_bytes(data[13:17], "big")
+        spec_size = int.from_bytes(data[18:22], "big")
+        especs = data[22:22 + spec_size]
+        at = 22 + spec_size
+        c_index = [data[at + 32 * i:at + 32 * (i + 1)] for i in range(c_count)]
+        at += 32 * c_count
+        c_pages = [data[at + c_page * i:at + c_page * (i + 1)] for i in range(c_count)]
+        at += c_page * c_count
+        e_index = [data[at + 32 * i:at + 32 * (i + 1)] for i in range(e_count)]
+        at += 32 * e_count
+        e_pages = [data[at + e_page * i:at + e_page * (i + 1)] for i in range(e_count)]
+        tail = data[at + e_page * e_count:]
 
-    def table(c_pick, e_pick):
-        header = bytearray(data[:22])
-        header[9:13] = len(c_pick).to_bytes(4, "big")
-        header[13:17] = len(e_pick).to_bytes(4, "big")
-        out = bytes(header) + especs
-        out += b"".join(c_index[i] for i in c_pick) + b"".join(c_pages[i] for i in c_pick)
-        out += b"".join(e_index[i] for i in e_pick) + b"".join(e_pages[i] for i in e_pick)
-        return out + tail
+        def table(c_pick, e_pick):
+            header = bytearray(data[:22])
+            header[9:13] = len(c_pick).to_bytes(4, "big")
+            header[13:17] = len(e_pick).to_bytes(4, "big")
+            out = bytes(header) + especs
+            out += b"".join(c_index[i] for i in c_pick) + b"".join(c_pages[i] for i in c_pick)
+            out += b"".join(e_index[i] for i in e_pick) + b"".join(e_pages[i] for i in e_pick)
+            return out + tail
 
-    # Pages keep their order, so keys still rise; the last pages hold the
-    # zero padding and the end record.
-    return {
-        "first-and-last-pages": table([0, c_count - 1], [0, e_count - 1]),
-        "first-pages": table([0], [0]),
-        "middle-pages": table([c_count // 2, c_count // 2 + 1], [e_count // 2]),
-    }
+        # Pages keep their order, so keys still rise; the last pages hold the
+        # zero padding and the end record.
+        seeds[f"{build.name}-first-and-last-pages"] = table([0, c_count - 1], [0, e_count - 1])
+        seeds[f"{build.name}-first-pages"] = table([0], [0])
+        seeds[f"{build.name}-middle-pages"] = table([c_count // 2, c_count // 2 + 1], [e_count // 2])
+        # A whole table, when it is small enough to mutate (a synthetic one).
+        if len(data) <= 256 * 1024:
+            seeds[f"{build.name}-whole"] = data
+    return seeds
 
 
 def manifest_seeds():
-    data = decoded("install", b"ZN")
-    tag_count, count = int.from_bytes(data[4:6], "big"), int.from_bytes(data[6:10], "big")
-    mask_size, at, tags = (count + 7) // 8, 10, []
-    for _ in range(tag_count):
-        end = data.index(b"\0", at)
-        tags.append((data[at:end], data[end + 1:end + 3], data[end + 3:end + 3 + mask_size]))
-        at = end + 3 + mask_size
-    entries = []
-    for _ in range(count):
-        end = data.index(b"\0", at)
-        entries.append(data[at:end + 21])
-        at = end + 21
-    assert at == len(data)
+    seeds = {}
+    for build in BUILDS:
+        data = decoded(build, "install")
+        tag_count, count = int.from_bytes(data[4:6], "big"), int.from_bytes(data[6:10], "big")
+        mask_size, at, tags = (count + 7) // 8, 10, []
+        for _ in range(tag_count):
+            end = data.index(b"\0", at)
+            tags.append((data[at:end], data[end + 1:end + 3], data[end + 3:end + 3 + mask_size]))
+            at = end + 3 + mask_size
+        entries = []
+        for _ in range(count):
+            end = data.index(b"\0", at)
+            entries.append(data[at:end + 21])
+            at = end + 21
+        assert at == len(data)
 
-    def manifest(picked):
-        size = (len(picked) + 7) // 8
-        out = bytearray(data[:4]) + len(tags).to_bytes(2, "big") + len(picked).to_bytes(4, "big")
-        for name, kind, mask in tags:
-            new = bytearray(size)
-            for j, i in enumerate(picked):
-                if mask[i // 8] & (0x80 >> (i % 8)):
-                    new[j // 8] |= 0x80 >> (j % 8)
-            out += name + b"\0" + kind + new
-        return bytes(out + b"".join(entries[i] for i in picked))
+        def manifest(picked):
+            size = (len(picked) + 7) // 8
+            out = bytearray(data[:4]) + len(tags).to_bytes(2, "big") + len(picked).to_bytes(4, "big")
+            for name, kind, mask in tags:
+                new = bytearray(size)
+                for j, i in enumerate(picked):
+                    if mask[i // 8] & (0x80 >> (i % 8)):
+                        new[j // 8] |= 0x80 >> (j % 8)
+                out += name + b"\0" + kind + new
+            return bytes(out + b"".join(entries[i] for i in picked))
 
-    return {
-        "first-entries": manifest(range(64)),
-        "spread-entries": manifest(range(0, count, 701)),
-        "last-entries": manifest(range(count - 30, count)),
-    }
+        seeds[f"{build.name}-first-entries"] = manifest(range(min(64, count)))
+        seeds[f"{build.name}-spread-entries"] = manifest(range(0, count, max(1, count // 67)))
+        seeds[f"{build.name}-last-entries"] = manifest(range(max(0, count - 30), count))
+    return seeds
 
 
 def index_seeds():
-    meta = json.loads((FIXTURE / "index.json").read_text())
-    seeds = {record["file"]: (FIXTURE / record["file"]).read_bytes()
-             for record in meta["files"] if record["file"].endswith(".index")}
-    # Loose-object indexes: the entries (key, size) of a recorded archive
-    # index without their offsets.
-    first = seeds["01a1eb34da1545335a6de51713f60a47.index"]
+    seeds = {}
+    first = None
+    for build in BUILDS:
+        for record in records(build):
+            if record["file"].endswith(".index"):
+                seeds[f"{build.name}-{record['file']}"] = (build / record["file"]).read_bytes()
+                if record["role"] == "archive index" and first is None:
+                    first = seeds[f"{build.name}-{record['file']}"]
+    # Loose-object indexes: the entries (key, size) of an archive index
+    # without their offsets.
     entries = []
     blocks = (len(first) - 28) // (4096 + 24)
     for block in range(0, blocks * 4096, 4096):
@@ -146,16 +174,10 @@ def index_seeds():
 
 
 ROOT = Path(__file__).resolve().parent.parent
-RECORDED = ROOT / "fixtures" / "ngdp"
 REFERENCE = ROOT / "reference" / "game"
 DATA = REFERENCE / "Bin" / "Hearthstone_Data"
 UNITY_DATA = ROOT / "tests" / "unity" / "data"
 EVIDENCE = ROOT / "build" / "launch-evidence"
-
-
-def recorded_builds():
-    """Every recorded build directory (the ones bin/record-fixtures wrote)."""
-    return sorted(path for path in RECORDED.iterdir() if (path / "index.json").exists())
 
 
 def read_if(path):
@@ -163,9 +185,9 @@ def read_if(path):
 
 
 def text_seeds():
-    """The patch-service tables and configs of every recorded build."""
+    """The patch-service tables and configs of every build."""
     seeds = {}
-    for build in recorded_builds():
+    for build in BUILDS:
         for path in build.iterdir():
             if path.name in ("versions", "cdns") or path.suffix in (".buildconfig", ".cdnconfig"):
                 seeds[f"{build.name}-{path.name}"] = path.read_bytes()
@@ -173,16 +195,19 @@ def text_seeds():
 
 
 def blte_seeds():
-    """The recorded BLTE objects of every build (encoding table, install manifest)."""
+    """The BLTE objects of every build: the encoding table, the install
+    manifest, and the recorded archive members and loose object (stored and
+    zlib chunks, one to a dozen of them)."""
     return {f"{build.name}-{path.name}": path.read_bytes()
-            for build in recorded_builds() for path in build.iterdir() if path.suffix in (".encoding", ".install")}
+            for build in BUILDS for path in sorted(build.iterdir())
+            if path.suffix in (".encoding", ".install", ".range", ".loose")}
 
 
 def content_range_seeds():
     """The Content-Range values recorded with the ranges (index.json), and edge cases."""
     seeds = {}
-    for build in recorded_builds():
-        for record in json.loads((build / "index.json").read_text())["files"]:
+    for build in BUILDS:
+        for record in records(build):
             if "content_range" in record:
                 seeds[f"{build.name}-{record['file']}"] = record["content_range"].encode()
     for name, text in {"star": "bytes 0-0/*", "upper": "BYTES 5-9/10", "length": "28868",
@@ -243,19 +268,40 @@ def settings_seeds():
 
 
 def install_state_seeds():
-    """install.json in its documented format with real paths, sizes and MD5s of
-    the reference install (fixtures/reference-manifest.tsv)."""
-    rows = []
-    for line in (ROOT / "fixtures" / "reference-manifest.tsv").read_text().splitlines():
-        cells = line.split("\t")
-        if len(cells) == 3 and len(cells[0]) == 32:
-            rows.append((cells[2], int(cells[1]), cells[0]))
+    """install.json in its documented format with the paths, sizes and MD5s of
+    each build's install manifest (the selected files; paths as the manifest
+    names them), and those of the reference install when its file list is
+    there (bin/reference-manifest writes it beside the recordings)."""
     origins = ["blizzard", "unity-player", "mono-config", "stand-in", "player-icon", "stand-in-record"]
-    build = next(iter(recorded_builds()))
-    meta = json.loads((build / "index.json").read_text())
-    configs = {r["role"]: r["file"].split(".")[0] for r in meta["files"] if r["role"] in ("build config", "CDN config")}
+    sources = []
+    for build in BUILDS:
+        data = decoded(build, "install")
+        tag_count, count = int.from_bytes(data[4:6], "big"), int.from_bytes(data[6:10], "big")
+        mask_size, at, masks = (count + 7) // 8, 10, {}
+        for _ in range(tag_count):
+            end = data.index(b"\0", at)
+            masks[data[at:end].decode()] = data[end + 3:end + 3 + mask_size]
+            at = end + 3 + mask_size
+        rows = []
+        for i in range(count):
+            end = data.index(b"\0", at)
+            path, key, size = data[at:end].decode(), data[end + 1:end + 17], int.from_bytes(data[end + 17:end + 21], "big")
+            at = end + 21
+            if all(masks[tag][i // 8] & (0x80 >> (i % 8)) for tag in ("OSX", "enUS", "Production")):
+                rows.append((path, size, key.hex()))
+        meta = json.loads((build / "index.json").read_text())
+        sources.append((build.name, rows, meta))
+    reference = Path(os.environ.get("TAVERN_RECORDINGS", ROOT / "build" / "recordings")) / "reference-manifest.tsv"
+    if reference.is_file() and sources:
+        rows = []
+        for line in reference.read_text().splitlines():
+            cells = line.split("\t")
+            if len(cells) == 3 and len(cells[0]) == 32:
+                rows.append((cells[2], int(cells[1]), cells[0]))
+        sources.append(("reference", rows, sources[0][2]))
 
-    def state(picked):
+    def state(picked, meta):
+        configs = {r["role"]: r["file"].split(".")[0] for r in meta["files"] if r["role"] in ("build config", "CDN config")}
         return json.dumps({
             "format": 1, "generation": 3, "transaction": "9f3c1a", "product": "hsb", "region": meta["region"],
             "locale": "enUS", "version": meta["version"], "buildId": int(meta["build_id"]),
@@ -265,7 +311,13 @@ def install_state_seeds():
                       for i, (path, size, md5) in enumerate(picked)],
         }, separators=(",", ":")).encode()
 
-    return {"first-files": state(rows[:40]), "spread-files": state(rows[::max(1, len(rows) // 25)]), "no-files": state([])}
+    seeds = {}
+    for name, rows, meta in sources:
+        seeds[f"{name}-first-files"] = state(rows[:40], meta)
+        seeds[f"{name}-spread-files"] = state(rows[::max(1, len(rows) // 25)], meta)
+    if sources:
+        seeds["no-files"] = state([], sources[0][2])
+    return seeds
 
 
 def state_file_seeds():
@@ -399,8 +451,14 @@ def write(out, seeds, label):
 
 
 def main():
-    if len(sys.argv) != 3:
-        sys.exit(__doc__)
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0], formatter_class=argparse.RawDescriptionHelpFormatter,
+                                     epilog=__doc__[__doc__.index("\n"):])
+    parser.add_argument("harness")
+    parser.add_argument("out", type=Path)
+    parser.add_argument("--build", type=Path, action="append", default=[],
+                        help="a build directory in record-fixtures' layout (synthetic or recorded); repeatable")
+    args = parser.parse_args()
+    BUILDS.extend(path.resolve() for path in args.build)
     makers = {
         "encodingtable": encoding_seeds, "installmanifest": manifest_seeds, "archiveindex": index_seeds,
         "blte": blte_seeds, "textparsers": text_seeds, "bytereader": dict,
@@ -410,9 +468,12 @@ def main():
         "releaseapi": release_api_seeds, "gzip": gzip_seeds, "managedimports": managed_seeds,
         "elfexports": elf_seeds, "playericon": icns_seeds,
     }
-    if sys.argv[1] not in makers:
-        sys.exit(f"unknown harness {sys.argv[1]!r}; one of {', '.join(makers)}")
-    write(Path(sys.argv[2]), makers[sys.argv[1]](), sys.argv[1])
+    if args.harness not in makers:
+        sys.exit(f"unknown harness {args.harness!r}; one of {', '.join(makers)}")
+    needs_builds = {"encodingtable", "installmanifest", "archiveindex", "blte", "textparsers", "contentrange", "installstate"}
+    if args.harness in needs_builds and not BUILDS:
+        sys.exit(f"{args.harness}: no --build given (bin/fuzz writes the synthetic builds and passes them)")
+    write(args.out, makers[args.harness](), args.harness)
 
 
 if __name__ == "__main__":

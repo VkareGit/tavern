@@ -12,9 +12,9 @@
 // masks for the first tags of the manifest, and a select that names a
 // missing or doubled tag must fail with that kind.
 //
-// The seeds are small manifests cut from the recorded, BLTE-decoded install
-// manifest, with every tag of the original (tools/make_fuzz_seeds.py;
-// bin/check writes them). By hand:
+// The seeds are small manifests cut from the BLTE-decoded install manifests
+// of the synthetic builds and of any recording, with every tag of the
+// original (tools/make_fuzz_seeds.py; bin/fuzz writes them). By hand:
 //   build/check/fuzz/tests/fuzz/installmanifest/fuzz_installmanifest -max_total_time=60 \
 //       build/fuzz-corpus/installmanifest build/check/fuzz-seeds/installmanifest
 

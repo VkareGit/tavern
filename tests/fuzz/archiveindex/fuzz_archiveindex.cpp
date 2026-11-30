@@ -24,8 +24,9 @@
 // offset: keys rising strictly, every size above zero, the block counts
 // adding up to the footer's count, every entry found again by its key.
 //
-// The seeds are the three recorded indexes and small loose-object indexes
-// written by tools/make_fuzz_seeds.py (bin/check copies them). By hand:
+// The seeds are the recorded indexes of the synthetic builds and of any
+// recording, and small loose-object indexes, written by
+// tools/make_fuzz_seeds.py (bin/fuzz writes them). By hand:
 //   build/check/fuzz/tests/fuzz/archiveindex/fuzz_archiveindex -max_total_time=60 \
 //       build/fuzz-corpus/archiveindex build/check/fuzz-seeds/archiveindex
 

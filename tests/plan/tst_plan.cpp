@@ -1,13 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// The install plan and `tavern plan`, checked offline on the recorded build
-// against the reference install: the files the plan puts in the game
-// directory must be exactly the Blizzard part of
-// fixtures/reference-manifest.tsv (5 390 paths, 5 387 with Blizzard's bytes
-// and three DLLs changed by the earlier launcher), and the rest of the
-// reference install exactly the 17 files that do not come from Blizzard. The numbers are those of
-// tools/compare_install.py ("manifest selected=5524 unique_keys=5497
-// mapped=5390 dropped=134"). Also the mapping rules one by one, and every
-// step of the plan refusing a tampered input.
+// The install plan and `tavern plan`, checked offline. On the synthetic
+// build (tests/synthetic): the files the plan puts in the game directory
+// must be exactly the targets the generator declared for each file it made,
+// path for path, size for size, content key for content key, and the files
+// it leaves out exactly the ones declared left out. On the recorded build,
+// when it is present (tests/fixtures.h), against the reference install: the
+// plan's files must be exactly the Blizzard part of its file list
+// (bin/reference-manifest; 5 390 paths, 5 387 with Blizzard's bytes and
+// three DLLs changed by the earlier launcher), and the rest of the
+// reference install exactly the 17 files that do not come from Blizzard.
+// The numbers are those of tools/compare_install.py ("manifest
+// selected=5524 unique_keys=5497 mapped=5390 dropped=134"). Also the mapping
+// rules one by one, every build against its expected.json, and every step
+// of the plan refusing a tampered input.
 
 #include <QFile>
 #include <QJsonArray>
@@ -26,14 +31,17 @@
 #include "installlayout.h"
 #include "installplan.h"
 #include "md5.h"
+#include "syntheticgame.h"
 #include "tactconfig.h"
 #include "tactsource.h"
 #include "versionservice.h"
 
 using namespace tavern;
-using tavern::test::fixturePath;
-using tavern::test::recordedBuild;
-using tavern::test::recordedBuilds;
+using tavern::test::BuildUnderTest;
+using tavern::test::buildsUnderTest;
+using tavern::test::recordedDirectory;
+using tavern::test::standardBuilds;
+using tavern::test::standardRecording;
 
 namespace {
 
@@ -47,20 +55,16 @@ namespace {
         QVERIFY2(verifyResult.error().message.contains(QLatin1String(needle)), qPrintable(verifyResult.error().message)); \
     } while (false)
 
-QString recordedDirectory()
-{
-    return fixturePath(QLatin1String(recordedBuild));
-}
-
 struct ReferenceFile {
     QString md5;
     quint64 size = 0;
 };
 
-// fixtures/reference-manifest.tsv: "<md5>\t<size>\t<path>" per file.
+// The reference install's file list (bin/reference-manifest):
+// "<md5>\t<size>\t<path>" per file.
 QHash<QString, ReferenceFile> referenceManifest()
 {
-    QFile file(fixturePath(QStringLiteral("reference-manifest.tsv")));
+    QFile file(tavern::test::referenceManifestPath());
     if (!file.open(QIODevice::ReadOnly))
         qFatal("cannot read the reference manifest");
     QHash<QString, ReferenceFile> files;
@@ -117,8 +121,8 @@ class TamperingSource final : public TactSource {
 public:
     enum class Target { Versions, Cdns, Object };
 
-    TamperingSource(Target target, TactObject kind = TactObject::BuildConfig)
-        : m_inner(recordedDirectory()), m_target(target), m_kind(kind)
+    TamperingSource(const QString &directory, Target target, TactObject kind = TactObject::BuildConfig)
+        : m_inner(directory), m_target(target), m_kind(kind)
     {
     }
 
@@ -166,10 +170,46 @@ Run run(const QStringList &arguments)
     return result;
 }
 
-QStringList planArguments()
+QStringList planArguments(const QString &directory)
 {
     return {QStringLiteral("plan"), QStringLiteral("--region"), QStringLiteral("eu"), QStringLiteral("--locale"),
-            QStringLiteral("enUS"), QStringLiteral("--fixtures"), recordedDirectory()};
+            QStringLiteral("enUS"), QStringLiteral("--fixtures"), directory};
+}
+
+// What the generator declared for the standard build's selected files
+// (tests/synthetic/syntheticgame.cpp): the targets of the kept ones, sorted,
+// and the counts per rule.
+struct Declared {
+    QStringList targets;
+    QHash<QString, QByteArray> sourceOf;
+    QHash<QString, qsizetype> rules;
+    qsizetype kept = 0, dropped = 0;
+    quint64 keptBytes = 0, droppedBytes = 0;
+    QSet<QString> keys;
+};
+
+Declared declared()
+{
+    const auto &builds = standardBuilds();
+    Declared out;
+    for (const tavern::test::SyntheticFile &file : builds.game.files) {
+        if (!builds.game.rules.contains(file.path))
+            continue;
+        const QString target = builds.game.targets.value(file.path);
+        ++out.rules[QString::fromLatin1(builds.game.rules.value(file.path))];
+        out.keys.insert(toHex(md5Of(file.content)));
+        if (target.isEmpty()) {
+            ++out.dropped;
+            out.droppedBytes += quint64(file.content.size());
+        } else {
+            ++out.kept;
+            out.keptBytes += quint64(file.content.size());
+            out.targets.append(target);
+            out.sourceOf.insert(target, file.path);
+        }
+    }
+    out.targets.sort();
+    return out;
 }
 
 } // namespace
@@ -238,31 +278,34 @@ private slots:
         VERIFY_ERROR(installTarget(source), ErrorKind::Malformed, "not a safe relative path");
     }
 
-    // Every recorded build: each directory under fixtures/ngdp
-    // that bin/record-fixtures wrote, found rather than named, and its
-    // numbers taken from the expected.json beside it, which
-    // tools/verify_fixture_formats.py measured with its own reading of the
-    // formats. Every parser of the engine reads the build's files and the
-    // plan is made from them; what they find must be what that file says.
+    // Every build under test (tests/fixtures.h): the two synthetic builds,
+    // whose expected.json the generator declared and
+    // tools/verify_fixture_formats.py measured again (tests/generator), and
+    // every recording present, each directory bin/record-fixtures wrote,
+    // found rather than named, with the expected.json that script measured
+    // with its own reading of the formats. Every parser of the engine reads
+    // the build's files and the plan is made from them; what they find must
+    // be what that file says.
     void everyRecordedBuild_data()
     {
-        QTest::addColumn<QString>("build");
-        const QStringList builds = recordedBuilds();
-        QVERIFY2(!builds.isEmpty(), qPrintable(fixturePath(QStringLiteral("ngdp")) + QStringLiteral(" holds no recorded build")));
-        for (const QString &build : builds)
-            QTest::newRow(qPrintable(build.section(u'/', 1))) << build;
+        QTest::addColumn<QString>("directory");
+        for (const BuildUnderTest &build : buildsUnderTest())
+            QTest::newRow(qPrintable(build.name)) << build.directory;
     }
 
     void everyRecordedBuild()
     {
-        QFETCH(QString, build);
-        const QString directory = fixturePath(build);
+        QFETCH(QString, directory);
         QFile expectedFile(directory + QStringLiteral("/expected.json"));
         QVERIFY2(expectedFile.open(QIODevice::ReadOnly),
                  qPrintable(directory + QStringLiteral(" has no expected.json; write it with "
                                                        "tools/verify_fixture_formats.py --write-expected and review it")));
         const QJsonObject expected = QJsonDocument::fromJson(expectedFile.readAll()).object();
-        QCOMPARE(expected.value("generated_by").toString(), QStringLiteral("tools/verify_fixture_formats.py"));
+        // Measured by the independent reader (a recording), or declared by
+        // the generator and measured by that reader in tests/generator.
+        const QString writer = expected.value("generated_by").toString();
+        QVERIFY2(writer == QLatin1String("tools/verify_fixture_formats.py") || writer == QLatin1String(tavern::test::syntheticGenerator),
+                 qPrintable(writer));
         const QString region = expected.value("region").toString();
         const auto number = [](const QJsonValue &value) { return quint64(value.toInteger(-1)); };
         RecordedSource source(directory);
@@ -409,8 +452,61 @@ private slots:
         QCOMPARE(quint64(plan->cdnConfig.archives.size()), number(expected.value("archives")));
     }
 
+    // The synthetic build's plan is what the generator declared for each
+    // file: the kept ones at their targets, the others left out, by the
+    // rule declared.
+    void syntheticPlan()
+    {
+        const Declared want = declared();
+        const auto &builds = standardBuilds();
+        RecordedSource source(standardRecording());
+        const auto plan = planInstall(source, PlanRequest{QStringLiteral("eu"), QStringLiteral("enUS")});
+        VERIFY_OK(plan);
+        QCOMPARE(plan->version.versionsName, builds.game.versionsName);
+        QCOMPARE(plan->version.buildId, builds.game.buildId);
+        QCOMPARE(plan->tags, (QStringList{QStringLiteral("OSX"), QStringLiteral("enUS"), QStringLiteral("Production")}));
+        QCOMPARE(plan->manifestEntries, builds.game.files.size());
+        QCOMPARE(plan->selectedEntries, want.kept + want.dropped);
+        QCOMPARE(plan->files.size(), want.kept);
+        QCOMPARE(plan->dropped.size(), want.dropped);
+        QCOMPARE(plan->installBytes(), want.keptBytes);
+        QCOMPARE(plan->droppedBytes(), want.droppedBytes);
+        QCOMPARE(plan->cdnConfig.archives, builds.base.archiveList);
+        QSet<QString> keys;
+        QStringList targets;
+        QHash<QString, qsizetype> rules;
+        for (const PlannedFile &file : plan->files) {
+            keys.insert(toHex(file.contentKey));
+            targets.append(file.path);
+            ++rules[installRuleName(file.rule)];
+            QVERIFY(isSafeRelativePath(file.path));
+            QVERIFY(file.encodedSize.has_value());
+            // Path for path, size and key for the declared file.
+            const QByteArray source = want.sourceOf.value(file.path);
+            QVERIFY2(!source.isEmpty(), qPrintable(file.path));
+            QCOMPARE(file.source, QString::fromUtf8(source));
+            for (const tavern::test::SyntheticFile &made : builds.game.files)
+                if (made.path == source) {
+                    QCOMPARE(file.contentKey, md5Of(made.content));
+                    QCOMPARE(file.size, quint64(made.content.size()));
+                }
+        }
+        for (const DroppedEntry &entry : plan->dropped) {
+            keys.insert(toHex(entry.contentKey));
+            ++rules[installRuleName(entry.rule)];
+            QVERIFY2(builds.game.targets.value(entry.source.toUtf8(), QStringLiteral("not declared")).isEmpty(), qPrintable(entry.source));
+        }
+        // Sorted and distinct: exactly the declared targets.
+        QCOMPARE(targets, want.targets);
+        QCOMPARE(keys, want.keys);
+        QCOMPARE(rules, want.rules);
+        // Every rule is there at least once.
+        QCOMPARE(rules.size(), 5);
+    }
+
     void recordedPlan()
     {
+        TAVERN_REQUIRE_RECORDING();
         RecordedSource source(recordedDirectory());
         const auto plan = planInstall(source, PlanRequest{QStringLiteral("eu"), QStringLiteral("enUS")});
         VERIFY_OK(plan);
@@ -456,6 +552,7 @@ private slots:
     // three changed DLLs by their known before and after values).
     void planMatchesReferenceInstall()
     {
+        TAVERN_REQUIRE_REFERENCE_MANIFEST();
         RecordedSource source(recordedDirectory());
         const auto plan = planInstall(source, PlanRequest{QStringLiteral("eu"), QStringLiteral("enUS")});
         VERIFY_OK(plan);
@@ -513,24 +610,34 @@ private slots:
     // Each input of the plan, changed by one byte, is refused.
     void tamperedInputs_data()
     {
+        QTest::addColumn<QString>("directory");
         QTest::addColumn<int>("target");
         QTest::addColumn<int>("kind");
         QTest::addColumn<QString>("needle");
         using T = TamperingSource::Target;
-        QTest::newRow("versions") << int(T::Versions) << 0 << QStringLiteral("versions: ");
-        QTest::newRow("cdns") << int(T::Cdns) << 0 << QStringLiteral("cdns: ");
-        QTest::newRow("build config") << int(T::Object) << int(TactObject::BuildConfig) << QStringLiteral("build config: the config's MD5");
-        QTest::newRow("CDN config") << int(T::Object) << int(TactObject::CdnConfig) << QStringLiteral("CDN config: the config's MD5");
-        QTest::newRow("encoding table") << int(T::Object) << int(TactObject::EncodingTable) << QStringLiteral("encoding table: BLTE");
-        QTest::newRow("install manifest") << int(T::Object) << int(TactObject::InstallManifest) << QStringLiteral("install manifest: BLTE");
+        for (const BuildUnderTest &build : buildsUnderTest()) {
+            if (build.name == QLatin1String("synthetic update"))
+                continue;
+            const auto row = [&](const char *name, T target, int kind, const char *needle) {
+                QTest::newRow(qPrintable(build.name + QStringLiteral(", ") + QLatin1String(name)))
+                    << build.directory << int(target) << kind << QString::fromLatin1(needle);
+            };
+            row("versions", T::Versions, 0, "versions: ");
+            row("cdns", T::Cdns, 0, "cdns: ");
+            row("build config", T::Object, int(TactObject::BuildConfig), "build config: the config's MD5");
+            row("CDN config", T::Object, int(TactObject::CdnConfig), "CDN config: the config's MD5");
+            row("encoding table", T::Object, int(TactObject::EncodingTable), "encoding table: BLTE");
+            row("install manifest", T::Object, int(TactObject::InstallManifest), "install manifest: BLTE");
+        }
     }
 
     void tamperedInputs()
     {
+        QFETCH(QString, directory);
         QFETCH(int, target);
         QFETCH(int, kind);
         QFETCH(QString, needle);
-        TamperingSource source{static_cast<TamperingSource::Target>(target), static_cast<TactObject>(kind)};
+        TamperingSource source{directory, static_cast<TamperingSource::Target>(target), static_cast<TactObject>(kind)};
         const auto plan = planInstall(source, PlanRequest{QStringLiteral("eu"), QStringLiteral("enUS")});
         QVERIFY(!plan.ok());
         QVERIFY2(plan.error().message.contains(needle), qPrintable(plan.error().message));
@@ -538,7 +645,7 @@ private slots:
 
     void requestRefusals()
     {
-        RecordedSource source(recordedDirectory());
+        RecordedSource source(standardRecording());
         VERIFY_ERROR(planInstall(source, PlanRequest{QStringLiteral("xx"), QStringLiteral("enUS")}), ErrorKind::NotFound, "versions");
         VERIFY_ERROR(planInstall(source, PlanRequest{QStringLiteral("eu"), QStringLiteral("xxYY")}), ErrorKind::NotFound,
                      "there is no tag 'xxYY'");
@@ -547,11 +654,63 @@ private slots:
     }
 
     // Acceptance criteria 1 and 3: the command prints the version and the
-    // files with their sizes, as JSON, from the recording alone.
+    // files with their sizes, as JSON, from the recording alone; on the
+    // synthetic build, the declared targets with the sizes of their files.
     void commandJson()
     {
-        const Run result = run(planArguments() << QStringLiteral("--json"));
+        const Declared want = declared();
+        const auto &builds = standardBuilds();
+        const Run result = run(planArguments(standardRecording()) << QStringLiteral("--json"));
         QCOMPARE(result.status, 0);
+        QVERIFY(result.err.isEmpty());
+        const QJsonObject object = QJsonDocument::fromJson(result.out.toUtf8()).object();
+        QCOMPARE(object.value(QLatin1String("version")).toString(), builds.game.versionsName);
+        QCOMPARE(object.value(QLatin1String("buildId")).toInteger(), qint64(builds.game.buildId));
+        QCOMPARE(object.value(QLatin1String("region")).toString(), QStringLiteral("eu"));
+        QCOMPARE(object.value(QLatin1String("locale")).toString(), QStringLiteral("enUS"));
+        const QJsonObject totals = object.value(QLatin1String("totals")).toObject();
+        QCOMPARE(totals.value(QLatin1String("files")).toInteger(), qint64(want.kept));
+        QCOMPARE(totals.value(QLatin1String("bytes")).toInteger(), qint64(want.keptBytes));
+        QCOMPARE(totals.value(QLatin1String("droppedEntries")).toInteger(), qint64(want.dropped));
+        const QJsonArray files = object.value(QLatin1String("files")).toArray();
+        QCOMPARE(qsizetype(files.size()), want.kept);
+        QHash<QByteArray, qsizetype> sizes;
+        for (const tavern::test::SyntheticFile &file : builds.game.files)
+            sizes.insert(file.path, file.content.size());
+        for (const QJsonValue &value : files) {
+            const QJsonObject file = value.toObject();
+            const QString path = file.value(QLatin1String("path")).toString();
+            QVERIFY2(want.sourceOf.contains(path), qPrintable(path));
+            QCOMPARE(file.value(QLatin1String("size")).toInteger(), qint64(sizes.value(want.sourceOf.value(path))));
+            QVERIFY(md5FromHex(file.value(QLatin1String("contentKey")).toString()).has_value());
+            QVERIFY(md5FromHex(file.value(QLatin1String("encodingKey")).toString()).has_value());
+        }
+        QCOMPARE(qsizetype(object.value(QLatin1String("dropped")).toArray().size()), want.dropped);
+    }
+
+    void commandText()
+    {
+        const Declared want = declared();
+        const auto &builds = standardBuilds();
+        const Run result = run(planArguments(standardRecording()));
+        QCOMPARE(result.status, 0);
+        const QStringList lines = result.out.split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+        QVERIFY(lines.first().startsWith(
+            QStringLiteral("Hearthstone %1 (build %2), region eu, locale enUS").arg(builds.game.versionsName).arg(builds.game.buildId)));
+        QCOMPARE(lines.size(), 5 + want.kept);
+        QVERIFY2(lines.at(3).startsWith(QStringLiteral("install: %1 files, %2 bytes").arg(want.kept).arg(want.keptBytes)), qPrintable(lines.at(3)));
+        // The first file in path order, with its size and content key.
+        const QByteArray source = want.sourceOf.value(want.targets.first());
+        for (const tavern::test::SyntheticFile &file : builds.game.files)
+            if (file.path == source)
+                QCOMPARE(lines.at(5), QStringLiteral("%1\t%2\t%3").arg(file.content.size()).arg(toHex(md5Of(file.content)), want.targets.first()));
+    }
+
+    // The recorded build's numbers, through the command.
+    void recordedCommandJson()
+    {
+        TAVERN_REQUIRE_REFERENCE_MANIFEST();
+        const Run result = run(planArguments(recordedDirectory()) << QStringLiteral("--json"));        QCOMPARE(result.status, 0);
         QVERIFY(result.err.isEmpty());
         const QJsonObject object = QJsonDocument::fromJson(result.out.toUtf8()).object();
         QCOMPARE(object.value(QLatin1String("version")).toString(), QStringLiteral("37.0.2.256589.255790"));
@@ -576,9 +735,10 @@ private slots:
         QCOMPARE(object.value(QLatin1String("dropped")).toArray().size(), 134);
     }
 
-    void commandText()
+    void recordedCommandText()
     {
-        const Run result = run(planArguments());
+        TAVERN_REQUIRE_RECORDING();
+        const Run result = run(planArguments(recordedDirectory()));
         QCOMPARE(result.status, 0);
         const QStringList lines = result.out.split(QLatin1Char('\n'), Qt::SkipEmptyParts);
         QVERIFY(lines.first().startsWith(QStringLiteral("Hearthstone 37.0.2.256589.255790 (build 256589), region eu, locale enUS")));
@@ -591,7 +751,7 @@ private slots:
     {
         QTest::addColumn<QStringList>("arguments");
         QTest::addColumn<QString>("message");
-        const QString dir = recordedDirectory();
+        const QString dir = standardRecording();
         QTest::newRow("no fixtures") << QStringList{QStringLiteral("plan"), QStringLiteral("--region"), QStringLiteral("eu"),
                                                     QStringLiteral("--locale"), QStringLiteral("enUS")}
                                      << QStringLiteral("cannot download yet");

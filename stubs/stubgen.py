@@ -33,7 +33,9 @@ Commands:
   diff OLD.json NEW.json          added, removed and changed functions per library
   install BUILT_DIR GAME_DIR      copy the built stand-ins into the game's Plugins/
                                   and put the dllmap lines into Mono's config
-  snapshot IMPORTS.json OUT.json  store a listing with a machine-independent path
+  snapshot IMPORTS.json OUT.json  store a listing with a machine-independent path and
+                                  without the managed type and method of each import
+                                  (only the native side is needed)
 
 Pure standard library (Python 3.11 or later for tomllib).
 """
@@ -321,7 +323,10 @@ def c_string(text):
 
 
 def managed_origin(item):
-    return f"{item['assembly']}:{item['managed']['type']}"
+    """Where an import comes from, for comments and the diff: its assembly.
+    The stored listing keeps no managed type or method names (snapshot drops
+    them), so a fresh listing and the stored one name origins alike."""
+    return item["assembly"]
 
 
 # --------------------------------------------------------------------------
@@ -780,6 +785,8 @@ def install(built_dir, game_dir):
 def snapshot(listing_path, out_path):
     listing = load_listing(listing_path)
     listing["managed_dir"] = "Bin/Hearthstone_Data/Managed"
+    for item in listing["imports"]:
+        item.pop("managed", None)
     Path(out_path).write_text(json.dumps(listing, indent=1, sort_keys=True) + "\n", encoding="utf-8")
 
 

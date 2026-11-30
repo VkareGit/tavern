@@ -23,7 +23,7 @@ stand-in in `Plugins/`.
 | `stubgen.py` | The generator: `generate`, `diff`, `install`, `snapshot`. |
 | `runtime/stub_runtime.h` | Helpers every generated source includes (export macro, first-call line). |
 | `runtime/stub_fields.h` | The storage behind SWIG's field accessors, included where the generator finds them. |
-| `imports/current.json` | The stored import listing of the installed game version (Blizzard's DLLs as shipped). |
+| `imports/current.json` | The stored import listing of the installed game version (Blizzard's DLLs as shipped): for each import its assembly, module, entry point, flags and signature, and the value types the signatures name. The managed type and method of each import are left out (`snapshot` drops them); nothing here needs them. |
 | `build` | Generates and compiles everything into `build/stubs/`. |
 | `test` | Unit tests, build, export check, CoreFoundation and stored-field behaviour tests under ASan/UBSan and TSan, NativeApiMac readings against the system's. |
 | `game-test` | Starts the real game headless on a throwaway copy with the generated stand-ins. |

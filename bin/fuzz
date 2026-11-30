@@ -22,7 +22,12 @@ Every harness starts from two corpus directories: its own corpus,
 build/fuzz-corpus/<harness>, which libFuzzer adds new inputs to and which
 persists between runs (so each run starts from everything earlier runs
 found), and a seed directory DIR/fuzz-seeds/<harness>, filled before each run
-from recorded inputs by tools/make_fuzz_seeds.py and never written to. An
+by tools/make_fuzz_seeds.py and never written to. The seeds of the network
+formats come from builds in record-fixtures' layout: the synthetic builds
+written into DIR/fuzz-seeds/builds for each run by tavern-synthetic-build
+(tests/synthetictool; the one DIR/build holds when bin/check built it, or
+one built into DIR/fuzz-generator), and every recording present
+(build/recordings or $TAVERN_RECORDINGS; not part of the repository). An
 input that crashes, breaks a harness's invariant, leaks, or runs past 10
 seconds is saved to build/fuzz-crashes/<harness>-<kind>-<sha1> and fails the
 run.
@@ -112,8 +117,47 @@ def build(tree, projects, logs):
     return True
 
 
-def seeds(name, own):
-    """Fills the seed directory of a harness from recorded inputs."""
+def generator(own, logs):
+    """tavern-synthetic-build: bin/check's own build of it, or one built here
+    with g++ (the engine, tests/synthetic and the command)."""
+    built = own.path / "build" / "tests" / "synthetictool" / "tavern-synthetic-build"
+    if built.is_file():
+        return built
+    tree = own.path / "fuzz-generator"
+    with open(logs / "fuzz-build.log", "a") as stream:
+        for project in ("src/engine/engine.pro", "tests/synthetic/synthetic.pro", "tests/synthetictool/synthetictool.pro"):
+            out = tree / Path(project).parent
+            out.mkdir(parents=True, exist_ok=True)
+            for command in (["qmake6", str(ROOT / project)], ["make", f"-j{os.cpu_count() or 4}"]):
+                if subprocess.run(command, cwd=out, stdout=stream, stderr=subprocess.STDOUT).returncode != 0:
+                    return None
+    return tree / "tests" / "synthetictool" / "tavern-synthetic-build"
+
+
+def seed_builds(own, logs):
+    """The builds the network formats' seeds are cut from: the synthetic ones,
+    written now into the run's directory, and every recording present."""
+    tool = generator(own, logs)
+    if tool is None:
+        log(f"bin/fuzz: tavern-synthetic-build did not build; see {logs / 'fuzz-build.log'}")
+        return None
+    own.remove("fuzz-seeds/builds")
+    out = own.path / "fuzz-seeds" / "builds"
+    out.mkdir(parents=True)
+    done = subprocess.run([tool, "--out", out, "--with-file-index"], capture_output=True, text=True)
+    if done.returncode != 0:
+        log(f"bin/fuzz: tavern-synthetic-build failed: {done.stderr.strip()}")
+        return None
+    builds = [Path(line) for line in done.stdout.split()]
+    recordings = Path(os.environ.get("TAVERN_RECORDINGS", ROOT / "build" / "recordings"))
+    if recordings.is_dir():
+        builds += sorted(path for path in recordings.iterdir() if (path / "index.json").is_file())
+    log(f"bin/fuzz: seeds from {len(builds)} builds: " + ", ".join(path.name for path in builds))
+    return builds
+
+
+def seeds(name, own, builds):
+    """Fills the seed directory of a harness."""
     own.remove(f"fuzz-seeds/{name}")
     directory = own.path / "fuzz-seeds" / name
     directory.mkdir(parents=True)
@@ -129,7 +173,8 @@ def seeds(name, own):
                 (directory / f"head-{step}").write_bytes(bytes([step]) + head)
                 (directory / f"head-{step}.gz").write_bytes(bytes([step]) + gzip.compress(head, 9, mtime=0))
         return True
-    done = subprocess.run([sys.executable, ROOT / "tools" / "make_fuzz_seeds.py", name, directory],
+    arguments = [argument for build in builds for argument in ("--build", str(build))]
+    done = subprocess.run([sys.executable, ROOT / "tools" / "make_fuzz_seeds.py", name, directory, *arguments],
                           capture_output=True, text=True)
     if done.returncode != 0:
         log(f"bin/fuzz: seeds for {name} failed: {done.stderr.strip()}")
@@ -157,12 +202,12 @@ def stats(text):
     return result
 
 
-def run(entry, tree, own, seconds, logs):
+def run(entry, tree, own, seconds, logs, builds):
     name, project, binary, _, extra = entry
     corpus = CORPUS / name
     corpus.mkdir(parents=True, exist_ok=True)
     seed_dir = own.path / "fuzz-seeds" / name
-    if not seeds(name, own):
+    if not seeds(name, own, builds):
         return {"harness": name, "result": "FAIL", "detail": "seeds could not be made"}
     # The harnesses that read through files write them under TMPDIR.
     scratch = own.path / "fuzz-tmp" / name
@@ -257,10 +302,13 @@ def main():
             log(f"bin/fuzz: the build failed; see {logs / 'fuzz-build.log'}")
             return 1
         log(f"bin/fuzz: built {len(chosen)} harnesses in {time.monotonic() - started:.0f}s")
+    builds = seed_builds(own, logs)
+    if builds is None:
+        return 1
     log(f"bin/fuzz: {len(chosen)} harnesses, {seconds}s each, {jobs} at a time; corpus in {CORPUS}")
     started = time.monotonic()
     with ThreadPoolExecutor(max_workers=jobs) as pool:
-        futures = [pool.submit(run, entry, tree, own, seconds, logs) for entry in chosen]
+        futures = [pool.submit(run, entry, tree, own, seconds, logs, builds) for entry in chosen]
         results = []
         for future in futures:
             result = future.result()
