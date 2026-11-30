@@ -13,6 +13,7 @@ import sys
 from collections import Counter, defaultdict, deque
 
 K, WINDOW, MIN_RUN = 20, 8, 48
+INVENTORY_MARK = b"<!-- similarity " + b"inventory -->"  # split, so this file is not one
 SOURCE = set("c cc cpp h hpp rs qml py sh bash js ts nix".split())
 C_STYLE = set("c cc cpp h hpp rs qml js ts".split())
 KEYWORDS = set("""
@@ -210,10 +211,9 @@ class Corpus:
         stem = re.sub(r"[\W_]", "", name.stem.casefold())
         if len(stem) >= 20:
             self.add("basename", stem, path, 1)
-        if (
-            name.parent == Path("backlog/docs") and name.stem.startswith("doc-10 - ")
-            and b"<!-- similarity inventory -->" in data
-        ):
+        # A report that quotes the other checkout marks itself (README.md) and
+        # gets only the hash and filename checks above.
+        if INVENTORY_MARK in data:
             return
         try:
             content = data.decode("utf-8-sig")

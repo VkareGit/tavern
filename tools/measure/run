@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Run one benchmark in a private mount namespace, with no desktop or credentials.
+# EARLIER_NAME names the earlier launcher compared against (its executable
+# under build/measure-inputs/dist/bin); the comparisons need it, nothing sets it.
 set -eu
 root=$(cd -- "$(dirname -- "$0")/../.." && pwd -P)
 inputs="$root/build/measure-inputs"
@@ -29,7 +31,7 @@ bwrap --die-with-parent --unshare-all "${network[@]}" --clearenv \
     --bind "$work" /trial --ro-bind "$inputs" /inputs \
     --ro-bind "$root/build/measure" /app --ro-bind "$root/tools/measure" /measure \
     --setenv HOME /home/bench --setenv USER benchmark --setenv PATH /usr/bin:/bin \
-    --setenv LANG en_US.UTF-8 --setenv QT_QPA_PLATFORM offscreen --setenv SDL_VIDEODRIVER dummy \
+    --setenv EARLIER_NAME "${EARLIER_NAME-}" --setenv LANG en_US.UTF-8 --setenv QT_QPA_PLATFORM offscreen --setenv SDL_VIDEODRIVER dummy \
     --setenv XDG_DATA_HOME /trial/data --setenv XDG_CACHE_HOME /trial/cache \
     --setenv XDG_CONFIG_HOME /trial/config --setenv XDG_STATE_HOME /trial/state \
     --chdir /trial /usr/bin/python3 /measure/bench.py "$1"

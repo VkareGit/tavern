@@ -14,10 +14,14 @@ import time
 
 INPUT = Path('/inputs')
 TAVERN = '/app/tavern'
-OLD = '/inputs/dist/bin/hearthstone-linux-gui'
+# The earlier launcher this one was measured against: the name of its
+# executable under dist/bin and of its XDG data and cache directories
+# (EARLIER_NAME, passed in by run; there is no default).
+EARLIER_NAME = os.environ.get('EARLIER_NAME', '')
+OLD = f'/inputs/dist/bin/{EARLIER_NAME}'
 GAME = Path('/trial/game')
 STORE = Path('/trial/store')
-OLD_GAME = Path('/trial/data/hearthstone-linux-gui/game')
+OLD_GAME = Path('/trial/data') / EARLIER_NAME / 'game'
 FILES = [Path('Bin/Hearthstone_Data/Managed') / name for name in (
     'AppsFlyer.dll', 'Assembly-CSharp-firstpass.dll', 'Blizzard.Commerce.Bindings.dll')]
 TV_ARGS = ['--game-dir', GAME, '--store', STORE]
@@ -51,7 +55,7 @@ def tavern(command, *args):
 def old_install():
     out, ms = call([OLD, '--install', '--region', 'eu', '--locale', 'enUS'])
     hits = re.search(r'fast_hits=(\d+) verified_hits=(\d+) missing=(\d+)', out)
-    if 'game_dir=/trial/data/hearthstone-linux-gui/game' not in out or not hits:
+    if f'game_dir={OLD_GAME}' not in out or not hits:
         raise ValueError('Unexpected install directory or missing file-check counters')
     return dict(wall_ms=ms, fast=int(hits[1]), hashed=int(hits[2]), missing=int(hits[3]),
                 latest_version_lookups=len(re.findall('found latest version', out)),
@@ -62,7 +66,7 @@ def fixtures():
     clone('tavern', GAME)
     clone('store', STORE)
     clone('earlier', OLD_GAME)
-    clone('cache', Path('/trial/cache/hearthstone-linux-gui'))
+    clone('cache', Path('/trial/cache') / EARLIER_NAME)
 
 
 def verify():
@@ -357,4 +361,6 @@ def history():
 if __name__ == '__main__':
     commands = dict(history=history, partial=partial, verify=verify, repair=repair,
                     start=start_game, startup=startup, traffic=traffic, evidence=evidence, offline=offline)
+    if sys.argv[1] in ('verify', 'repair', 'start', 'startup', 'traffic') and not EARLIER_NAME:
+        sys.exit('EARLIER_NAME must name the earlier launcher (its executable under dist/bin)')
     print(json.dumps(commands[sys.argv[1]](), separators=(',', ':')))

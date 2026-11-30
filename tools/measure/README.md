@@ -1,6 +1,7 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Launcher measurements
 
-Build once with `bin/build --dir "$PWD/build/measure"`. Run each command from the Tavern repository. Each successful command writes one JSON object on stdout. Timings use milliseconds unless the field name says otherwise. The recorded outputs are in `results-2026-11-29.jsonl`. The inputs prepared for the report are in the ignored `build/measure-inputs/` directory.
+Build once with `bin/build --dir "$PWD/build/measure"`. Run each command from the Tavern repository. The comparisons are with an earlier launcher this one was measured against; set `EARLIER_NAME` to the name of its executable under `dist/bin` (it also names its XDG data and cache directories). The commands `verify`, `repair`, `start`, `startup` and `traffic` need it; there is no default. Each successful command writes one JSON object on stdout. Timings use milliseconds unless the field name says otherwise. The recorded outputs are in `results-2026-11-29.jsonl`. The inputs prepared for the report are in the ignored `build/measure-inputs/` directory.
 
 | Command | Measurement |
 | --- | --- |
