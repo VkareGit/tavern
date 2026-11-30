@@ -53,8 +53,10 @@
 #include <QTemporaryDir>
 #include <QtTest>
 
+#include <cerrno>
 #include <csignal>
 #include <cstdio>
+#include <cstring>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -109,6 +111,20 @@ bool writeFile(const QString &path, const QByteArray &bytes)
 QString md5Hex(const QByteArray &bytes)
 {
     return QString::fromLatin1(QCryptographicHash::hash(bytes, QCryptographicHash::Md5).toHex());
+}
+
+// Why /dev/shm cannot be the second file system a move copies across
+// (empty when it can): it must be there, writable, and another file system
+// than the test's own folders. A container gives it 64 MB by default, so a
+// test puts no more than a few megabytes there.
+QString noSecondFileSystem()
+{
+    struct stat tmp{}, shm{};
+    if (::stat("/dev/shm", &shm) != 0 || !QFileInfo(QStringLiteral("/dev/shm")).isWritable())
+        return QStringLiteral("no writable /dev/shm here to move a folder from");
+    if (::stat(QFile::encodeName(QDir::tempPath()).constData(), &tmp) == 0 && tmp.st_dev == shm.st_dev)
+        return QStringLiteral("/dev/shm and %1 are one file system here, so a move would not copy").arg(QDir::tempPath());
+    return {};
 }
 
 bool processAlive(qint64 pid)
@@ -1535,6 +1551,8 @@ private slots:
     void cancellingTheWindowsMoveStopsTheCopy()
     {
         QFETCH(bool, close);
+        if (const QString why = noSecondFileSystem(); !why.isEmpty())
+            QSKIP(qPrintable(why));
         World world;
         const FakeHome home(world.root.path());
         QTemporaryDir shm(QStringLiteral("/dev/shm/tavern-window-move-XXXXXX"));
@@ -1542,9 +1560,11 @@ private slots:
         const QString first = shm.path() + "/Tavern";
         const QString second = world.root.filePath("disk/Tavern");
         QVERIFY(locations::chooseFolder(locations::defaultSettingsPath(), first, true).ok);
-        // A copy that takes seconds: many small files (each a step of the
-        // copy loop) and one large file (sparse, so it costs no memory where
-        // it is), which a cancel must also stop in the middle of.
+        // A copy that takes seconds: many empty files (each a step of the
+        // copy loop) and one large file (sparse), which a cancel must also
+        // stop in the middle of. Neither takes room on /dev/shm: on tmpfs a
+        // file of one byte would take a page (80 000 files, 312 MB, five
+        // times a container's /dev/shm).
         QVERIFY(QDir().mkpath(first + "/game-home"));
         {
             QFile big(first + "/game-home/big.bin");
@@ -1557,7 +1577,7 @@ private slots:
             for (int f = 0; f < 1000; ++f) {
                 const QByteArray name = directory + "/" + QByteArray::number(f);
                 const int fd = ::open(name.constData(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
-                QVERIFY(fd >= 0 && ::write(fd, "x", 1) == 1);
+                QVERIFY2(fd >= 0, qPrintable(QStringLiteral("%1: %2").arg(QFile::decodeName(name), QString::fromLocal8Bit(std::strerror(errno)))));
                 ::close(fd);
             }
         }
