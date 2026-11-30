@@ -43,10 +43,10 @@ SPDX-FileCopyrightText = "Unity Technologies"
 SPDX-License-Identifier = "LicenseRef-Unity-Excerpt"
 
 # Files that mention an SPDX line in their text, not as their own header
-# (a generator that writes the line into the C sources it makes, and notes
-# that quote it in a sentence); their licence is the project's, as above.
+# (a generator that writes the line into the C sources it makes); their
+# licence is the project's, as above.
 [[annotations]]
-path = ["stubs/tests/fields_table.py", "backlog/**"]
+path = ["stubs/tests/fields_table.py"]
 precedence = "override"
 SPDX-FileCopyrightText = "2026 Pawel Smietana"
 SPDX-License-Identifier = "GPL-3.0-or-later"
