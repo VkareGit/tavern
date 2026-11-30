@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "installstate.h"
 
+#include "dirhandle.h"
+
 #include <QDir>
 #include <QFile>
 #include <QJsonArray>
@@ -199,6 +201,16 @@ Status writeInstallState(const QString &gameDir, const InstallState &state)
     if (const Status made = makeDirectories(stateDirectory(gameDir)); !made)
         return made;
     return writeFileAtomically(statePath(gameDir), serializeState(state), 0644);
+}
+
+Status writeInstallStateAt(int tree, const QString &where, const InstallState &state)
+{
+    const QString directory = where + u'/' + QLatin1String(stateDirectoryName);
+    auto made = fs::makeDirectoriesBeneath(tree, QLatin1String(stateDirectoryName), directory);
+    if (!made)
+        return made.error();
+    return fs::writeAtomicallyAt(made->get(), stateFileName, serializeState(state), 0644,
+                                 directory + u'/' + QLatin1String(stateFileName));
 }
 
 } // namespace tavern::install

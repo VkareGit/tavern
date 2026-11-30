@@ -31,10 +31,12 @@
 #include <csignal>
 #include <fcntl.h>
 #include <sys/file.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/xattr.h>
 #include <unistd.h>
 
+#include "dirhandle.h"
 #include "ensureplayer.h"
 #include "filetree.h"
 #include "installer.h"
@@ -647,10 +649,13 @@ private slots:
     void aStateThatLostItsRowsIsRepairedAsRecorded();
     void anOldStyleSwitchWithItsStagedTreeIsResumed();
     void verifyWithoutRepairChangesNothing();
+    void aStagedTreeSwappedAwayMidwayReceivesNothing();
     // Progress while files are checked.
     void aCheckReportsItsProgressAtABoundedRate();
     void aCheckStopsWhileItHashes();
     void ctrlCStopsADeepCheckWhileItHashes();
+    // Timing, only when asked for (TAVERN_INSTALL_BENCH).
+    void benchmarkAFullInstallFromAWarmStore();
 };
 
 void TestInstall::firstInstallMatchesTheManifest()
@@ -3303,6 +3308,270 @@ void TestInstall::ctrlCStopsADeepCheckWhileItHashes()
     QCOMPARE(treeOf(game), before);
     QCOMPARE(readFile(statePath(game)), stateBefore);
     QVERIFY(!QFileInfo::exists(root.filePath(QStringLiteral("games/.hs.tavern"))));
+}
+
+namespace {
+
+// Another directory put in the place of the staged tree S/next while an
+// install runs, and the staged tree put back later, as someone with my
+// rights could do: the foreign directory looks like a game tree (the
+// directories Tavern writes into are there), so a write by path would land
+// in it.
+struct StagedSwap {
+    QString next;
+    QString aside;
+    QString foreign;
+    bool out = false;
+
+    explicit StagedSwap(const World &world)
+        : next(world.side() + QStringLiteral("/next")), aside(world.root.filePath(QStringLiteral("staged-aside"))),
+          foreign(world.root.filePath(QStringLiteral("foreign")))
+    {
+        for (const QString &path : {QStringLiteral("notes.txt"), QStringLiteral("Bin/Hearthstone_Data/Plugins/keep.txt"),
+                                    QStringLiteral("Bin/Hearthstone_Data/MonoBleedingEdge/etc/mono/keep.txt"),
+                                    QStringLiteral("Data/OSX/keep.txt"), QStringLiteral(".tavern/keep.txt")})
+            writeFile(foreign + u'/' + path, "mine: " + path.toUtf8());
+        QFile::link(QStringLiteral("notes.txt"), foreign + QStringLiteral("/a-link"));
+    }
+    Status swapOut()
+    {
+        if (::rename(QFile::encodeName(next).constData(), QFile::encodeName(aside).constData()) != 0
+            || ::rename(QFile::encodeName(foreign).constData(), QFile::encodeName(next).constData()) != 0)
+            return makeError(ErrorKind::Io, QStringLiteral("cannot swap the staged tree out"));
+        out = true;
+        return {};
+    }
+    Status swapBack()
+    {
+        if (::rename(QFile::encodeName(next).constData(), QFile::encodeName(foreign).constData()) != 0
+            || ::rename(QFile::encodeName(aside).constData(), QFile::encodeName(next).constData()) != 0)
+            return makeError(ErrorKind::Io, QStringLiteral("cannot swap the staged tree back"));
+        out = false;
+        return {};
+    }
+    // Everything in the foreign directory, its own entry included.
+    QStringList snapshot() const
+    {
+        const QString where = out ? next : foreign;
+        struct stat status{};
+        ::lstat(QFile::encodeName(where).constData(), &status);
+        QStringList lines = snapshotOf(where);
+        for (QString &line : lines)
+            line.replace(where, QStringLiteral("<foreign>"));
+        lines.prepend(QStringLiteral("<foreign> %1 %2.%3").arg(status.st_mode, 0, 8).arg(status.st_mtim.tv_sec).arg(status.st_mtim.tv_nsec));
+        return lines;
+    }
+};
+
+// A checkpoint that swaps the staged tree out at the first visit of `out`
+// and back at the first visit of `back` (never when `back` is empty).
+std::function<Status(QStringView)> swapping(StagedSwap &swap, QStringView out, QStringView back, QStringList &passed)
+{
+    return [&swap, &passed, out = out.toString(), back = back.toString()](QStringView name) -> Status {
+        passed.append(name.toString());
+        if (name == out && !swap.out && !passed.contains(QStringLiteral("swapped"))) {
+            if (const Status done = swap.swapOut(); !done)
+                return done;
+            passed.append(QStringLiteral("swapped"));
+        }
+        if (name == back && swap.out)
+            return swap.swapBack();
+        return {};
+    };
+}
+
+} // namespace
+
+void TestInstall::aStagedTreeSwappedAwayMidwayReceivesNothing()
+{
+    // While an install runs, its staged tree S/next is moved
+    // aside and another directory of mine takes its name, and later the
+    // staged tree is put back before the switch. No byte, link or directory
+    // may land in my directory: everything goes into the tree the install
+    // made, reached through the handle it holds. Swapped back, the install
+    // finishes into its own tree; left swapped, the switch is refused in a
+    // plain sentence and the next run resumes. Each case on this kernel and
+    // with the walk by hand of a kernel without openat2.
+    const auto restore = qScopeGuard([] { fs::testing::handWalkOnly = false; });
+    for (const bool byHand : {false, true}) {
+        fs::testing::handWalkOnly = byHand;
+        const QString mode = byHand ? QStringLiteral("walk by hand: ") : QStringLiteral("openat2: ");
+        // A first install: the player is downloaded and extracted, the
+        // stand-ins, the icon, client.config, the token's link and the state
+        // are made while my directory has the name.
+        {
+            World world;
+            StagedSwap swap(world);
+            const QStringList before = swap.snapshot();
+            QStringList passed;
+            InstallSettings settings = world.settings();
+            settings.checkpoint = swapping(swap, u"staged", u"state-written", passed);
+            VERIFY_INSTALLED(installGame(settings));
+            QVERIFY2(passed.contains(QStringLiteral("swapped")) && passed.contains(QStringLiteral("player-downloaded")),
+                     qPrintable(passed.join(u' ')));
+            QCOMPARE(swap.snapshot(), before);
+            checkInstalledBuild(world, world.first);
+            VERIFY_NOTHING_BESIDE(world, mode + QStringLiteral("after a first install"));
+        }
+        // An update, swapped from the first object placed by the download
+        // (the rest of the placing, the copies of the same content, the
+        // carrying and the parts) and from the end of the staging.
+        for (const QString &from : {QStringLiteral("placed"), QStringLiteral("staged")}) {
+            World world;
+            VERIFY_INSTALLED(installGame(world.settings()));
+            serveBuild(world.server, world.second);
+            StagedSwap swap(world);
+            const QStringList before = swap.snapshot();
+            QStringList passed;
+            InstallSettings settings = world.settings();
+            settings.checkpoint = swapping(swap, from, u"state-written", passed);
+            VERIFY_INSTALLED(installGame(settings));
+            QVERIFY2(passed.contains(QStringLiteral("swapped")), qPrintable(mode + from + u' ' + passed.join(u' ')));
+            QCOMPARE(swap.snapshot(), before);
+            checkInstalledBuild(world, world.second);
+            VERIFY_NOTHING_BESIDE(world, mode + QStringLiteral("after an update swapped from ") + from);
+        }
+        // Left swapped: the switch is refused, my directory and the installed
+        // game stay as they are; put back, the next run resumes and finishes.
+        {
+            World world;
+            VERIFY_INSTALLED(installGame(world.settings()));
+            serveBuild(world.server, world.second);
+            StagedSwap swap(world);
+            const QStringList before = swap.snapshot();
+            QStringList passed;
+            InstallSettings settings = world.settings();
+            settings.checkpoint = swapping(swap, u"staged", {}, passed);
+            const InstallOutcome refused = installGame(settings);
+            QVERIFY2(!refused.ok(), qPrintable(mode + QStringLiteral("switched in with another directory as its staged tree")));
+            QVERIFY2(refused.error.message.contains(swap.next) && refused.error.message.contains(QStringLiteral("no longer the tree this install staged")),
+                     qPrintable(refused.error.message));
+            QCOMPARE(swap.snapshot(), before);
+            checkInstalledBuild(world, world.first);
+            QVERIFY(swap.swapBack().ok());
+            const InstallOutcome resumed = installGame(world.settings());
+            VERIFY_INSTALLED(resumed);
+            QVERIFY2(resumed.report->keptFromStaging > 0, "the resume did not reuse the staged tree");
+            QCOMPARE(swap.snapshot(), before);
+            checkInstalledBuild(world, world.second);
+            VERIFY_NOTHING_BESIDE(world, mode + QStringLiteral("after the resume"));
+        }
+        // Resumed after a stop: the run that proves the staged tree its own
+        // and goes on is swapped the same way.
+        {
+            World world;
+            VERIFY_INSTALLED(installGame(world.settings()));
+            serveBuild(world.server, world.second);
+            InstallSettings stopped = world.settings();
+            stopped.checkpoint = [](QStringView name) { return stopAt(name, u"fetched"); };
+            QVERIFY(!installGame(stopped).ok());
+            StagedSwap swap(world);
+            const QStringList before = swap.snapshot();
+            QStringList passed;
+            InstallSettings settings = world.settings();
+            settings.checkpoint = swapping(swap, u"staged", u"state-written", passed);
+            const InstallOutcome resumed = installGame(settings);
+            VERIFY_INSTALLED(resumed);
+            QVERIFY2(passed.contains(QStringLiteral("swapped")) && resumed.report->keptFromStaging > 0, qPrintable(passed.join(u' ')));
+            QCOMPARE(swap.snapshot(), before);
+            checkInstalledBuild(world, world.second);
+            VERIFY_NOTHING_BESIDE(world, mode + QStringLiteral("after a resume swapped midway"));
+        }
+    }
+}
+
+void TestInstall::benchmarkAFullInstallFromAWarmStore()
+{
+    // Not a check: the time of a whole install whose objects are all in the
+    // store already, and of an update that links every unchanged file from
+    // the installed tree, on a build of TAVERN_INSTALL_BENCH files (the
+    // recorded build has 5 407 in 106 directories). Several runs each,
+    // under TAVERN_INSTALL_BENCH_DIR (default: a temporary directory), so
+    // two versions of the installer can be compared on the same disk.
+    // Filling the store takes most of the time, so with thousands of files
+    // QTEST_FUNCTION_TIMEOUT must be raised above QtTest's five minutes.
+    const int count = qEnvironmentVariableIntValue("TAVERN_INSTALL_BENCH");
+    if (count <= 0)
+        QSKIP("set TAVERN_INSTALL_BENCH to the number of files to time an install");
+    const int runs = std::max(1, qEnvironmentVariableIntValue("TAVERN_INSTALL_BENCH_RUNS"));
+    QList<SyntheticFile> files = firstFiles();
+    for (int i = 0; i < count; ++i)
+        files.append({QByteArray("Data/OSX/bench/d") + QByteArray::number(i % 100) + "/f" + QByteArray::number(i) + ".unity3d",
+                      randomBytes(2048 + (i % 7) * 1024, quint32(1000 + i))});
+    QList<SyntheticFile> changed = files;
+    changed.last().content = randomBytes(5000, 77);
+    World world;
+    world.first = makeBuild(files, QStringLiteral("1.0.0.100"), 100);
+    world.second = makeBuild(changed, QStringLiteral("1.0.1.101"), 101, &world.first);
+    const QString base = qEnvironmentVariable("TAVERN_INSTALL_BENCH_DIR", world.root.path());
+    QList<qint64> firstTimes, updateTimes, firstCpu, updateCpu;
+    // CPU time of this process (all its threads) in ms: the disk's waits and
+    // other programs on the machine change it far less than the clock.
+    const auto cpuMs = [] {
+        struct rusage usage{};
+        ::getrusage(RUSAGE_SELF, &usage);
+        return qint64(usage.ru_utime.tv_sec + usage.ru_stime.tv_sec) * 1000 + (usage.ru_utime.tv_usec + usage.ru_stime.tv_usec) / 1000;
+    };
+    for (int run = 0; run < runs; ++run) {
+        const QString root = base + QStringLiteral("/run-%1").arg(run);
+        QVERIFY(removeTree(root).ok());
+        InstallSettings settings = world.settings();
+        settings.gameDir = root + QStringLiteral("/games/hs");
+        settings.storeRoot = root + QStringLiteral("/store");
+        {
+            auto store = ObjectStore::open(settings.storeRoot);
+            QVERIFY(store);
+            for (const SyntheticFile &file : std::as_const(files))
+                if (selected(file))
+                    QVERIFY(store->put(StoreArea::Content, md5Of(file.content), file.content).ok());
+        }
+        serveBuild(world.server, world.first);
+        // With TAVERN_INSTALL_BENCH_STEPS: the CPU time from each line of
+        // the installer to the next, to see which step costs what.
+        QStringList steps;
+        qint64 stepCpu = cpuMs();
+        QString stepName = QStringLiteral("start");
+        if (qEnvironmentVariableIsSet("TAVERN_INSTALL_BENCH_STEPS"))
+            settings.onEvent = [&](const InstallEvent &event) {
+                if (event.tick)
+                    return;
+                const qint64 now = cpuMs();
+                steps.append(QStringLiteral("  %1 ms  %2").arg(now - stepCpu, 5).arg(stepName.left(70)));
+                stepCpu = now;
+                stepName = nameOf(event.phase) + u' ' + event.message;
+            };
+        QElapsedTimer clock;
+        clock.start();
+        qint64 cpu = cpuMs();
+        const InstallOutcome first = installGame(settings);
+        firstTimes.append(clock.elapsed());
+        firstCpu.append(cpuMs() - cpu);
+        VERIFY_INSTALLED(first);
+        QCOMPARE(first.report->fetchedFiles, 0);
+        serveBuild(world.server, world.second);
+        clock.restart();
+        cpu = cpuMs();
+        const InstallOutcome update = installGame(settings);
+        updateTimes.append(clock.elapsed());
+        updateCpu.append(cpuMs() - cpu);
+        if (!steps.isEmpty())
+            qInfo().noquote() << QStringLiteral("bench steps of run %1 (first install, then the update):\n").arg(run) + steps.join(u'\n');
+        VERIFY_INSTALLED(update);
+        QVERIFY(update.report->linkedFromLive >= count);
+        QVERIFY(removeTree(root).ok());
+    }
+    const auto line = [](const QList<qint64> &times) {
+        QList<qint64> sorted = times;
+        std::sort(sorted.begin(), sorted.end());
+        QStringList all;
+        for (const qint64 time : times)
+            all.append(QString::number(time));
+        return QStringLiteral("median %1 ms (runs: %2)").arg(sorted.at(sorted.size() / 2)).arg(all.join(u' '));
+    };
+    qInfo().noquote() << QStringLiteral("bench files=%1 first install from a warm store: %2").arg(files.size()).arg(line(firstTimes));
+    qInfo().noquote() << QStringLiteral("bench files=%1 update linking the unchanged files: %2").arg(files.size()).arg(line(updateTimes));
+    qInfo().noquote() << QStringLiteral("bench files=%1 CPU of the first install: %2").arg(files.size()).arg(line(firstCpu));
+    qInfo().noquote() << QStringLiteral("bench files=%1 CPU of the update: %2").arg(files.size()).arg(line(updateCpu));
 }
 
 QTEST_GUILESS_MAIN(TestInstall)

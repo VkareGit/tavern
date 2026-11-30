@@ -137,6 +137,10 @@ QString statePath(const QString &gameDir);
 // build's plan whether rows were lost or the selection is genuinely empty.
 Result<std::optional<InstallState>> readInstallState(const QString &gameDir, bool checkRows = true);
 Status writeInstallState(const QString &gameDir, const InstallState &state);
+// The same into the tree open at `tree` (src/engine/dirhandle.h: its
+// .tavern directory is reached and made beneath the handle, the file
+// written through it); `where` names the tree in messages.
+Status writeInstallStateAt(int tree, const QString &where, const InstallState &state);
 
 QByteArray serializeState(const InstallState &state);
 Result<InstallState> parseState(QByteArrayView bytes, bool checkRows = true);

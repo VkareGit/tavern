@@ -9,7 +9,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QRegularExpression>
-#include <QTemporaryDir>
+#include <QRandomGenerator>
 
 #include <cerrno>
 #include <cmath>
@@ -71,36 +71,6 @@ QString removePlayerCache(const QString &cacheDir)
         !removed)
         return QStringLiteral("could not remove the player cache: ") + removed.error().message;
     return {};
-}
-
-// Writes `bytes` to `name` in the directory `directory` (a handle) under a
-// temporary name, flushed and renamed over it: a link at `name` is
-// replaced, never written through (QSaveFile would follow it).
-Status writeAtomicallyAt(int directory, const QByteArray &name, const QByteArray &bytes, const QString &where)
-{
-    const QByteArray part = name + ".tavern-part";
-    ::unlinkat(directory, part.constData(), 0);
-    fs::Fd fd(::openat(directory, part.constData(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0644));
-    if (!fd.valid())
-        return fs::ioError(QStringLiteral("cannot create %1").arg(where), errno);
-    qsizetype done = 0;
-    while (done < bytes.size()) {
-        const ssize_t wrote = ::write(fd.get(), bytes.constData() + done, std::size_t(bytes.size() - done));
-        if (wrote < 0 && errno == EINTR)
-            continue;
-        if (wrote < 0) {
-            const int error = errno;
-            ::unlinkat(directory, part.constData(), 0);
-            return fs::ioError(QStringLiteral("cannot write %1").arg(where), error);
-        }
-        done += wrote;
-    }
-    if (::fsync(fd.get()) != 0 || ::renameat(directory, part.constData(), directory, name.constData()) != 0) {
-        const int error = errno;
-        ::unlinkat(directory, part.constData(), 0);
-        return fs::ioError(QStringLiteral("cannot write %1").arg(where), error);
-    }
-    return fs::syncHandle(directory, where);
 }
 
 EnsureOutcome failed(Error error, net::NetError network = net::NetError::None)
@@ -497,45 +467,92 @@ Result<VerifiedPackage> obtainPackage(const PlayerPackage &package, const QStrin
 
 // --- install ----------------------------------------------------------------
 
-Status installFiles(const QString &gameDir, const QString &stagingDir, const PlayerPackage &package,
-                    const std::vector<ExtractedFile> &files)
+Status installFiles(int game, const QString &gameDir, int staging, const PlayerPackage &package, const std::vector<ExtractedFile> &files)
 {
-    // Every target is reached through a handle on the game directory, so a
+    // Every target is reached through the handle on the game directory, and
+    // every staged file through the handle on the staging directory, so a
     // link anywhere in a target's directories stops the install instead of
-    // redirecting it.
-    auto game = fs::openDirectory(gameDir);
-    if (!game)
-        return game.error();
+    // redirecting it, and a directory swapped in under either name is not
+    // touched.
     const QString marker = QDir(gameDir).filePath(QLatin1String(playerMarkerName));
     // The marker goes first: from here until the new one is written, the
     // install is not trusted.
-    if (::unlinkat(game->get(), playerMarkerName, 0) != 0 && errno != ENOENT)
+    if (::unlinkat(game, playerMarkerName, 0) != 0 && errno != ENOENT)
         return ioError(marker, QStringLiteral("cannot remove the old marker: ") + errnoText());
     std::vector<fs::Fd> directories;
     for (const ExtractedFile &file : files) {
         const auto [parent, name] = fs::splitLast(file.target);
         const QString target = QDir(gameDir).filePath(file.target);
-        auto directory = fs::makeDirectoriesBeneath(game->get(), parent, QDir(gameDir).filePath(parent));
+        auto directory = fs::makeDirectoriesBeneath(game, parent, QDir(gameDir).filePath(parent));
         if (!directory)
             return directory.error();
         struct stat existing{};
         if (fs::statAt(directory->get(), name, existing) && S_ISDIR(existing.st_mode))
             return ioError(target, QStringLiteral("is a directory, the player file cannot replace it"));
-        const QString staged = stagingDir + QLatin1Char('/') + file.target;
+        auto from = fs::openDirectoryBeneath(staging, parent, target);
+        if (!from)
+            return from.error();
         // renameat(2) replaces the target in one step and never follows a
         // symlink at the target name (it replaces the link itself).
-        if (::renameat(AT_FDCWD, QFile::encodeName(staged).constData(), directory->get(), name.constData()) != 0)
+        if (::renameat(from->get(), name.constData(), directory->get(), name.constData()) != 0)
             return ioError(target, QStringLiteral("cannot move the new file into place: ") + errnoText());
         directories.push_back(std::move(*directory));
     }
     for (const fs::Fd &directory : directories)
         if (const Status synced = fs::syncHandle(directory.get(), gameDir); !synced)
             return synced;
-    if (const Status written = writeAtomicallyAt(game->get(), playerMarkerName, QJsonDocument(markerJson(package, files)).toJson(), marker);
+    if (const Status written = fs::writeAtomicallyAt(game, playerMarkerName, QJsonDocument(markerJson(package, files)).toJson(), 0644, marker);
         !written)
         return written;
-    return fs::syncHandle(game->get(), gameDir);
+    return fs::syncHandle(game, gameDir);
 }
+
+// A staging directory for the extraction, made new beneath the game
+// directory's handle with a name of its own (0700, as QTemporaryDir made
+// it), and removed with everything in it when it goes out of scope.
+class StagingDirectory {
+public:
+    StagingDirectory(int game, const QString &gameDir) : m_game(game)
+    {
+        static const char letters[] = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+        for (int attempt = 0; attempt < 16 && !m_fd.valid(); ++attempt) {
+            QByteArray name = ".tavern-unity-staging-";
+            for (int i = 0; i < 6; ++i)
+                name.append(letters[QRandomGenerator::global()->bounded(int(sizeof letters - 1))]);
+            if (::mkdirat(game, name.constData(), 0700) != 0) {
+                m_error = errnoText();
+                if (errno == EEXIST)
+                    continue;
+                return;
+            }
+            m_name = name;
+            m_path = QDir(gameDir).filePath(QFile::decodeName(name));
+            m_fd = fs::Fd(fs::openBeneath(game, name, O_RDONLY | O_DIRECTORY));
+            if (!m_fd.valid())
+                m_error = errnoText();
+        }
+    }
+    ~StagingDirectory()
+    {
+        m_fd.reset();
+        if (!m_name.isEmpty())
+            (void)fs::removeAt(m_game, m_name, m_path);
+    }
+    StagingDirectory(const StagingDirectory &) = delete;
+    StagingDirectory &operator=(const StagingDirectory &) = delete;
+
+    bool valid() const { return m_fd.valid(); }
+    int fd() const { return m_fd.get(); }
+    const QString &path() const { return m_path; }
+    const QString &error() const { return m_error; }
+
+private:
+    int m_game = -1;
+    QByteArray m_name;
+    QString m_path;
+    QString m_error;
+    fs::Fd m_fd;
+};
 
 } // namespace
 
@@ -642,31 +659,46 @@ Status checkInstalledPlayer(const QString &gameDir, const InstalledPlayer &insta
 
 Status refreshPlayerMarker(const QString &gameDir, const QString &target)
 {
+    auto game = fs::openDirectory(gameDir);
+    if (!game)
+        return game.error();
+    return refreshPlayerMarkerAt(game->get(), gameDir, target);
+}
+
+Status refreshPlayerMarkerAt(int gameFd, const QString &gameDir, const QString &target)
+{
+    // Read through the handle, written through it.
+    const QString root = fs::pinnedPath(gameFd, gameDir);
+    const auto shown = [&](const Error &error) {
+        Error copy = error;
+        copy.message = fs::shownAs(copy.message, root, gameDir);
+        return copy;
+    };
     const QString path = QDir(gameDir).filePath(QLatin1String(playerMarkerName));
+    QFile file(QDir(root).filePath(QLatin1String(playerMarkerName)));
     if (!isPlayerTarget(target))
         return makeError(ErrorKind::NotFound, QStringLiteral("%1 is not a player file").arg(target));
-    QFile file(path);
     if (!file.open(QIODevice::ReadOnly))
         return makeError(ErrorKind::NotFound, QStringLiteral("%1: no marker (%2)").arg(path, file.errorString()));
     if (file.size() > maxMarkerBytes)
         return makeError(ErrorKind::TooLarge, QStringLiteral("%1: larger than %2 bytes").arg(path).arg(maxMarkerBytes));
     QJsonParseError parseError{};
-    QJsonObject root = QJsonDocument::fromJson(file.read(maxMarkerBytes), &parseError).object();
+    QJsonObject json = QJsonDocument::fromJson(file.read(maxMarkerBytes), &parseError).object();
     file.close();
-    if (parseError.error != QJsonParseError::NoError || root.value(QLatin1String("format")).toInt() != markerFormat)
+    if (parseError.error != QJsonParseError::NoError || json.value(QLatin1String("format")).toInt() != markerFormat)
         return makeError(ErrorKind::Malformed, QStringLiteral("%1: not a marker of format %2").arg(path).arg(markerFormat));
-    const QString filePath = QDir(gameDir).filePath(target);
+    const QString filePath = QDir(root).filePath(target);
     struct stat status{};
     if (::lstat(QFile::encodeName(filePath).constData(), &status) != 0 || !S_ISREG(status.st_mode))
         return makeError(ErrorKind::NotFound, QStringLiteral("%1 is missing or not a regular file").arg(target));
     const auto form = target == QLatin1String(monoConfigTarget) ? configWithoutBlock(filePath) : Result<FileForm>(FileForm{});
     if (!form)
-        return form.error();
+        return shown(form.error());
     auto md5 = form->present ? Result<Md5>(form->md5) : md5OfFile(filePath);
     if (!md5)
-        return md5.error();
+        return shown(md5.error());
     const qint64 size = form->present ? form->size : qint64(status.st_size);
-    QJsonArray files = root.value(QLatin1String("files")).toArray();
+    QJsonArray files = json.value(QLatin1String("files")).toArray();
     bool found = false;
     for (qsizetype i = 0; i < files.size(); ++i) {
         QJsonObject entry = files.at(i).toObject();
@@ -680,29 +712,41 @@ Status refreshPlayerMarker(const QString &gameDir, const QString &target)
     }
     if (!found)
         return makeError(ErrorKind::NotFound, QStringLiteral("%1: no entry for %2").arg(path, target));
-    root.insert(QStringLiteral("files"), files);
-    auto game = fs::openDirectory(gameDir);
-    if (!game)
-        return game.error();
-    return writeAtomicallyAt(game->get(), playerMarkerName, QJsonDocument(root).toJson(), path);
+    json.insert(QStringLiteral("files"), files);
+    return fs::writeAtomicallyAt(gameFd, playerMarkerName, QJsonDocument(json).toJson(), 0644, path);
 }
 
 EnsureOutcome ensurePlayer(const QString &gameDir, const QString &cacheDir, const EnsureOptions &options)
 {
-    auto version = requiredUnityVersion(gameDir);
+    auto game = fs::openDirectory(gameDir);
+    if (!game)
+        return failed(game.error());
+    return ensurePlayerAt(game->get(), gameDir, cacheDir, options);
+}
+
+EnsureOutcome ensurePlayerAt(int gameFd, const QString &gameDir, const QString &cacheDir, const EnsureOptions &options)
+{
+    // What is read in the tree is read through the handle too.
+    const QString root = fs::pinnedPath(gameFd, gameDir);
+    const auto shown = [&](const Error &error) {
+        Error copy = error;
+        copy.message = fs::shownAs(copy.message, root, gameDir);
+        return copy;
+    };
+    auto version = requiredUnityVersion(root);
     if (!version)
-        return failed(version.error());
+        return failed(shown(version.error()));
     say(options, QStringLiteral("the game needs Unity %1").arg(*version));
 
     EnsureReport report;
     report.version = *version;
     report.action = EnsureAction::Installed;
-    if (auto installed = readPlayerMarker(gameDir)) {
+    if (auto installed = readPlayerMarker(root)) {
         report.previousVersion = installed->version;
         if (installed->version != *version) {
             say(options, QStringLiteral("the installed player is Unity %1, replacing it").arg(installed->version));
             report.action = EnsureAction::Replaced;
-        } else if (const Status matches = checkInstalledPlayer(gameDir, *installed); matches) {
+        } else if (const Status matches = checkInstalledPlayer(root, *installed); matches) {
             report.action = EnsureAction::AlreadyInstalled;
             report.revision = installed->revision;
             report.files = installed->files;
@@ -711,11 +755,11 @@ EnsureOutcome ensurePlayer(const QString &gameDir, const QString &cacheDir, cons
             report.cleanupWarning = removePlayerCache(cacheDir);
             return EnsureOutcome{std::move(report), {}, net::NetError::None};
         } else {
-            say(options, QStringLiteral("the installed player has changed: %1; reinstalling").arg(matches.error().message));
+            say(options, QStringLiteral("the installed player has changed: %1; reinstalling").arg(shown(matches.error()).message));
             report.action = EnsureAction::Repaired;
         }
     } else {
-        say(options, QStringLiteral("no player installed by Tavern (%1)").arg(installed.error().message));
+        say(options, QStringLiteral("no player installed by Tavern (%1)").arg(shown(installed.error()).message));
     }
 
     // 3. Which package.
@@ -751,16 +795,16 @@ EnsureOutcome ensurePlayer(const QString &gameDir, const QString &cacheDir, cons
     // 5. Extract into staging on the game's file system.
     if (isCancelled(options.cancel))
         return failed(cancelledError(), net::NetError::Cancelled);
-    QTemporaryDir staging(QDir(gameDir).filePath(QStringLiteral(".tavern-unity-staging-XXXXXX")));
-    if (!staging.isValid())
-        return failed(ioError(gameDir, QStringLiteral("cannot create a staging directory: ") + staging.errorString()));
-    auto files = extractPlayer(download->fd.get(), download->path, staging.path(), options.extract);
+    const StagingDirectory staging(gameFd, gameDir);
+    if (!staging.valid())
+        return failed(ioError(gameDir, QStringLiteral("cannot create a staging directory: ") + staging.error()));
+    auto files = extractPlayerAt(download->fd.get(), download->path, staging.fd(), staging.path(), options.extract);
     if (!files)
         return failed(files.error().within(download->path));
     say(options, QStringLiteral("extracted and verified %1 player files").arg(files->size()));
 
     // 6. Into place, marker last.
-    const Status installed = installFiles(gameDir, staging.path(), *package, *files);
+    const Status installed = installFiles(gameFd, gameDir, staging.fd(), *package, *files);
     if (!installed)
         return failed(installed.error());
     report.files = std::move(*files);

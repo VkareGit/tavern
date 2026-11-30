@@ -3,6 +3,7 @@
 
 #include <QFile>
 
+#include "dirhandle.h"
 #include "filetree.h"
 
 namespace tavern::install {
@@ -42,9 +43,18 @@ Result<QByteArray> icnsElement(QByteArrayView icns, QByteArrayView type)
 
 Status writePlayerIcon(const QString &gameDir)
 {
-    const QString source = gameDir + u'/' + QLatin1String(playerIconSource);
-    QFile file(source);
-    if (!file.open(QIODevice::ReadOnly))
+    auto tree = fs::openDirectory(gameDir);
+    if (!tree)
+        return tree.error();
+    return writePlayerIconAt(tree->get(), gameDir);
+}
+
+Status writePlayerIconAt(int tree, const QString &where)
+{
+    const QString source = where + u'/' + QLatin1String(playerIconSource);
+    const fs::Fd fd(fs::openBeneath(tree, playerIconSource, O_RDONLY));
+    QFile file;
+    if (!fd.valid() || !file.open(fd.get(), QIODevice::ReadOnly, QFileDevice::DontCloseHandle))
         return makeError(ErrorKind::NotFound, QStringLiteral("player icon: cannot read %1").arg(source));
     if (file.size() > (qint64(64) << 20))
         return makeError(ErrorKind::TooLarge, QStringLiteral("player icon: %1 is too large").arg(source));
@@ -52,14 +62,18 @@ Status writePlayerIcon(const QString &gameDir)
     auto png = icnsElement(icns, "ic08");
     if (!png)
         return png.error().within(source);
-    const QString target = gameDir + u'/' + QLatin1String(playerIconTarget);
-    const FileStat existing = statPath(target);
+    const QString target = where + u'/' + QLatin1String(playerIconTarget);
+    const FileStat existing = statBeneath(tree, QLatin1String(playerIconTarget));
     if (existing.regular && existing.size == quint64(png->size()) && existing.mode == 0644) {
-        const auto md5 = md5OfFile(target);
+        const auto md5 = md5OfFileAt(tree, QLatin1String(playerIconTarget), target);
         if (md5 && *md5 == md5Of(*png))
             return {};
     }
-    return writeFileAtomically(target, *png, 0644);
+    const auto [directory, name] = fs::splitLast(QLatin1String(playerIconTarget));
+    auto parent = fs::makeDirectoriesBeneath(tree, directory, where + u'/' + directory);
+    if (!parent)
+        return parent.error();
+    return fs::writeAtomicallyAt(parent->get(), name, *png, 0644, target);
 }
 
 } // namespace tavern::install

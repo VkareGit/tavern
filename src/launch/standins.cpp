@@ -4,6 +4,7 @@
 #include "standins.h"
 
 #include "atomicfile.h"
+#include "dirhandle.h"
 #include "elfexports.h"
 #include "md5.h"
 #include "ensureplayer.h"
@@ -68,14 +69,6 @@ LaunchResult<QByteArray> readFile(const QString &path, qint64 limit, LaunchError
     if (read.failure().kind == game::GameError::NotFound)
         return makeLaunchFailure(missingKind, QStringLiteral("%1 does not exist").arg(path));
     return fileFailure(read.failure().message);
-}
-
-LaunchStatus writeFile(const QString &path, QByteArrayView bytes, mode_t mode)
-{
-    const auto span = std::span(reinterpret_cast<const unsigned char *>(bytes.data()), static_cast<std::size_t>(bytes.size()));
-    if (auto written = game::writeFileAtomically(path, span, mode); !written)
-        return fileFailure(written.failure().message);
-    return {};
 }
 
 QStringList stringList(const QJsonValue &value, bool *ok)
@@ -266,17 +259,43 @@ LaunchResult<StandInSet> readStandInMarker(const QString &gameDir)
 
 LaunchResult<StandInInstallReport> installStandIns(const QString &builtDir, const QString &gameDir)
 {
+    auto game = fs::openDirectory(gameDir);
+    if (!game)
+        return fileFailure(game.error().message);
+    return installStandInsAt(builtDir, game->get(), gameDir);
+}
+
+namespace {
+
+// A write through a handle as the stand-in installer reports it.
+LaunchStatus written(const Status &status)
+{
+    if (!status)
+        return fileFailure(status.error().message);
+    return {};
+}
+
+// Removes the file `name` from `directory`; an absent one is fine.
+LaunchStatus removeFileAt(int directory, const QByteArray &name, const QString &where)
+{
+    if (::unlinkat(directory, name.constData(), 0) != 0 && errno != ENOENT)
+        return fileFailure(QStringLiteral("cannot remove %1: %2").arg(where, fs::errnoText(errno)));
+    return {};
+}
+
+LaunchResult<StandInInstallReport> installInto(const QString &builtDir, int game, const QString &gameDir, const QString &root)
+{
     auto built = readBuiltStandIns(builtDir);
     if (!built)
         return built.failure();
-    const QString configPath = QDir(gameDir).filePath(QLatin1String(monoConfigPath));
+    const QString configPath = QDir(root).filePath(QLatin1String(monoConfigPath));
     if (!QFileInfo(configPath).isFile())
         return makeLaunchFailure(LaunchError::PlayerMissing,
                                  QStringLiteral("%1 has no Unity player (%2 is missing)").arg(gameDir, QLatin1String(monoConfigPath)),
                                  QStringLiteral("Install the game and the Unity player first."));
 
     // Refuse a set that would leave the game short before touching anything.
-    auto imports = gameImports(gameDir);
+    auto imports = gameImports(root);
     if (!imports)
         return imports.failure();
     std::vector<QString> builtPaths;
@@ -312,7 +331,7 @@ LaunchResult<StandInInstallReport> installStandIns(const QString &builtDir, cons
     const QByteArray marker = QJsonDocument(markerJson(*built)).toJson(QJsonDocument::Indented);
     std::vector<std::size_t> toWrite;
     for (std::size_t i = 0; i < built->libraries.size(); ++i) {
-        const QString path = pluginPath(gameDir, built->libraries[i].file);
+        const QString path = pluginPath(root, built->libraries[i].file);
         struct stat status {};
         bool same = ::lstat(QFile::encodeName(path).constData(), &status) == 0 && S_ISREG(status.st_mode)
                     && status.st_size == built->libraries[i].size && (status.st_mode & 07777) == 0755;
@@ -323,74 +342,98 @@ LaunchResult<StandInInstallReport> installStandIns(const QString &builtDir, cons
         if (!same)
             toWrite.push_back(i);
     }
-    auto previous = readStandInMarker(gameDir);
+    auto previous = readStandInMarker(root);
     QStringList dropped;
     if (previous)
         for (const StandInLibrary &old : previous->libraries) {
             const bool kept = std::any_of(built->libraries.begin(), built->libraries.end(),
                                           [&](const StandInLibrary &library) { return library.file == old.file; });
-            if (!kept && QFileInfo::exists(pluginPath(gameDir, old.file)))
+            if (!kept && QFileInfo::exists(pluginPath(root, old.file)))
                 dropped.append(old.file);
         }
-    const auto currentMarker = game::readSmallFile(markerPath, maxManifestBytes);
+    const auto currentMarker = game::readSmallFile(QDir(root).filePath(QLatin1String(standInMarkerName)), maxManifestBytes);
     bool markerSame = currentMarker && QByteArrayView(currentMarker.value()) == QByteArrayView(marker);
     const bool configSame = *updated == *config;
 
     if (!toWrite.empty() || !dropped.isEmpty() || !configSame || !markerSame) {
         // 1. No marker while the set is incomplete.
-        if (QFileInfo::exists(markerPath) && !QFile::remove(markerPath))
-            return fileFailure(QStringLiteral("cannot remove %1").arg(markerPath));
+        if (auto removed = removeFileAt(game, standInMarkerName, markerPath); !removed)
+            return removed.failure();
         markerSame = false;
 
-        // 2. Libraries of the previous set that the new one drops.
+        // 2. Libraries of the previous set that the new one drops; 3. the
+        // libraries, all in Plugins/ made beneath the tree's handle.
+        const QString plugins = QDir(gameDir).filePath(QLatin1String(pluginsDir));
+        auto pluginsFd = fs::makeDirectoriesBeneath(game, QLatin1String(pluginsDir), plugins);
+        if (!pluginsFd)
+            return fileFailure(QStringLiteral("cannot create %1: %2").arg(plugins, pluginsFd.error().message));
         for (const QString &file : std::as_const(dropped)) {
-            if (!QFile::remove(pluginPath(gameDir, file)))
-                return fileFailure(QStringLiteral("cannot remove %1").arg(pluginPath(gameDir, file)));
+            if (auto removed = removeFileAt(pluginsFd->get(), QFile::encodeName(file), pluginPath(gameDir, file)); !removed)
+                return removed.failure();
             report.removed.append(file);
         }
-
-        // 3. The libraries.
-        const QString plugins = QDir(gameDir).filePath(QLatin1String(pluginsDir));
-        if (!QDir().mkpath(plugins))
-            return fileFailure(QStringLiteral("cannot create %1").arg(plugins));
         for (const std::size_t i : toWrite) {
             auto bytes = readFile(builtPaths[i], maxLibraryBytes, LaunchError::StandInMissing);
             if (!bytes)
                 return bytes.failure();
             if (toHex(md5Of(*bytes)) != built->libraries[i].md5)
                 return makeLaunchFailure(LaunchError::StandInChanged, QStringLiteral("%1 changed while installing").arg(builtPaths[i]));
-            if (auto written = writeFile(pluginPath(gameDir, built->libraries[i].file), *bytes, 0755); !written)
-                return written.failure();
+            const QString file = built->libraries[i].file;
+            if (auto done = written(fs::writeAtomicallyAt(pluginsFd->get(), QFile::encodeName(file), *bytes, 0755, pluginPath(gameDir, file)));
+                !done)
+                return done.failure();
         }
 
         // 4. The dllmap block, keeping the config's mode.
-        if (!configSame)
-            if (auto written = writeFile(configPath, *updated, configStat.st_mode & 07777); !written)
-                return written.failure();
+        if (!configSame) {
+            const auto [directory, name] = fs::splitLast(QLatin1String(monoConfigPath));
+            auto parent = fs::openDirectoryBeneath(game, directory, QDir(gameDir).filePath(directory));
+            if (!parent)
+                return fileFailure(parent.error().message);
+            if (auto done = written(fs::writeAtomicallyAt(parent->get(), name, *updated, configStat.st_mode & 07777,
+                                                          QDir(gameDir).filePath(QLatin1String(monoConfigPath))));
+                !done)
+                return done.failure();
+        }
     }
 
     // The Unity player's marker records the config without the block
     // (ensureplayer.h), so ensurePlayer keeps the player and never wipes or
     // re-downloads it for the block's sake. A marker of the
     // earlier rule (the config with a block) is brought to this rule.
-    const QString playerMarker = QDir(gameDir).filePath(QLatin1String(unity::playerMarkerName));
+    const QString playerMarker = QDir(root).filePath(QLatin1String(unity::playerMarkerName));
     if (QFileInfo::exists(playerMarker)) {
-        const auto installed = unity::readPlayerMarker(gameDir);
+        const auto installed = unity::readPlayerMarker(root);
         const auto original = unity::withoutDllmapBlock(*updated);
         bool current = false;
         if (installed && original)
             for (const unity::ExtractedFile &file : installed->files)
                 current = current || (file.target == QLatin1String(monoConfigPath) && file.size == original->size() && file.md5 == md5Of(*original));
         if (!current)
-            if (auto refreshed = unity::refreshPlayerMarker(gameDir, QLatin1String(monoConfigPath)); !refreshed)
+            if (auto refreshed = unity::refreshPlayerMarkerAt(game, gameDir, QLatin1String(monoConfigPath)); !refreshed)
                 return fileFailure(QStringLiteral("recording Mono's config in the player marker: %1").arg(refreshed.error().message));
     }
 
     // 5. The marker, last.
     if (!markerSame)
-        if (auto written = writeFile(markerPath, marker, 0644); !written)
-            return written.failure();
+        if (auto done = written(fs::writeAtomicallyAt(game, standInMarkerName, marker, 0644, markerPath)); !done)
+            return done.failure();
     return report;
+}
+
+} // namespace
+
+LaunchResult<StandInInstallReport> installStandInsAt(const QString &builtDir, int gameFd, const QString &gameDir)
+{
+    // Read through the handle; the messages name the tree as the caller does.
+    const QString root = fs::pinnedPath(gameFd, gameDir);
+    auto result = installInto(builtDir, gameFd, gameDir, root);
+    if (!result) {
+        LaunchFailure failure = result.failure();
+        failure.message = fs::shownAs(failure.message, root, gameDir);
+        return failure;
+    }
+    return result;
 }
 
 LaunchStatus checkStandIns(const QString &gameDir, const StandInSet &installed, const std::vector<AssemblyImports> &imports)

@@ -29,5 +29,8 @@ Result<QByteArray> icnsElement(QByteArrayView icns, QByteArrayView type);
 // Writes the PNG next to the icon (mode 0644) unless it already holds those
 // bytes. NotFound when the game has no PlayerIcon.icns.
 Status writePlayerIcon(const QString &gameDir);
+// The same in the tree open at `tree`, read and written beneath that handle
+// (src/engine/dirhandle.h); `where` names the tree in messages.
+Status writePlayerIconAt(int tree, const QString &where);
 
 } // namespace tavern::install

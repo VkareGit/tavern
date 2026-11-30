@@ -140,4 +140,31 @@ struct TreeEntry {
 };
 Result<std::vector<TreeEntry>> listTree(const QString &root);
 
+// --- the same steps through a directory handle ---------------------------------
+//
+// For a tree that is worked on while its name could change: the staged tree
+// and the live game directory of an install, each opened once. `relative`
+// is resolved beneath `root` (src/engine/dirhandle.h, openBeneath): never
+// through a symbolic link, never across a mount point, and never through
+// the name the tree had when it was opened, so a tree swapped in under that
+// name is neither read nor written. `where` names things in messages.
+
+// lstat below `root`; a path that cannot be reached that way does not exist.
+FileStat statBeneath(int root, const QString &relative);
+// listTree of the tree open at `root`. A directory that is a mount point
+// is listed but not entered.
+Result<std::vector<TreeEntry>> listTreeAt(int root, const QString &where);
+// syncTree of the tree open at `root` (a mount point inside is not entered).
+Status syncTreeAt(int root, const QString &where);
+// copyFile from `from` below `fromRoot` to the new name `toName` in the
+// directory `toDirectory`: a reflink or a copy under "<name>.tavern-part",
+// flushed and renamed into place.
+Result<std::optional<Md5>> copyFileAt(int fromRoot, const QString &from, int toDirectory, const QByteArray &toName, mode_t mode,
+                                      const QString &fromWhere, const QString &toWhere, bool hash = false);
+// md5OfFile of `relative` below `root`.
+Result<Md5> md5OfFileAt(int root, const QString &relative, const QString &where);
+// md5OfFiles of paths below `root`.
+Result<std::vector<std::optional<Md5>>> md5OfFilesAt(int root, const QStringList &relative, const CancelToken *cancel, int threads = 0,
+                                                     const HashReporting &reporting = {});
+
 } // namespace tavern::install

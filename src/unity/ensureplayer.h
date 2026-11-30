@@ -138,6 +138,13 @@ struct EnsureOutcome {
 };
 
 EnsureOutcome ensurePlayer(const QString &gameDir, const QString &cacheDir, const EnsureOptions &options = {});
+// The same for the game tree open at `gameFd` (the installer's staged
+// tree): the staging directory, every directory and file of the player and
+// its marker are made, renamed and removed beneath that handle
+// (src/engine/dirhandle.h), and what is read there is read through it
+// (fs::pinnedPath), so a directory swapped in under the tree's name gets
+// nothing. `gameDir` names the tree in messages.
+EnsureOutcome ensurePlayerAt(int gameFd, const QString &gameDir, const QString &cacheDir, const EnsureOptions &options = {});
 
 // What the marker says, for status commands; NotFound if there is none.
 struct InstalledPlayer {
@@ -163,5 +170,8 @@ Status checkInstalledPlayer(const QString &gameDir, const InstalledPlayer &insta
 // this rule. The marker is replaced atomically. NotFound without a marker
 // or an entry for `target`.
 Status refreshPlayerMarker(const QString &gameDir, const QString &target);
+// The same for the game tree open at `gameFd`, read and written through
+// that handle; `gameDir` names it in messages.
+Status refreshPlayerMarkerAt(int gameFd, const QString &gameDir, const QString &target);
 
 } // namespace tavern::unity

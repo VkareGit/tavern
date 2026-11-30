@@ -10,9 +10,11 @@
 #include <array>
 #include <optional>
 
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "dirhandle.h"
 #include "playerfiles.h"
 
 namespace tavern::unity {
@@ -51,7 +53,9 @@ Result<QByteArray> readExactly(QFile &file, qint64 offset, qint64 length)
 // reader hands them over.
 class StagingSink : public CpioSink {
 public:
-    StagingSink(QString stagingDir, const ExtractLimits &limits) : m_dir(std::move(stagingDir)), m_limits(limits) {}
+    StagingSink(int stagingFd, QString stagingDir, const ExtractLimits &limits) : m_fd(stagingFd), m_dir(std::move(stagingDir)), m_limits(limits)
+    {
+    }
 
     Result<bool> begin(const CpioEntry &entry) override
     {
@@ -76,13 +80,18 @@ public:
                                                       .arg(entry.size)
                                                       .arg(m_limits.maxFileBytes));
         const QString path = m_dir + QLatin1Char('/') + QLatin1String(wanted.target);
-        if (!QDir().mkpath(QFileInfo(path).absolutePath()))
-            return fileError(path, QStringLiteral("cannot create its directory"));
-        m_out = std::make_unique<QFile>(path);
-        // NewOnly: the staging directory is fresh, so an existing file (or a
+        // Beneath the staging directory's handle: its directories are made
+        // there, never through a link.
+        const auto [parent, name] = fs::splitLast(QLatin1String(wanted.target));
+        auto directory = fs::makeDirectoriesBeneath(m_fd, parent, m_dir + QLatin1Char('/') + parent);
+        if (!directory)
+            return fileError(path, QStringLiteral("cannot create its directory: ") + directory.error().message);
+        // O_EXCL: the staging directory is fresh, so an existing file (or a
         // symlink planted there) is an error, not something to write through.
-        if (!m_out->open(QIODevice::WriteOnly | QIODevice::NewOnly))
-            return fileError(path, m_out->errorString());
+        m_out = fs::Fd(::openat(directory->get(), name.constData(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600));
+        if (!m_out.valid())
+            return fileError(path, fs::errnoText(errno));
+        m_path = path;
         m_hash.reset();
         m_current = index;
         m_written = 0;
@@ -94,28 +103,32 @@ public:
     Status data(QByteArrayView piece) override
     {
         m_hash.addData(piece);
-        if (m_out->write(piece.data(), piece.size()) != piece.size())
-            return fileError(m_out->fileName(), m_out->errorString());
+        for (qsizetype done = 0; done < piece.size();) {
+            const ssize_t wrote = ::write(m_out.get(), piece.data() + done, std::size_t(piece.size() - done));
+            if (wrote < 0 && errno == EINTR)
+                continue;
+            if (wrote < 0)
+                return fileError(m_path, fs::errnoText(errno));
+            done += wrote;
+        }
         m_written += quint64(piece.size());
         return {};
     }
 
     Status end() override
     {
-        const QString path = m_out->fileName();
+        const QString path = m_path;
         if (m_written != m_expected)
             return malformed(QStringLiteral("cpio: %1 got %2 of %3 bytes").arg(path).arg(m_written).arg(m_expected));
-        if (!m_out->flush())
-            return fileError(path, m_out->errorString());
         // fchmod on the open descriptor, so the mode lands on the file that
         // was written even if the name were swapped meanwhile; fsync so the
         // later rename never publishes a file whose data is not on disk.
-        if (::fchmod(m_out->handle(), mode_t(m_mode)) != 0 || ::fsync(m_out->handle()) != 0)
+        if (::fchmod(m_out.get(), mode_t(m_mode)) != 0 || ::fsync(m_out.get()) != 0)
             return fileError(path, QStringLiteral("cannot set the mode or sync"));
-        m_out->close();
         const PlayerFile &wanted = playerFiles[std::size_t(m_current)];
         m_files[std::size_t(m_current)] = ExtractedFile{QLatin1String(wanted.target), qint64(m_written), toMd5(m_hash.result()), m_mode};
         m_out.reset();
+        m_path.clear();
         return {};
     }
 
@@ -136,10 +149,12 @@ public:
     }
 
 private:
+    int m_fd = -1;
     QString m_dir;
     const ExtractLimits &m_limits;
     std::array<std::optional<ExtractedFile>, playerFiles.size()> m_files{};
-    std::unique_ptr<QFile> m_out;
+    fs::Fd m_out;
+    QString m_path;
     QCryptographicHash m_hash{QCryptographicHash::Md5};
     int m_current = -1;
     quint64 m_written = 0;
@@ -199,6 +214,17 @@ Result<std::vector<ExtractedFile>> extractPlayer(const QString &packagePath, con
 Result<std::vector<ExtractedFile>> extractPlayer(int packageFd, const QString &packagePath, const QString &stagingDir,
                                                  const ExtractLimits &limits)
 {
+    if (!QDir().mkpath(stagingDir))
+        return fileError(stagingDir, QStringLiteral("cannot create the directory"));
+    auto staging = fs::openDirectory(stagingDir);
+    if (!staging)
+        return staging.error();
+    return extractPlayerAt(packageFd, packagePath, staging->get(), stagingDir, limits);
+}
+
+Result<std::vector<ExtractedFile>> extractPlayerAt(int packageFd, const QString &packagePath, int stagingFd, const QString &stagingDir,
+                                                   const ExtractLimits &limits)
+{
     QFile package;
     if (!package.open(packageFd, QIODevice::ReadOnly, QFileDevice::DontCloseHandle))
         return fileError(packagePath, package.errorString());
@@ -246,7 +272,7 @@ Result<std::vector<ExtractedFile>> extractPlayer(int packageFd, const QString &p
     QCryptographicHash sha1(QCryptographicHash::Sha1);
     GzipDecoder gzip(limits.gzip);
     CpioReader cpio(limits.cpio);
-    StagingSink sink(stagingDir, limits);
+    StagingSink sink(stagingFd, stagingDir, limits);
     const ByteSink toCpio = [&cpio, &sink](QByteArrayView inflated) { return cpio.feed(inflated, sink); };
     QByteArray piece;
     for (qint64 left = qint64(payload->data->length); left > 0;) {
@@ -278,8 +304,9 @@ Result<std::vector<ExtractedFile>> extractPlayer(int packageFd, const QString &p
     // must be what was streamed.
     for (const ExtractedFile &file : *files) {
         const QString path = stagingDir + QLatin1Char('/') + file.target;
+        const fs::Fd written(fs::openBeneath(stagingFd, QFile::encodeName(file.target), O_RDONLY));
         struct stat status{};
-        if (::lstat(QFile::encodeName(path).constData(), &status) != 0 || !S_ISREG(status.st_mode))
+        if (!written.valid() || ::fstat(written.get(), &status) != 0 || !S_ISREG(status.st_mode))
             return fileError(path, QStringLiteral("is gone from the staging directory"));
         if (status.st_size != file.size || (quint32(status.st_mode) & 07777) != file.mode)
             return makeError(ErrorKind::Mismatch, QStringLiteral("%1: %2 bytes mode %3 on disk, %4 bytes mode %5 written")
@@ -288,10 +315,11 @@ Result<std::vector<ExtractedFile>> extractPlayer(int packageFd, const QString &p
                                                       .arg(quint32(status.st_mode) & 07777, 4, 8, QLatin1Char('0'))
                                                       .arg(file.size)
                                                       .arg(file.mode, 4, 8, QLatin1Char('0')));
-        auto md5 = md5OfFile(path);
-        if (!md5)
-            return md5.error();
-        if (*md5 != file.md5)
+        QFile readBack;
+        QCryptographicHash hash(QCryptographicHash::Md5);
+        if (!readBack.open(written.get(), QIODevice::ReadOnly, QFileDevice::DontCloseHandle) || !hash.addData(&readBack))
+            return fileError(path, QStringLiteral("cannot be read back"));
+        if (toMd5(hash.result()) != file.md5)
             return makeError(ErrorKind::Mismatch, QStringLiteral("%1: MD5 on disk differs from the bytes written").arg(path));
     }
     return files;

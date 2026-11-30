@@ -25,6 +25,16 @@
 //   Every removal and every directory made below a
 //   handle opens its directories this way.
 //
+// What the walk by hand guarantees is less than openat2: each step is
+// opened with O_NOFOLLOW and compared with the mount of the directory it
+// was opened from, so no link is followed and no mount point is entered
+// (st_dev alone misses a bind mount of the same file system, as said); but
+// it is several system calls, so a component renamed between two of them
+// is seen as whatever then has its name, still never through a link and
+// never outside the handle it started from. Neither walk ever starts from
+// a path: a directory swapped in under a name the caller once opened is not
+// reached through its handle.
+//
 // Written from the Linux man pages: openat2(2) for the resolve flags and
 // ENOSYS before 5.6 (https://man7.org/linux/man-pages/man2/openat2.2.html),
 // open(2) for O_NOFOLLOW, O_DIRECTORY and O_PATH
@@ -40,6 +50,7 @@
 // installer share one copy without another entry in the build lists.
 
 #include <QByteArray>
+#include <QByteArrayView>
 #include <QFile>
 #include <QString>
 #include <QStringList>
@@ -449,6 +460,86 @@ inline std::pair<QString, QByteArray> splitLast(const QString &relative)
     if (slash < 0)
         return {QString(), QFile::encodeName(relative)};
     return {relative.left(slash), QFile::encodeName(relative.mid(slash + 1))};
+}
+
+// lstat of `relative` below `root`, every component reached as openBeneath
+// reaches it (a link as the last component is described as itself, since
+// O_PATH with O_NOFOLLOW opens the link: openat2(2)). False with errno set
+// when it cannot be reached that way.
+inline bool statBeneath(int root, const QByteArray &relative, struct stat &status)
+{
+    if (root < 0) {
+        errno = EBADF;
+        return false;
+    }
+    const Fd opened(openBeneath(root, relative, O_PATH));
+    if (!opened.valid())
+        return false;
+    return ::fstat(opened.get(), &status) == 0;
+}
+
+// Writes `bytes` as the new file `name` in `dir` with exactly `mode`: under
+// "<name>.tavern-part" (made new, O_EXCL and O_NOFOLLOW, so nothing planted
+// there is written through), flushed, then renamed over whatever has the
+// name, a link included (rename(2) replaces the link itself); then the
+// directory is flushed unless `syncDirectory` is false.
+inline Status writeAtomicallyAt(int dir, const QByteArray &name, QByteArrayView bytes, mode_t mode, const QString &where,
+                                bool syncDirectory = true)
+{
+    if (!isComponent(name))
+        return makeError(ErrorKind::Malformed, QStringLiteral("%1: '%2' is not a name").arg(where, QFile::decodeName(name)));
+    const QByteArray part = name + ".tavern-part";
+    ::unlinkat(dir, part.constData(), 0);
+    Fd fd(::openat(dir, part.constData(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600));
+    if (!fd.valid())
+        return ioError(QStringLiteral("cannot create %1").arg(where), errno);
+    const auto fail = [&](const QString &what, int error) {
+        ::unlinkat(dir, part.constData(), 0);
+        return ioError(what.arg(where), error);
+    };
+    if (::fchmod(fd.get(), mode) != 0)
+        return fail(QStringLiteral("cannot set the mode of %1"), errno);
+    qsizetype done = 0;
+    while (done < bytes.size()) {
+        const ssize_t wrote = ::write(fd.get(), bytes.data() + done, std::size_t(bytes.size() - done));
+        if (wrote < 0 && errno == EINTR)
+            continue;
+        if (wrote < 0)
+            return fail(QStringLiteral("cannot write %1"), errno);
+        done += wrote;
+    }
+    if (::fsync(fd.get()) != 0)
+        return fail(QStringLiteral("cannot flush %1"), errno);
+    fd.reset();
+    if (::renameat(dir, part.constData(), dir, name.constData()) != 0)
+        return fail(QStringLiteral("cannot write %1"), errno);
+    return syncDirectory ? syncHandle(dir, where) : Status{};
+}
+
+// A path that leads to the directory open at `fd` itself, for a function of
+// another module that only reads through a path: /proc/self/fd/<fd> is a
+// link the kernel resolves to the open file, not to whatever has its name
+// now (proc(5), /proc/pid/fd/), and the rest of a path below it is resolved
+// from there. Used for reading only; every write goes through the handle.
+// Where /proc is not mounted, or does not lead to that directory, it is
+// `fallback`, the directory's own name, resolved as any path is.
+inline QString pinnedPath(int fd, const QString &fallback)
+{
+    const QByteArray path = "/proc/self/fd/" + QByteArray::number(fd);
+    struct stat viaProc{};
+    struct stat held{};
+    if (::stat(path.constData(), &viaProc) == 0 && ::fstat(fd, &held) == 0 && viaProc.st_dev == held.st_dev && viaProc.st_ino == held.st_ino)
+        return QString::fromLatin1(path);
+    return fallback;
+}
+
+// A message of such a reader as the user should read it: the pinned path
+// replaced by the directory's own name.
+inline QString shownAs(QString message, const QString &pinned, const QString &shown)
+{
+    if (pinned != shown)
+        message.replace(pinned, shown);
+    return message;
 }
 
 } // namespace tavern::fs

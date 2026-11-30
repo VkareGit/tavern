@@ -111,6 +111,12 @@ struct StandInInstallReport {
 };
 
 LaunchResult<StandInInstallReport> installStandIns(const QString &builtDir, const QString &gameDir);
+// The same into the game tree open at `gameFd` (the installer's staged
+// tree): every removal, directory and file is made beneath that handle
+// (src/engine/dirhandle.h) and what is read in the tree is read through it
+// (fs::pinnedPath), so a directory swapped in under the tree's name gets
+// nothing. `gameDir` names the tree in messages.
+LaunchResult<StandInInstallReport> installStandInsAt(const QString &builtDir, int gameFd, const QString &gameDir);
 
 // The marker; StandInMissing when there is none.
 LaunchResult<StandInSet> readStandInMarker(const QString &gameDir);

@@ -66,6 +66,12 @@ Result<std::vector<ExtractedFile>> extractPlayer(const QString &packagePath, con
 // package replaced at the name meanwhile cannot supply others. `packagePath` names it in the messages.
 Result<std::vector<ExtractedFile>> extractPlayer(int packageFd, const QString &packagePath, const QString &stagingDir,
                                                  const ExtractLimits &limits = {});
+// The same into the staging directory open at `stagingFd`: every file and
+// directory is made beneath that handle (src/engine/dirhandle.h) and read
+// back through it, so a directory swapped in under the staging directory's
+// name receives nothing. `stagingDir` names it in the messages.
+Result<std::vector<ExtractedFile>> extractPlayerAt(int packageFd, const QString &packagePath, int stagingFd, const QString &stagingDir,
+                                                   const ExtractLimits &limits = {});
 
 // MD5 of a file, read in pieces.
 Result<Md5> md5OfFile(const QString &path);

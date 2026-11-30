@@ -26,8 +26,21 @@
 //                 so it never exists without its marker; made 0700, so the
 //                 links to the live files it holds are reachable by no one
 //                 else until the switch gives its root G's own mode and
-//                 access lists; the run holds a handle on
-//                 it from then on, and the switch publishes only that tree
+//                 access lists; the run opens it once, when it
+//                 makes it or proves it its own on a resume, and from then
+//                 on every write, link, rename, mode change, directory and
+//                 removal in it, and every read of what was placed there
+//                 (the journal, the reconciliation, the final state), goes
+//                 through that handle and handles opened beneath it
+//                 (src/engine/dirhandle.h), never through the name S/next:
+//                 a directory swapped in under that name meanwhile gets
+//                 nothing, and the switch publishes only that tree. The
+//                 Unity player and the stand-ins are made through it too;
+//                 what they read there is read through /proc/self/fd/<the
+//                 handle> (fs::pinnedPath), or by the name where /proc is
+//                 not mounted. The live tree G is opened once as well: the
+//                 hard links and copies of its files take their source
+//                 beneath that handle
 //   S/previous/   only between the two renames of the fallback below
 //   S/discard-<transaction>/  a tree being deleted (set aside first, so a
 //                 deletion killed half way leaves a name bound to its
