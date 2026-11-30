@@ -11,5 +11,8 @@ LIBS += -L$$TAVERN_APP_DIR -ltavernapp
 PRE_TARGETDEPS += $$TAVERN_APP_DIR/libtavernapp.a
 QT += gui qml quick quickcontrols2
 
+# The window's notice of a newer Tavern.
+include($$TAVERN_ROOT/src/releasecheck/releasecheck.pri)
+
 # The real backend asks the Tavern folder area where everything is; it, the installer and everything below follow on the link line.
 include($$TAVERN_ROOT/src/locations/locations.pri)

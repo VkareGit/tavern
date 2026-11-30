@@ -7,7 +7,7 @@ TEMPLATE = subdirs
 
 # The engine's harnesses link engine/ only; the ones above the engine link
 # parts/ as well (parts.pri).
-ENGINE_HARNESSES = archiveindex blte bytereader encodingtable installmanifest textparsers
+ENGINE_HARNESSES = archiveindex blte bytereader encodingtable installmanifest releasecheck textparsers
 PARTS_HARNESSES = callback contentrange elfexports gamefiles gzip installstate launchsettings managedimports \
     monoconfig playericon releaseapi settings statefiles unityversion
 

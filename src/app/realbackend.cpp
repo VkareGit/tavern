@@ -17,6 +17,7 @@
 #include "version.h"
 
 #include <QCoreApplication>
+#include <QDesktopServices>
 #include <QDir>
 #include <QFileInfo>
 #include <QMetaObject>
@@ -715,6 +716,36 @@ void RealBackend::settingsRead(const SettingsFile &file, const Where &where)
             refreshInstallState(false);
     });
     applyWhere(where);
+    startReleaseWatch();
+}
+
+void RealBackend::startReleaseWatch()
+{
+    if (!m_options.releaseChecks || m_releaseWatch)
+        return;
+    m_releaseWatch = std::make_unique<releasecheck::ReleaseWatch>(m_options.releaseWatch);
+    // Not while the window downloads or checks the game.
+    m_releaseWatch->setBusy([this] { return installState() == InstallState::Installing || installState() == InstallState::Verifying; });
+    m_releaseWatch->setEnabled(settings()->tavernReleaseNotice());
+    const auto show = [this] {
+        const auto offered = m_releaseWatch->offered();
+        setTavernRelease(true, offered ? offered->text() : QString(), m_releaseWatch->offeredPage());
+    };
+    connect(m_releaseWatch.get(), &releasecheck::ReleaseWatch::offeredChanged, this, show);
+    connect(settings(), &Settings::changed, this, [this] { m_releaseWatch->setEnabled(settings()->tavernReleaseNotice()); });
+    m_releaseWatch->start();
+    show();
+}
+
+void RealBackend::openAddress(const QUrl &url)
+{
+    QDesktopServices::openUrl(url);
+}
+
+void RealBackend::tavernReleaseDismissed(const QString &)
+{
+    if (m_releaseWatch)
+        m_releaseWatch->dismiss();
 }
 
 void RealBackend::applyWhere(const Where &where)

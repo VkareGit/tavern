@@ -271,6 +271,7 @@ SettingsIssue Settings::check(Field field, const QVariant &value) const
     case Field::CloseOnLaunch:
     case Field::Firelight:
     case Field::LoginPageStyle:
+    case Field::TavernReleaseNotice:
         return choice(value.typeId() == QMetaType::Bool);
     case Field::CommandPrefix:
         // The value kept is the trimmed one, so that is the one checked:
@@ -315,6 +316,7 @@ SettingsIssue Settings::change(Field field, const QVariant &value)
         break;
     }
     case Field::LoginPageStyle: next.loginPageStyle = value.toBool(); break;
+    case Field::TavernReleaseNotice: next.tavernReleaseNotice = value.toBool(); break;
     }
     if (next == m_values)
         return problem;

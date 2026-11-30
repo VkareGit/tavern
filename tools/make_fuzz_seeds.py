@@ -395,6 +395,24 @@ def release_api_seeds():
     return {"recorded": raw, "one-release": json.dumps(one).encode()}
 
 
+def release_check_seeds():
+    """Answers of the latest Tavern release shaped like GitHub's documented
+    example, hostile ones, and the check's record (src/releasecheck)."""
+    page = "https://github.com/VkareGit/tavern/releases/tag/"
+    answer = {"url": "https://api.github.com/repos/VkareGit/tavern/releases/1", "id": 1, "tag_name": "v0.10.0",
+              "html_url": page + "v0.10.0", "name": "Tavern 0.10.0", "draft": False, "prerelease": False,
+              "body": "What changed.", "assets": []}
+    record = {"format": 1, "lastAttempt": "2026-11-30T12:00:00Z", "failures": 2, "latest": "0.10.0", "dismissed": "0.9.0"}
+    return {
+        "answer": json.dumps(answer).encode(),
+        "pre-release": json.dumps(dict(answer, tag_name="v0.11.0-rc.1", prerelease=True)).encode(),
+        "other-page": json.dumps(dict(answer, html_url="https://elsewhere.example/VkareGit/tavern/releases/tag/v0.10.0")).encode(),
+        "climbing-page": json.dumps(dict(answer, html_url=page + "v0.10.0/../../../x")).encode(),
+        "record": json.dumps(record).encode(),
+        "version": b"0.10.0",
+    }
+
+
 def gzip_seeds():
     """The recorded head of the player package's cpio payload, gzipped; byte 0
     is the harness's piece size."""
@@ -476,7 +494,7 @@ def main():
         "contentrange": content_range_seeds, "callback": callback_seeds, "launchsettings": launch_settings_seeds,
         "settings": settings_seeds, "installstate": install_state_seeds, "statefiles": state_file_seeds,
         "gamefiles": game_file_seeds, "monoconfig": mono_config_seeds, "unityversion": unity_version_seeds,
-        "releaseapi": release_api_seeds, "gzip": gzip_seeds, "managedimports": managed_seeds,
+        "releaseapi": release_api_seeds, "releasecheck": release_check_seeds, "gzip": gzip_seeds, "managedimports": managed_seeds,
         "elfexports": elf_seeds, "playericon": icns_seeds,
     }
     if args.harness not in makers:

@@ -17,7 +17,7 @@
 //    "environment": "", "closeOnLaunch": false, "illustration": "fireside",
 //    "firelight": true, "screenMode": "game", "windowSize": "",
 //    "game": {"soundVolume": 40, "streamerMode": 1, ...},
-//    "loginPageStyle": true,
+//    "loginPageStyle": true, "tavernReleaseNotice": true,
 //    "tavernFolder": "...",
 //    "locations": {"gameDirectory": "...", "store": "...", "gameHome": "...",
 //                  "standIns": "..."}}

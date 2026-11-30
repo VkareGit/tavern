@@ -1,5 +1,5 @@
 {
-  "comment": "One window state per screenshot. Versions, hosts and sizes are made up but shaped like the real ones; no personal data. 'page' opens the settings, 'reveal' scrolls a control into view, 'edit' types into a field and commits it, 'click' presses a button by its object name, 'popup' opens a dialog, 'login' logs in through the real login view on tests/login's fake site (the variant it shows).",
+  "comment": "One window state per screenshot. Versions, hosts and sizes are made up but shaped like the real ones; no personal data. 'page' opens the settings, 'reveal' scrolls a control into view, 'edit' types into a field and commits it, 'click' presses a button by its object name, 'tavernRelease' says what the window knows of a newer Tavern ('checks': false is an installed package), 'popup' opens a dialog, 'login' logs in through the real login view on tests/login's fake site (the variant it shows).",
   "states": [
     { "name": "not-installed",
       "set": { "install": "NotInstalled", "login": "LoggedOut", "game": "Stopped", "installedVersion": "", "availableVersion": "37.0.2.256589" } },
@@ -108,6 +108,20 @@
     { "name": "login-failed", "login": "drop",
       "set": { "install": "Installed", "login": "LoggedOut", "game": "Stopped", "installedVersion": "37.0.2.256589", "availableVersion": "37.0.2.256589" } },
     { "name": "login-browser", "login": "browser",
-      "set": { "install": "Installed", "login": "LoggedOut", "game": "Stopped", "installedVersion": "37.0.2.256589", "availableVersion": "37.0.2.256589" } }
+      "set": { "install": "Installed", "login": "LoggedOut", "game": "Stopped", "installedVersion": "37.0.2.256589", "availableVersion": "37.0.2.256589" } },
+    { "name": "tavern-release", "tavernRelease": { "newer": "0.2.0" },
+      "set": { "install": "Installed", "login": "LoggedIn", "game": "Stopped", "installedVersion": "37.0.2.256589", "availableVersion": "37.0.2.256589" } },
+    { "name": "tavern-release-dismissed", "tavernRelease": { "newer": "0.2.0" }, "click": "tavernReleaseLaterButton",
+      "set": { "install": "Installed", "login": "LoggedIn", "game": "Stopped", "installedVersion": "37.0.2.256589", "availableVersion": "37.0.2.256589" } },
+    { "name": "tavern-release-off", "tavernRelease": { "newer": "0.2.0" },
+      "settings": { "values": { "tavernReleaseNotice": false } },
+      "set": { "install": "Installed", "login": "LoggedIn", "game": "Stopped", "installedVersion": "37.0.2.256589", "availableVersion": "37.0.2.256589" } },
+    { "name": "settings-tavern-release", "page": "settings", "reveal": "tavernReleaseSwitch", "tavernRelease": { "newer": "0.2.0" },
+      "set": { "install": "Installed", "login": "LoggedIn", "game": "Stopped", "installedVersion": "37.0.2.256589", "availableVersion": "37.0.2.256589" } },
+    { "name": "settings-tavern-release-off", "page": "settings", "reveal": "tavernReleaseSwitch",
+      "settings": { "values": { "tavernReleaseNotice": false } },
+      "set": { "install": "Installed", "login": "LoggedIn", "game": "Stopped", "installedVersion": "37.0.2.256589", "availableVersion": "37.0.2.256589" } },
+    { "name": "settings-tavern-package", "page": "settings", "reveal": "tavernReleasePackageRow", "tavernRelease": { "checks": false, "newer": "0.2.0" },
+      "set": { "install": "Installed", "login": "LoggedIn", "game": "Stopped", "installedVersion": "37.0.2.256589", "availableVersion": "37.0.2.256589" } }
   ]
 }

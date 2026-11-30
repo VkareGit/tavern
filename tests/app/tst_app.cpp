@@ -13,6 +13,7 @@
 #include "loginlibrary.h"
 #include "settings.h"
 #include "settingsfile.h"
+#include "tavernrelease.h"
 #include "theme.h"
 #include "translator.h"
 #include "weblogin.h"
@@ -2079,6 +2080,103 @@ private slots:
         QVERIFY(checked.isEmpty());
     }
 
+    void aNewerTavernIsOfferedQuietly()
+    {
+        Fixture fixture;
+        const QJsonObject ready{{"install", "Installed"}, {"login", "LoggedIn"}, {"installedVersion", "37.0.2.256589"},
+                                {"availableVersion", "37.0.2.256589"}};
+        QCOMPARE(fixture.backend.apply({{"set", ready}, {"tavernRelease", QJsonObject{{"newer", "0.10.0"}}}}), QString());
+        QVERIFY(fixture.load());
+        fixture.settle();
+        QVERIFY(fixture.shown("tavernReleaseNotice"));
+        QCOMPARE(fixture.text("tavernReleaseText"), QString("A new version of Tavern is out."));
+        QCOMPARE(fixture.text("tavernReleaseGetButton"), QString("Get Tavern 0.10.0"));
+        // Play keeps its place and the focus; the notice sits below the
+        // actions and above the version line.
+        QVERIFY(fixture.item("primaryButton")->hasActiveFocus());
+        QCOMPARE(fixture.text("primaryButton"), QString("Play"));
+        const QRectF notice = sceneBox(fixture.item("tavernReleaseNotice"));
+        QVERIFY(sceneBox(fixture.item("actions")).bottom() + 8 <= notice.top());
+        QVERIFY(notice.bottom() <= sceneBox(fixture.item("versionLine")).top());
+        QVERIFY(fixture.item("tavernReleaseNotice")->height() < fixture.item("primaryButton")->height());
+
+        // The page opens in the browser, built under the project's address.
+        fixture.click("tavernReleaseGetButton");
+        QCOMPARE(fixture.backend.openedAddresses(),
+                 QList<QUrl>{QUrl(tavern::releasecheck::builtInProject().page.toString() + "/releases/tag/v0.10.0")});
+        QVERIFY(fixture.shown("tavernReleaseNotice"));
+        // Not now hides it and is remembered for that version.
+        fixture.click("tavernReleaseLaterButton");
+        QTRY_VERIFY(!fixture.shown("tavernReleaseNotice"));
+        QCOMPARE(fixture.backend.dismissedReleases(), QStringList{"0.10.0"});
+        QTRY_VERIFY(fixture.item("primaryButton")->hasActiveFocus());
+        // A newer one comes back.
+        QCOMPARE(fixture.backend.apply({{"tavernRelease", QJsonObject{{"newer", "0.11.0"}}}}), QString());
+        QTRY_VERIFY(fixture.shown("tavernReleaseNotice"));
+        QCOMPARE(fixture.text("tavernReleaseGetButton"), QString("Get Tavern 0.11.0"));
+
+        // The setting off: nothing is shown, and nothing opens.
+        QVERIFY(fixture.settings().change(Settings::Field::TavernReleaseNotice, false).ok());
+        QTRY_VERIFY(!fixture.shown("tavernReleaseNotice"));
+        QCOMPARE(fixture.backend.newerTavernVersion(), QString());
+        fixture.backend.openTavernRelease();
+        QCOMPARE(fixture.backend.openedAddresses().size(), 1);
+        QCOMPARE(fixture.backend.writtenSettings().last().tavernReleaseNotice, false);
+        QVERIFY(fixture.settings().change(Settings::Field::TavernReleaseNotice, true).ok());
+        QTRY_VERIFY(fixture.shown("tavernReleaseNotice"));
+
+        // An installed package never shows it.
+        QCOMPARE(fixture.backend.apply({{"tavernRelease", QJsonObject{{"checks", false}, {"newer", "0.11.0"}}}}), QString());
+        QTRY_VERIFY(!fixture.shown("tavernReleaseNotice"));
+        QCOMPARE(fixture.backend.calls(), QStringList());
+    }
+
+    void theSettingSaysWhatIsAsked()
+    {
+        Fixture fixture;
+        QCOMPARE(fixture.backend.apply({{"tavernRelease", QJsonObject{{"checks", true}}}}), QString());
+        QVERIFY(fixture.load());
+        fixture.key(Qt::Key_Comma, Qt::ControlModifier);
+        QTRY_VERIFY(fixture.shown("settingsPage"));
+        reveal(fixture, "tavernReleaseSwitch");
+        QVERIFY(fixture.shown("tavernReleaseRow"));
+        QVERIFY(!fixture.shown("tavernReleasePackageRow"));
+        QCOMPARE(fixture.item("tavernReleaseRow")->property("label").toString(), QString("Tell me when a new version of Tavern is out"));
+        QVERIFY(fixture.item("tavernReleaseRow")->property("description").toString().contains("GitHub"));
+        QCOMPARE(fixture.item("tavernReleaseSwitch")->property("checked").toBool(), true);
+        fixture.click("tavernReleaseSwitch");
+        QTRY_COMPARE(fixture.settings().tavernReleaseNotice(), false);
+        QCOMPARE(fixture.item("tavernReleaseSwitch")->property("checked").toBool(), false);
+        // The value reaches the settings file's writer.
+        QCOMPARE(fixture.backend.writtenSettings().size(), 1);
+        QCOMPARE(fixture.backend.writtenSettings().last().tavernReleaseNotice, false);
+
+        // An installed package: no switch, one sentence instead.
+        QCOMPARE(fixture.backend.apply({{"tavernRelease", QJsonObject{{"checks", false}}}}), QString());
+        QTRY_VERIFY(!fixture.shown("tavernReleaseRow"));
+        QVERIFY(fixture.shown("tavernReleasePackageRow"));
+        QVERIFY(fixture.item("tavernReleasePackageRow")->property("description").toString().contains("package manager"));
+    }
+
+    void theReleaseSettingIsKeptInTheFile()
+    {
+        SettingsValues values;
+        values.tavernReleaseNotice = false;
+        const QJsonObject written = tavern::app::settingsObject(values, {});
+        QCOMPARE(written.value("tavernReleaseNotice").toBool(true), false);
+        QTemporaryDir dir;
+        const QString path = dir.filePath("settings.json");
+        writeFile(path, QJsonDocument(written).toJson());
+        const tavern::app::SettingsFile read = tavern::app::readSettingsFile(path, FakeBackend::gameLocales());
+        QVERIFY2(read.unreadable.isEmpty(), qPrintable(read.unreadable));
+        QCOMPARE(read.values.tavernReleaseNotice, false);
+        // Missing: on, the default.
+        writeFile(path, R"({"format": 1})");
+        QCOMPARE(tavern::app::readSettingsFile(path, FakeBackend::gameLocales()).values.tavernReleaseNotice, true);
+        writeFile(path, R"({"format": 1, "tavernReleaseNotice": "yes"})");
+        QVERIFY(!tavern::app::readSettingsFile(path, FakeBackend::gameLocales()).unreadable.isEmpty());
+    }
+
     void closeOnLaunchQuitsWhenTheGameIsUp()
     {
         Fixture fixture;
@@ -2206,7 +2304,7 @@ private slots:
         QFETCH(bool, smallest);
         QFETCH(bool, save);
         const QJsonArray states = readJson(sourceRoot + "/tests/app/states.json").value("states").toArray();
-        QCOMPARE(states.size(), 64);
+        QCOMPARE(states.size(), 70);
 
         Fixture fixture(language, accent);
         QVERIFY(fixture.load());
@@ -2235,7 +2333,10 @@ private slots:
                 set.insert("progressStage", "Transfer");
             // The folder's whole state every time: a chosen folder unless the
             // state says otherwise.
-            QJsonObject step{{"set", set}, {"folder", state.value("folder").toObject()}};
+            // And no newer Tavern, in a Tavern that looks for one, unless
+            // the state says otherwise.
+            QJsonObject step{{"set", set}, {"folder", state.value("folder").toObject()},
+                             {"tavernRelease", state.value("tavernRelease").toObject()}};
             if (state.contains("error"))
                 step.insert("error", state.value("error"));
             if (state.contains("settings"))
@@ -2379,8 +2480,15 @@ private slots:
                 QQuickItem *button = fixture.item("primaryButton");
                 if (button->isEnabled() && popup.isEmpty() && !state.contains("click"))
                     QVERIFY2(button->hasActiveFocus(), qPrintable(where + ": the main action has no focus"));
-                // The content stays clear of the version line at the foot.
-                const QRectF footer = sceneBox(fixture.item("versionLine"));
+                // The content stays clear of the version line at the foot,
+                // and of the notice of a newer Tavern above it.
+                QRectF footer = sceneBox(fixture.item("versionLine"));
+                if (fixture.shown("tavernReleaseNotice")) {
+                    const QRectF notice = sceneBox(fixture.item("tavernReleaseNotice"));
+                    QVERIFY2(notice.bottom() <= footer.top() && notice.right() <= fixture.window->width() - 16,
+                             qPrintable(where + ": the notice of a newer Tavern does not fit at the foot"));
+                    footer = notice;
+                }
                 for (const char *part : {"actions", "errorPanel", "progress"})
                     if (fixture.shown(part))
                         QVERIFY2(sceneBox(fixture.item(part)).bottom() + 8 <= footer.top(),

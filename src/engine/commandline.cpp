@@ -64,9 +64,11 @@ bool refuseArguments(const Invocation &invocation, QLatin1StringView command, in
 
 int runVersion(const Invocation &invocation);
 int runHelp(const Invocation &invocation);
-// The extra commands of the running command line, for help to list; set by
-// runCommandLine before any command runs.
+// The extra commands of the running command line, for help to list, and
+// the work of `version --check`; set by runCommandLine before any command
+// runs.
 std::span<const ExtraCommand> extraCommands;
+VersionCheck versionCheckWork = nullptr;
 int runPlan(const Invocation &invocation);
 int runStore(const Invocation &invocation);
 
@@ -75,6 +77,13 @@ constexpr CommandOption planOptions[] = {
     {QLatin1StringView("--locale"), QLatin1StringView("L"), QLatin1StringView("the language, e.g. enUS, plPL (required)")},
     {QLatin1StringView("--fixtures"), QLatin1StringView("DIR"),
      QLatin1StringView("a recorded build (build/recordings/<build>), read instead of the network (required)")},
+};
+constexpr CommandOption versionOptions[] = {
+    {QLatin1StringView("--check"), {},
+     QLatin1StringView("ask the project's page on GitHub whether a newer Tavern is out; exit 0 this one is the newest, "
+                       "3 a newer one is out (its version and release page are printed), 1 the check failed")},
+    {QLatin1StringView("--api-url"), QLatin1StringView("URL"),
+     QLatin1StringView("--check, testing aid: this GitHub API instead of api.github.com (https, or http to this machine)")},
 };
 constexpr CommandOption storeOptions[] = {
     {QLatin1StringView("status"), {}, QLatin1StringView("what the store holds")},
@@ -91,13 +100,20 @@ constexpr CommandOption storeOptions[] = {
 // one more line here and one function.
 constexpr Command commands[] = {
     {QLatin1StringView("help"), QLatin1StringView("Show the commands and the options they take"), runHelp},
-    {QLatin1StringView("version"), QLatin1StringView("Print Tavern's version"), runVersion},
+    {QLatin1StringView("version"), QLatin1StringView("Print Tavern's version (--check: whether a newer one is out)"), runVersion,
+     versionOptions},
     {QLatin1StringView("plan"), QLatin1StringView("List the files an install needs, from a recorded build"), runPlan, planOptions},
     {QLatin1StringView("store"), QLatin1StringView("The download store: status | prune | verify"), runStore, storeOptions},
 };
 
 int runVersion(const Invocation &invocation)
 {
+    if (invocation.arguments.value(0) == QLatin1StringView("--check")) {
+        if (!versionCheckWork)
+            return fail(invocation, QStringLiteral("this program cannot check for a newer Tavern"));
+        Invocation rest{invocation.arguments.mid(1), invocation.json, invocation.out, invocation.err};
+        return versionCheckWork(rest);
+    }
     int status = 0;
     if (refuseArguments(invocation, QLatin1StringView("version"), &status))
         return status;
@@ -388,9 +404,11 @@ int commandSucceeded(const CommandContext &context, const QJsonObject &json, con
     return succeed(context, json, text);
 }
 
-int runCommandLine(const QStringList &arguments, QTextStream &out, QTextStream &err, std::span<const ExtraCommand> extra)
+int runCommandLine(const QStringList &arguments, QTextStream &out, QTextStream &err, std::span<const ExtraCommand> extra,
+                   VersionCheck versionCheck)
 {
     extraCommands = extra;
+    versionCheckWork = versionCheck;
     // --json may stand anywhere and also decides how errors are reported, so
     // it is looked for before anything else can fail.
     Invocation invocation{{}, arguments.contains(QLatin1StringView("--json")), out, err};

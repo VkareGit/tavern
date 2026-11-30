@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "fakebackend.h"
 
+#include "tavernrelease.h"
+
 #include <QFile>
 #include <QJsonDocument>
 #include <QMetaEnum>
@@ -72,7 +74,8 @@ void FakeBackend::writeSettings(const SettingsValues &values)
 namespace {
 
 const QStringList settingsTextKeys{"region", "gameLocale", "commandPrefix", "environment", "illustration", "windowSize"};
-const QStringList settingsBoolKeys{"updateBeforePlaying", "vsync", "closeOnLaunch", "firelight", "loginPageStyle"};
+const QStringList settingsBoolKeys{"updateBeforePlaying", "vsync", "closeOnLaunch", "firelight", "loginPageStyle",
+                                   "tavernReleaseNotice"};
 
 } // namespace
 
@@ -147,6 +150,7 @@ void FakeBackend::applySettings(const QJsonObject &step)
         next.frameRateLimit = values.value("frameRateLimit").toInt();
     text("windowSize", next.windowSize);
     flag("loginPageStyle", next.loginPageStyle);
+    flag("tavernReleaseNotice", next.tavernReleaseNotice);
     parseEnum<SettingsValues::ScreenMode>(values.value("screenMode"), &next.screenMode);
     if (values.contains("game")) {
         next.game.clear();
@@ -248,6 +252,21 @@ QString FakeBackend::checkStep(const QJsonValue &value)
                     return QString("unknown field \"%1\" in folder").arg(name);
                 if (!ok)
                     return QString("bad value for folder field \"%1\"").arg(name);
+            }
+        } else if (key == "tavernRelease") {
+            const QJsonObject release = field.toObject();
+            if (!field.isObject())
+                return "\"tavernRelease\" is not an object";
+            for (auto r = release.begin(); r != release.end(); ++r) {
+                if (r.key() == "checks") {
+                    if (!r.value().isBool())
+                        return "\"checks\" in tavernRelease is not true or false";
+                } else if (r.key() == "newer") {
+                    if (!r.value().isString() || (!r.value().toString().isEmpty() && !releasecheck::parseVersion(r.value().toString())))
+                        return "\"newer\" in tavernRelease is not a version X.Y.Z";
+                } else {
+                    return QString("unknown field \"%1\" in tavernRelease").arg(r.key());
+                }
             }
         } else if (key == "stop") {
             if (!field.isArray())
@@ -459,6 +478,17 @@ void FakeBackend::applyFolder(const QJsonObject &fields)
     state.setMissing(flag("missing"), text("missingDetail"));
 }
 
+void FakeBackend::openAddress(const QUrl &url)
+{
+    m_opened.append(url);
+}
+
+void FakeBackend::tavernReleaseDismissed(const QString &version)
+{
+    m_dismissedReleases.append(version);
+    setTavernRelease(tavernReleaseChecks(), {}, {});
+}
+
 void FakeBackend::checkFolder(const QString &, FolderState::Purpose) { call("checkFolder"); }
 void FakeBackend::chooseFolder(const QString &) { call("chooseFolder"); }
 void FakeBackend::keepEarlierInstall() { call("keepFound"); }
@@ -474,6 +504,14 @@ void FakeBackend::execute(const QJsonObject &step, Track *track)
         applyFolder(step.value("folder").toObject());
     if (step.contains("settings"))
         applySettings(step.value("settings").toObject());
+    if (step.contains("tavernRelease")) {
+        // A newer version's page is built as the real one is, under the
+        // project's address.
+        const QJsonObject release = step.value("tavernRelease").toObject();
+        const auto version = releasecheck::parseVersion(release.value("newer").toString());
+        setTavernRelease(release.value("checks").toBool(true), version ? version->text() : QString(),
+                         version ? releasecheck::releasePage(releasecheck::builtInProject(), *version) : QUrl());
+    }
     if (step.contains("set"))
         applySet(step.value("set").toObject());
     if (step.contains("error")) {

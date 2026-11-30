@@ -513,6 +513,9 @@ ApplicationWindow {
             visible: !(win.settingsOpen || win.loginOpen || win.firstRun) || opacity > 0
             enabled: !win.settingsOpen && !win.loginOpen && !win.firstRun
             Behavior on opacity { NumberAnimation { duration: 180 } }
+            // Where the content must end: above the notice of a newer
+            // Tavern when it is shown, otherwise above the version line.
+            readonly property real footTop: releaseNotice.visible ? releaseNotice.y : footer.y
 
             RowLayout {
                 id: header
@@ -560,7 +563,7 @@ ApplicationWindow {
                 // moves up only when the window is too short for everything.
                 // At rest the block sits a little below the top, so the words
                 // and the picture share a centre.
-                anchors.topMargin: Math.max(24, Math.min(92, footer.y - header.y - header.height - content.implicitHeight - 28))
+                anchors.topMargin: Math.max(24, Math.min(92, mainPage.footTop - header.y - header.height - content.implicitHeight - 28))
                 spacing: 0
 
                 Label {
@@ -786,6 +789,25 @@ ApplicationWindow {
                 color: Ink.faint
                 font.pixelSize: 12
                 elide: Text.ElideRight
+            }
+
+            // A newer Tavern: a quiet line just above the version line.
+            ReleaseNotice {
+                id: releaseNotice
+                objectName: "tavernReleaseNotice"
+                anchors.left: parent.left
+                anchors.bottom: footer.top
+                anchors.leftMargin: 48
+                anchors.bottomMargin: 12
+                visible: backend.newerTavernVersion !== "" && !win.folderMissing
+                version: backend.newerTavernVersion
+                onOpenRelease: backend.openTavernRelease()
+                // The notice goes, and with it the button that had the
+                // focus: the focus goes back to the main action.
+                onNotNow: {
+                    backend.dismissTavernRelease()
+                    Qt.callLater(win.focusPrimary)
+                }
             }
         }
 

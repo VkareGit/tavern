@@ -402,7 +402,10 @@ void Downloader::startAttempt(Job &job, Slot &slot)
     // byte counts, ranges and MD5 would be of something else than what the
     // server stores.
     request.setRawHeader("Accept-Encoding", "identity");
-    request.setRawHeader("User-Agent", "Tavern");
+    request.setRawHeader("User-Agent", m_settings.userAgent);
+    // Without this Qt sends the system's languages; no server Tavern talks
+    // to chooses its answer by language, so they are not told.
+    request.setRawHeader("Accept-Language", "en");
     if (job.request.range || a.start > 0) {
         // A resumed range of an archive range starts inside it and ends
         // where it ends; a resumed whole object ends at its last byte.

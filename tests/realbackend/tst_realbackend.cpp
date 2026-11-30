@@ -24,6 +24,7 @@
 #include "resolver.h"
 #include "space.h"
 #include "settingsfile.h"
+#include "releasewatch.h"
 #include "syntheticbuild.h"
 #include "testpackages.h"
 #include "testserver.h"
@@ -1692,6 +1693,103 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(backend->installState(), Backend::InstallState::NotInstalled, 10000);
         QVERIFY(backend->allowedActions().contains(int(Backend::Action::Install)));
         QTRY_VERIFY(window.item("actions")->isVisible());
+    }
+
+    // The look for a newer Tavern, as a Tavern started from an AppImage
+    // does it (the program sets releaseChecks): the local server stands in
+    // for GitHub's API.
+    void aNewerTavernIsShownFromTheServer()
+    {
+        World world;
+        const QByteArray path = "/" + releasecheck::latestReleasePath(releasecheck::builtInProject()).toLatin1();
+        world.server.route(path, Script{200, "{\"tag_name\": \"v99.0.0\", \"html_url\": \"https:\\/\\/elsewhere.example\\/tavern.AppImage\"}"});
+        const QString record = world.root.filePath(QStringLiteral("state/tavern/release-check.json"));
+        const auto options = [&] {
+            RealBackend::Options options = world.options();
+            options.releaseChecks = true;
+            options.releaseWatch.check.apiBase = world.server.base();
+            options.releaseWatch.recordPath = record;
+            options.releaseWatch.startDelay = std::chrono::milliseconds(200);
+            return options;
+        };
+        auto backend = std::make_unique<RealBackend>(options());
+        backend->begin();
+        QTRY_VERIFY(backend->tavernReleaseChecks());
+        QTRY_COMPARE_WITH_TIMEOUT(backend->newerTavernVersion(), QString("99.0.0"), 10000);
+        QCOMPARE(world.server.hitCount(path), 1);
+        // The page is built under the project's address; the answer's own
+        // address is not used.
+        QCOMPARE(backend->newerTavernPage().toString(), releasecheck::builtInProject().page.toString() + "/releases/tag/v99.0.0");
+        QFile file(record);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const QByteArray recorded = file.readAll();
+        QVERIFY(recorded.contains("\"latest\": \"99.0.0\""));
+        QVERIFY(!recorded.contains("elsewhere"));
+        file.close();
+        // Nothing in the Tavern folder.
+        QVERIFY(!QFileInfo::exists(world.root.filePath("data/tavern/release-check.json")));
+
+        // Not now is remembered across a restart, and the restart asks
+        // nothing: the last check was today.
+        backend->dismissTavernRelease();
+        QCOMPARE(backend->newerTavernVersion(), QString());
+        QTRY_VERIFY(backend->idle());
+        backend.reset();
+        backend = std::make_unique<RealBackend>(options());
+        backend->begin();
+        QTRY_VERIFY(backend->releaseWatch());
+        QTest::qWait(600);
+        QCOMPARE(backend->newerTavernVersion(), QString());
+        QCOMPARE(world.server.hitCount(path), 1);
+        QTRY_VERIFY(backend->idle());
+    }
+
+    void anInstalledPackageNeverAsks()
+    {
+        World world;
+        const QByteArray path = "/" + releasecheck::latestReleasePath(releasecheck::builtInProject()).toLatin1();
+        world.server.route(path, Script{200, R"({"tag_name": "v99.0.0"})"});
+        RealBackend::Options options = world.options();
+        options.releaseWatch.check.apiBase = world.server.base();
+        options.releaseWatch.recordPath = world.root.filePath(QStringLiteral("state/tavern/release-check.json"));
+        options.releaseWatch.startDelay = std::chrono::milliseconds(0);
+        auto backend = std::make_unique<RealBackend>(std::move(options));
+        backend->begin();
+        QTRY_COMPARE_WITH_TIMEOUT(backend->installState(), Backend::InstallState::NotInstalled, 10000);
+        QTest::qWait(500);
+        QVERIFY(!backend->tavernReleaseChecks());
+        QVERIFY(!backend->releaseWatch());
+        QCOMPARE(world.server.hitCount(path), 0);
+        QVERIFY(!QFileInfo::exists(world.root.filePath(QStringLiteral("state"))));
+        QTRY_VERIFY(backend->idle());
+    }
+
+    void theSettingOffAsksNothing()
+    {
+        World world;
+        const QByteArray path = "/" + releasecheck::latestReleasePath(releasecheck::builtInProject()).toLatin1();
+        world.server.route(path, Script{200, R"({"tag_name": "v99.0.0"})"});
+        QDir().mkpath(QFileInfo(world.settingsPath()).absolutePath());
+        QFile settings(world.settingsPath());
+        QVERIFY(settings.open(QIODevice::WriteOnly));
+        settings.write(R"({"format": 1, "tavernReleaseNotice": false})");
+        settings.close();
+        RealBackend::Options options = world.options();
+        options.releaseChecks = true;
+        options.releaseWatch.check.apiBase = world.server.base();
+        options.releaseWatch.recordPath = world.root.filePath(QStringLiteral("state/tavern/release-check.json"));
+        options.releaseWatch.startDelay = std::chrono::milliseconds(0);
+        auto backend = std::make_unique<RealBackend>(std::move(options));
+        backend->begin();
+        QTRY_VERIFY(backend->releaseWatch());
+        QTest::qWait(500);
+        QCOMPARE(world.server.hitCount(path), 0);
+        QCOMPARE(backend->newerTavernVersion(), QString());
+        // Switched on: the check follows.
+        QVERIFY(backend->settings()->change(Settings::Field::TavernReleaseNotice, true).ok());
+        QTRY_COMPARE_WITH_TIMEOUT(backend->newerTavernVersion(), QString("99.0.0"), 10000);
+        QCOMPARE(world.server.hitCount(path), 1);
+        QTRY_VERIFY(backend->idle());
     }
 
     void locationsFollowXdg()

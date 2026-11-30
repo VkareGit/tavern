@@ -18,6 +18,7 @@
 #include "md5.h"
 #include "netresult.h"
 
+#include <QByteArray>
 #include <QByteArrayView>
 #include <QString>
 #include <QtGlobal>
@@ -191,6 +192,8 @@ struct Settings {
     // At most one progress signal per request per interval, plus one at the
     // end of the successful attempt.
     std::chrono::milliseconds progressInterval{100};
+    // Sent as User-Agent.
+    QByteArray userAgent = "Tavern";
 };
 
 } // namespace tavern::net

@@ -94,6 +94,7 @@
 #include "installstate.h"
 #include "launchspec.h"
 #include "loginprovider.h"
+#include "releasewatch.h"
 #include "request.h"
 #include "resolver.h"
 #include "settingsfile.h"
@@ -158,6 +159,13 @@ public:
         int pollMs = 2000;
         // The login (loginprovider.h); null: the placeholder.
         std::unique_ptr<LoginProvider> login;
+        // Whether to look for a newer Tavern: true only for one that runs
+        // from an AppImage (the program decides, src/cli/main.cpp); a
+        // package is updated by the system and never asks. The look
+        // starts once the settings are read, and only while their
+        // tavernReleaseNotice is on.
+        bool releaseChecks = false;
+        releasecheck::ReleaseWatch::Options releaseWatch;
 
         static net::Settings quickCheck();
     };
@@ -189,6 +197,9 @@ public:
     QStringList lastOptionsChanged() const { return m_lastOptionsChanged; }
     // The last launch's description, for tests and the log.
     std::optional<launch::LaunchSpec> lastLaunch() const { return m_lastLaunch; }
+    // The look for a newer Tavern; null when this one does not look, or
+    // before the settings are read.
+    releasecheck::ReleaseWatch *releaseWatch() const { return m_releaseWatch.get(); }
 
 protected:
     void startInstall() override;
@@ -208,8 +219,12 @@ protected:
     void forgetFolderMove() override;
     void findMissingFolder(const QString &path) override;
     void replaceMissingFolder(const QString &path) override;
+    void openAddress(const QUrl &url) override;
+    void tavernReleaseDismissed(const QString &version) override;
 
 private:
+    void startReleaseWatch();
+
     struct EngineSetup;
     struct Prepared;
     struct VersionAnswer;
@@ -330,6 +345,7 @@ private:
     // thread and read by its copy on the engine thread.
     std::shared_ptr<std::atomic<bool>> m_folderStop;
     std::unique_ptr<LoginProvider> m_login;
+    std::unique_ptr<releasecheck::ReleaseWatch> m_releaseWatch;
 };
 
 } // namespace tavern::app

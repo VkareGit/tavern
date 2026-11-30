@@ -37,6 +37,48 @@ Backend::Backend(QObject *parent)
             emit stateChanged();
         }
     });
+    // The setting hides or shows the notice of a newer Tavern.
+    connect(m_settings, &Settings::changed, this, [this, shown = true]() mutable {
+        if (m_settings->tavernReleaseNotice() != shown) {
+            shown = m_settings->tavernReleaseNotice();
+            emit tavernReleaseChanged();
+        }
+    });
+}
+
+QString Backend::newerTavernVersion() const
+{
+    return m_releaseChecks && m_settings->tavernReleaseNotice() ? m_newerVersion : QString();
+}
+
+QUrl Backend::newerTavernPage() const
+{
+    return newerTavernVersion().isEmpty() ? QUrl() : m_newerPage;
+}
+
+void Backend::openTavernRelease()
+{
+    const QUrl page = newerTavernPage();
+    if (page.isValid())
+        openAddress(page);
+}
+
+void Backend::dismissTavernRelease()
+{
+    const QString version = newerTavernVersion();
+    if (version.isEmpty())
+        return;
+    tavernReleaseDismissed(version);
+}
+
+void Backend::setTavernRelease(bool checks, const QString &version, const QUrl &page)
+{
+    if (checks == m_releaseChecks && version == m_newerVersion && page == m_newerPage)
+        return;
+    m_releaseChecks = checks;
+    m_newerVersion = version;
+    m_newerPage = page;
+    emit tavernReleaseChanged();
 }
 
 void Backend::checkFolder(const QString &, FolderState::Purpose) {}

@@ -41,6 +41,7 @@
 #include "loginlibrary.h"
 #include "loginstatus.h"
 #include "realbackend.h"
+#include "releasewatch.h"
 #include "tokenfile.h"
 #include "version.h"
 #include "weblogin.h"
@@ -227,6 +228,47 @@ constexpr tavern::ExtraCommand loginCommands[] = {
      logoutOptions},
 };
 
+// --- tavern version --check ----------------------------------------------------
+
+// The arguments after --check: [--api-url URL]. Asks whether a newer Tavern
+// is out, for any kind of install, since the person asked; nothing is
+// written (the window's once-a-day record stays as it is).
+int runVersionCheck(const tavern::CommandContext &context)
+{
+    namespace rc = tavern::releasecheck;
+    rc::CheckSettings settings;
+    const QStringList &arguments = context.arguments;
+    for (qsizetype i = 0; i < arguments.size(); ++i) {
+        if (arguments.at(i) == QLatin1String("--api-url") && i + 1 < arguments.size() && !arguments.at(i + 1).startsWith(u'-')) {
+            settings.apiBase = QUrl(arguments.at(++i), QUrl::StrictMode);
+            if (!rc::apiBaseAllowed(settings.apiBase))
+                return tavern::commandFailed(context, QStringLiteral("'--api-url' must be an https address, or http to this machine"),
+                                             QJsonObject{{QStringLiteral("kind"), QStringLiteral("usage")}});
+        } else {
+            return tavern::commandFailed(context, QStringLiteral("'version --check' does not take '%1'; run 'tavern help'").arg(arguments.at(i)),
+                                         QJsonObject{{QStringLiteral("kind"), QStringLiteral("usage")}});
+        }
+    }
+    const auto latest = rc::checkNow(settings);
+    if (!latest)
+        return tavern::commandFailed(context, QStringLiteral("could not check for a newer Tavern: %1").arg(latest.error().message),
+                                     QJsonObject{{QStringLiteral("kind"), QStringLiteral("network")}});
+    const rc::ReleaseVersion running = rc::runningVersion();
+    const bool newer = latest->version && *latest->version > running;
+    QJsonObject json{{QStringLiteral("name"), QStringLiteral("tavern")},
+                     {QStringLiteral("version"), running.text()},
+                     {QStringLiteral("newer"), newer},
+                     {QStringLiteral("latest"), latest->version ? QJsonValue(latest->version->text()) : QJsonValue()}};
+    if (latest->version)
+        json.insert(QStringLiteral("page"), latest->page.toString());
+    if (!latest->notOffered.isEmpty())
+        json.insert(QStringLiteral("notOffered"), latest->notOffered);
+    const QString text = newer ? QStringLiteral("tavern %1\nTavern %2 is out: %3\n").arg(running.text(), latest->version->text(), latest->page.toString())
+                               : QStringLiteral("tavern %1 is the newest version\n").arg(running.text());
+    tavern::commandSucceeded(context, json, text);
+    return newer ? 3 : 0;
+}
+
 bool wantsWindow(int argc, char **argv)
 {
     return argc < 2 || QByteArray(argv[1]) == "open";
@@ -297,6 +339,9 @@ int openWindow(int argc, char **argv)
         login->prepareProcess();
     else
         std::fprintf(stderr, "tavern: logging in is not available: %s\n", qPrintable(loginError));
+    // Only a Tavern that runs from an AppImage looks for a newer version:
+    // nothing else updates it. A package is updated by the system.
+    options->releaseChecks = !tavern::login::runningAppImage().isEmpty();
     auto shared = std::make_shared<tavern::app::RealBackend::Options>(std::move(*options));
     tavern::app::LoginLibrary *library = login.get();
     return tavern::app::runWindow(
@@ -359,5 +404,5 @@ int main(int argc, char *argv[])
                              tavern::locations::folderCommands(), std::span<const tavern::ExtraCommand>(loginCommands),
                              std::span<const tavern::ExtraCommand>(openCommand)})
         commands.insert(commands.end(), list.begin(), list.end());
-    return tavern::runCommandLine(prepared.arguments, out, err, commands);
+    return tavern::runCommandLine(prepared.arguments, out, err, commands, runVersionCheck);
 }

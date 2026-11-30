@@ -103,6 +103,9 @@ public:
     QMap<QString, int> game;
     // The cosmetic style on Battle.net's login page (src/login pagestyle.h).
     bool loginPageStyle = true;
+    // Tell the person when a newer Tavern is out (src/releasecheck); only a
+    // Tavern that runs from an AppImage looks.
+    bool tavernReleaseNotice = true;
 
     bool operator==(const SettingsValues &) const = default;
 };
@@ -138,6 +141,7 @@ class Settings : public QObject {
     // game decides.
     Q_PROPERTY(QVariantMap game READ game NOTIFY changed)
     Q_PROPERTY(bool loginPageStyle READ loginPageStyle NOTIFY changed)
+    Q_PROPERTY(bool tavernReleaseNotice READ tavernReleaseNotice NOTIFY changed)
 
     Q_PROPERTY(QStringList regions READ regions CONSTANT)
     Q_PROPERTY(QStringList gameLocales READ gameLocales NOTIFY choicesChanged)
@@ -176,6 +180,7 @@ public:
         // game decides"}
         GameOption,
         LoginPageStyle,
+        TavernReleaseNotice,
     };
     Q_ENUM(Field)
     enum class SaveState { Saved, Failed, Unreadable };
@@ -208,6 +213,7 @@ public:
     QString windowSize() const { return m_values.windowSize; }
     QVariantMap game() const;
     bool loginPageStyle() const { return m_values.loginPageStyle; }
+    bool tavernReleaseNotice() const { return m_values.tavernReleaseNotice; }
 
     static QStringList regions();
     QStringList gameLocales() const { return m_gameLocales; }

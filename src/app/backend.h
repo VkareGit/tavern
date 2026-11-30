@@ -108,6 +108,13 @@ class Backend : public QObject {
     Q_PROPERTY(bool vsyncSupported READ vsyncSupported CONSTANT)
     // Tavern's own version, for the About block.
     Q_PROPERTY(QString tavernVersion READ tavernVersion CONSTANT)
+    // A newer Tavern (src/releasecheck). tavernReleaseChecks: whether this
+    // Tavern looks for one at all: only when it runs from an AppImage,
+    // which nothing else updates; a package is updated by the system.
+    // newerTavernVersion: the version to offer, "" when there is none, the
+    // setting is off, or "Not now" was pressed for it.
+    Q_PROPERTY(bool tavernReleaseChecks READ tavernReleaseChecks NOTIFY tavernReleaseChanged)
+    Q_PROPERTY(QString newerTavernVersion READ newerTavernVersion NOTIFY tavernReleaseChanged)
 
 public:
     enum class InstallState { Unknown, NotInstalled, Installing, Installed, UpdateAvailable, Verifying };
@@ -177,6 +184,10 @@ public:
     virtual QObject *loginController() const { return nullptr; }
     virtual bool frameRateLimitSupported() const { return true; }
     virtual bool vsyncSupported() const { return true; }
+    bool tavernReleaseChecks() const { return m_releaseChecks; }
+    QString newerTavernVersion() const;
+    // The newer version's release page; empty when none is offered.
+    QUrl newerTavernPage() const;
 
     // The one next step towards playing in the current state.
     Action primaryAction() const;
@@ -190,11 +201,16 @@ public:
     // last error, which belonged to the previous attempt.
     Q_INVOKABLE bool run(tavern::app::Backend::Action action);
     Q_INVOKABLE void dismissError();
+    // The newer Tavern's release page, in the system's browser.
+    Q_INVOKABLE void openTavernRelease();
+    // "Not now": the offered version is not offered again; a newer one is.
+    Q_INVOKABLE void dismissTavernRelease();
 
 signals:
     void stateChanged();
     void progressChanged();
     void errorChanged();
+    void tavernReleaseChanged();
 
 protected:
     // The work itself, called only by run() and only when allows() said yes.
@@ -231,6 +247,13 @@ protected:
     void setVersions(const QString &installed, const QString &available);
     void setProgress(const Progress &progress);
     void reportError(ErrorKind kind, const QString &message);
+    // What the subclass knows of a newer Tavern: whether it looks at all,
+    // and the version to offer with its page (empty: none).
+    void setTavernRelease(bool checks, const QString &version, const QUrl &page);
+    // Opens an address in the system's browser.
+    virtual void openAddress(const QUrl &url) = 0;
+    // "Not now" was pressed for `version`; the subclass remembers it.
+    virtual void tavernReleaseDismissed(const QString &version) = 0;
 
 private:
     bool installBusy() const;
@@ -247,6 +270,9 @@ private:
     Settings *m_settings = nullptr;
     FolderState *m_folder = nullptr;
     bool m_folderBlocked = false;
+    bool m_releaseChecks = false;
+    QString m_newerVersion;
+    QUrl m_newerPage;
 };
 
 } // namespace tavern::app

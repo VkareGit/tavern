@@ -43,6 +43,10 @@
 //              "missing": true, "missingDetail": "..."}
 //            the Tavern folder's whole state (folderstate.h), every field not
 //            given at its default (a chosen folder, nothing looked at)
+//   "tavernRelease": {"checks": true, "newer": "0.2.0"}
+//            what the window knows of a newer Tavern: whether this one looks
+//            (false: an installed package) and the version to offer ("" or
+//            missing: none); each field not given at its default
 //
 // The folder's requests run the handlers "checkFolder", "chooseFolder",
 // "keepFound", "moveFolder", "cancelMove", "forgetMove", "findMissing" and
@@ -91,6 +95,10 @@ public:
     // The handlers the window triggered, in order; what the tests assert on.
     QStringList calls() const { return m_calls; }
     QList<SettingsValues> writtenSettings() const { return m_written; }
+    // The addresses the window asked to open, and the versions "Not now"
+    // was pressed for, in order.
+    QList<QUrl> openedAddresses() const { return m_opened; }
+    QStringList dismissedReleases() const { return m_dismissedReleases; }
     QString tavernVersion() const override { return "0.1.0"; }
     void setLoginProvider(std::unique_ptr<LoginProvider> provider);
     LoginProvider *loginProvider() const { return m_login.get(); }
@@ -117,6 +125,8 @@ protected:
     void play() override;
     void stop() override;
     void writeSettings(const SettingsValues &values) override;
+    void openAddress(const QUrl &url) override;
+    void tavernReleaseDismissed(const QString &version) override;
     void checkFolder(const QString &path, FolderState::Purpose purpose) override;
     void chooseFolder(const QString &path) override;
     void keepEarlierInstall() override;
@@ -150,6 +160,8 @@ private:
     std::map<QString, std::unique_ptr<Track>> m_tracks;
     QStringList m_calls;
     QList<SettingsValues> m_written;
+    QList<QUrl> m_opened;
+    QStringList m_dismissedReleases;
     QString m_writeFailure;
     std::unique_ptr<LoginProvider> m_login;
 };

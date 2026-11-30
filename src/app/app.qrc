@@ -28,6 +28,7 @@
         <file>qml/Toggle.qml</file>
         <file>qml/SaveStatus.qml</file>
         <file>qml/Notice.qml</file>
+        <file>qml/ReleaseNotice.qml</file>
         <file>qml/IllustrationCard.qml</file>
         <file>qml/VolumeSlider.qml</file>
         <file>qml/FirstRunPage.qml</file>

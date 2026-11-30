@@ -1024,6 +1024,27 @@ Item {
                         wrapMode: Text.Wrap
                     }
                 }
+                // New versions of Tavern: a Tavern started from an AppImage
+                // looks for them itself; an installed package is updated by
+                // the system, so it only says so.
+                SettingRow {
+                    objectName: "tavernReleaseRow"
+                    visible: backend.tavernReleaseChecks
+                    label: qsTr("Tell me when a new version of Tavern is out")
+                    description: qsTr("Once a day Tavern asks the project's page on GitHub for its newest version.")
+                    Toggle {
+                        objectName: "tavernReleaseSwitch"
+                        checked: page.store.tavernReleaseNotice
+                        onToggled: page.store.change(Settings.TavernReleaseNotice, checked)
+                        Accessible.name: qsTr("Tell me when a new version of Tavern is out")
+                    }
+                }
+                SettingRow {
+                    objectName: "tavernReleasePackageRow"
+                    visible: !backend.tavernReleaseChecks
+                    label: qsTr("New versions of Tavern")
+                    description: qsTr("Your system's package manager keeps this Tavern up to date.")
+                }
             }
         }
     }

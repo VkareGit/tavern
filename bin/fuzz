@@ -76,6 +76,8 @@ HARNESSES = [
     ("monoconfig", "fuzz", "monoconfig/fuzz_monoconfig", "the dllmap block in Mono's config (archive)", []),
     ("playericon", "fuzz", "playericon/fuzz_playericon", "the game's PlayerIcon.icns (archive)", []),
     ("releaseapi", "fuzz", "releaseapi/fuzz_releaseapi", "Unity's release API answer (network)", []),
+    ("releasecheck", "fuzz", "releasecheck/fuzz_releasecheck",
+     "the latest Tavern release's answer (network) and the check's record (state directory)", []),
     ("settings", "fuzz", "settings/fuzz_settings", "Tavern's settings file (settings file)", []),
     ("statefiles", "fuzz", "statefiles/fuzz_statefiles",
      "stand-in record, player marker, lock record, stand-in manifest (game directory)", []),

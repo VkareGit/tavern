@@ -163,7 +163,8 @@ SettingsFile parseSettings(const QByteArray &bytes, const QStringList &gameLocal
               read.flag("closeOnLaunch", values.closeOnLaunch) &&
               read.text("illustration", values.illustration, [](const QString &v) { return oneOf(v, Settings::illustrations()); }) &&
               read.flag("firelight", values.firelight) &&
-              read.flag("loginPageStyle", values.loginPageStyle);
+              read.flag("loginPageStyle", values.loginPageStyle) &&
+              read.flag("tavernReleaseNotice", values.tavernReleaseNotice);
     QString screenMode = screenModeName(values.screenMode);
     ok = ok && read.text("screenMode", screenMode, [](const QString &v) { return oneOf(v, {"game", "window", "fullscreen"}); }) &&
          read.text("windowSize", values.windowSize, [](const QString &v) {
@@ -265,6 +266,7 @@ QJsonObject settingsObject(const SettingsValues &values, const QJsonObject &raw)
     object.insert("screenMode", QLatin1String(screenModeName(values.screenMode)));
     object.insert("windowSize", values.windowSize);
     object.insert("loginPageStyle", values.loginPageStyle);
+    object.insert("tavernReleaseNotice", values.tavernReleaseNotice);
     QJsonObject game = raw.value("game").toObject();
     for (const GameSetting &setting : Settings::gameSettings())
         game.remove(setting.name);
