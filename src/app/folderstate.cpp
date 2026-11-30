@@ -21,6 +21,13 @@ void FolderState::considerUrl(const QUrl &url, Purpose purpose)
         consider(url.toLocalFile(), purpose);
 }
 
+void FolderState::useSuggestion()
+{
+    if (m_checkState != CheckState::Refused || m_suggestionPath.isEmpty())
+        return;
+    consider(m_suggestionPath, m_purpose);
+}
+
 void FolderState::choose()
 {
     // A refusal is final; a warning (the download's room) is the person's
@@ -70,6 +77,9 @@ void FolderState::forget()
     m_checkState = CheckState::Idle;
     m_finding = Finding::None;
     m_warning = Finding::None;
+    m_kept.clear();
+    m_suggestion.clear();
+    m_suggestionPath.clear();
     m_failure.clear();
     m_failureDetail.clear();
     emit changed();
@@ -112,6 +122,9 @@ void FolderState::setChecking(const QString &candidate, const QString &candidate
     m_checkState = CheckState::Checking;
     m_finding = Finding::None;
     m_warning = Finding::None;
+    m_kept.clear();
+    m_suggestion.clear();
+    m_suggestionPath.clear();
     emit changed();
 }
 
@@ -127,6 +140,9 @@ void FolderState::setCheck(const Check &check, Purpose purpose)
     m_neededBytes = check.neededBytes;
     m_downloadBytes = check.downloadBytes;
     m_holdsGame = check.holdsGame;
+    m_kept = check.kept;
+    m_suggestion = check.suggestion;
+    m_suggestionPath = check.suggestionPath;
     m_checkState = check.finding == Finding::None ? CheckState::Ready : CheckState::Refused;
     emit changed();
 }
@@ -166,13 +182,18 @@ void FolderState::setFailure(const QString &kind, const QString &detail)
     emit changed();
 }
 
-void FolderState::setMoved(bool moved, const QString &note)
+void FolderState::setMoved(bool moved, const QString &note, const QStringList &kept, const QString &from)
 {
     m_moved = moved;
     m_movedNote = moved ? note : QString();
+    m_movedKept = moved ? kept : QStringList();
+    m_movedFrom = moved ? from : QString();
     if (moved) {
         m_candidate.clear();
         m_candidatePath.clear();
+        m_kept.clear();
+        m_suggestion.clear();
+        m_suggestionPath.clear();
         m_checkState = CheckState::Idle;
     }
     emit changed();

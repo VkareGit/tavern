@@ -13,6 +13,7 @@
 #include "processref.h"
 #include "savedlocations.h"
 #include "tokenfile.h"
+#include "tokenplace.h"
 #include "version.h"
 
 #include <QCoreApplication>
@@ -1160,7 +1161,7 @@ void RealBackend::poll()
                 where = locate(given);
         }
         const quint64 seen = observe();
-        const bool token = game::tokenFilePresent(where ? where->layout.places.gameDirectory : gameDir);
+        const bool token = game::savedLogin(where ? where->layout.places.gameDirectory : gameDir).state == game::SavedLoginState::Saved;
         const auto holder = launch::currentLockHolder(where ? where->layout.places.gameDirectory : gameDir);
         toWindow([this, token, holder, seen, where] {
             m_pollInFlight = false;
@@ -1265,11 +1266,12 @@ void RealBackend::cancelLogIn()
 
 void RealBackend::loginFinished(const LoginOutcome &outcome)
 {
-    // Logged in means a token file is there, whatever the login says.
+    // Logged in means a saved login that decrypts for this user, whatever
+    // the login says (the answer of `tavern login --status`).
     const QString gameDir = m_locations.gameDirectory;
     postFile([this, gameDir, outcome] {
         const quint64 seen = observe();
-        const bool token = game::tokenFilePresent(gameDir);
+        const bool token = game::savedLogin(gameDir).state == game::SavedLoginState::Saved;
         toWindow([this, token, seen, outcome] {
             m_tokenSeen = std::max(m_tokenSeen, seen);
             setLoginState(token ? LoginState::LoggedIn : LoginState::LoggedOut);
@@ -1294,7 +1296,7 @@ void RealBackend::logOut()
                 error = removed.failure().message;
         }
         const quint64 seen = observe();
-        const bool token = game::tokenFilePresent(gameDir);
+        const bool token = game::savedLogin(gameDir).state == game::SavedLoginState::Saved;
         toWindow([this, token, seen, error] {
             m_tokenSeen = std::max(m_tokenSeen, seen);
             setLoginState(token ? LoginState::LoggedIn : LoginState::LoggedOut);
@@ -1358,6 +1360,9 @@ void RealBackend::checkFolder(const QString &path, FolderState::Purpose purpose)
             shown.neededBytes = double(check.neededBytes);
             shown.downloadBytes = double(check.downloadBytes);
             shown.holdsGame = check.holdsGame;
+            shown.kept = check.kept;
+            shown.suggestion = check.suggestion.isEmpty() ? QString() : locations::shownPath(check.suggestion);
+            shown.suggestionPath = check.suggestion;
             folder()->setCheck(shown, purpose);
         });
     });
@@ -1443,7 +1448,8 @@ void RealBackend::runFolderJob(const QString &chosen, bool keepFound, const QStr
     m_folderStop = std::make_shared<std::atomic<bool>>(false);
     const std::shared_ptr<std::atomic<bool>> stop = m_folderStop;
     postEngine([this, chosen, moveTo, settingsPath, given, shown, stop, replace](const CancelToken &token) {
-        QString kind, error, note;
+        QString kind, error, note, movedFrom;
+        QStringList kept;
         bool moved = false;
         if (!chosen.isEmpty()) {
             const locations::ChoiceOutcome outcome = locations::chooseFolder(settingsPath, chosen, true, {}, {}, replace);
@@ -1490,17 +1496,19 @@ void RealBackend::runFolderJob(const QString &chosen, bool keepFound, const QStr
             } else {
                 moved = true;
                 note = outcome.error;
+                kept = outcome.kept;
+                movedFrom = locations::shownPath(outcome.from);
                 if (!outcome.error.isEmpty())
                     qInfo().noquote() << "folder:" << outcome.error;
             }
         }
         const Where where = locate(given);
-        toWindow([this, kind, error, moved, note, where] {
+        toWindow([this, kind, error, moved, note, kept, movedFrom, where] {
             folder()->setMoving(false, false);
             if (!kind.isEmpty() && kind != QLatin1String("cancelled"))
                 folder()->setFailure(kind, error);
             if (moved)
-                folder()->setMoved(true, note);
+                folder()->setMoved(true, note, kept, movedFrom);
             applyWhere(where);
         });
     });

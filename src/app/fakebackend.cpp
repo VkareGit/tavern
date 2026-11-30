@@ -19,7 +19,8 @@ const QStringList handlerNames{"start", "install", "verify", "cancelInstall", "l
 
 const QStringList folderTextKeys{"current", "proposed", "candidate", "candidatePath", "real", "foundFolder", "foundVersion",
                                  "failure", "failureDetail", "movedNote", "pendingWaitingFor", "pendingLeftBehind", "pendingDetail",
-                                 "missingDetail"};
+                                 "missingDetail", "suggestion", "suggestionPath", "movedFrom"};
+const QStringList folderListKeys{"kept", "movedKept"};
 const QStringList folderFlagKeys{"firstRun", "custom", "temporary", "holdsGame", "found", "foundLogin", "moving", "moveCopies", "moved",
                                  "pendingMove", "missing"};
 const QStringList folderCountKeys{"freeBytes", "neededBytes", "downloadBytes", "moveDone", "moveTotal"};
@@ -231,6 +232,8 @@ QString FakeBackend::checkStep(const QJsonValue &value)
                     ok = f.value().isBool();
                 else if (folderCountKeys.contains(name))
                     ok = isCount(f.value());
+                else if (folderListKeys.contains(name))
+                    ok = f.value().isArray() && std::ranges::all_of(f.value().toArray(), [](const QJsonValue &v) { return v.isString(); });
                 else if (name == "purpose")
                     ok = parseEnum<FolderState::Purpose>(f.value(), nullptr);
                 else if (name == "finding" || name == "warning")
@@ -411,6 +414,12 @@ void FakeBackend::applyFolder(const QJsonObject &fields)
         return fields.contains(key) ? fields.value(key).toString() : fallback;
     };
     const auto flag = [&fields](const char *key) { return fields.value(key).toBool(); };
+    const auto list = [&fields](const char *key) {
+        QStringList names;
+        for (const QJsonValue &value : fields.value(key).toArray())
+            names << value.toString();
+        return names;
+    };
     state.setWhere(FolderState::Where{flag("firstRun"), flag("custom"), text("current", "~/.local/share/tavern"),
                                       text("proposed", "~/.local/share/tavern"), flag("temporary")});
     state.setFound(FolderState::Found{flag("found"), text("foundFolder"), text("foundVersion"), flag("foundLogin")});
@@ -430,6 +439,9 @@ void FakeBackend::applyFolder(const QJsonObject &fields)
             check.neededBytes = fields.value("neededBytes").toDouble();
             check.downloadBytes = fields.value("downloadBytes").toDouble();
             check.holdsGame = flag("holdsGame");
+            check.kept = list("kept");
+            check.suggestion = text("suggestion");
+            check.suggestionPath = text("suggestionPath", check.suggestion);
             state.setCheck(check, purpose);
         }
     } else {
@@ -440,7 +452,7 @@ void FakeBackend::applyFolder(const QJsonObject &fields)
     parseEnum<FolderState::MoveStage>(fields.value("moveStage"), &stage);
     state.setMoveProgress(stage, fields.value("moveDone").toDouble(), fields.value("moveTotal").toDouble());
     state.setFailure(text("failure"), text("failureDetail"));
-    state.setMoved(flag("moved"), text("movedNote"));
+    state.setMoved(flag("moved"), text("movedNote"), list("movedKept"), text("movedFrom"));
     state.setPending(FolderState::Pending{flag("pendingMove"), text("pendingWaitingFor"), text("pendingLeftBehind"), text("pendingDetail")});
     state.setMissing(flag("missing"), text("missingDetail"));
 }

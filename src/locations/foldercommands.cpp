@@ -12,6 +12,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QRegularExpression>
 #include <QSocketNotifier>
 
 #include <atomic>
@@ -106,6 +107,17 @@ QString gigabytes(qint64 bytes)
     return QStringLiteral("%1 GB").arg(double(bytes) / 1e9, 0, 'f', 1);
 }
 
+// A path as a shell takes it: as it is when plain, else in single quotes.
+QString shellQuoted(const QString &path)
+{
+    static const QRegularExpression plain(QStringLiteral("^[A-Za-z0-9_/.,+:@%=-]+$"));
+    if (plain.match(path).hasMatch())
+        return path;
+    QString quoted = path;
+    quoted.replace(QLatin1Char('\''), QStringLiteral("'\\''"));
+    return QLatin1Char('\'') + quoted + QLatin1Char('\'');
+}
+
 QJsonObject placesJson(const Places &places)
 {
     return QJsonObject{{QStringLiteral("gameDir"), places.gameDirectory},
@@ -134,6 +146,22 @@ struct FolderOptions {
     bool replace = false;
     bool forgetMove = false;
 };
+
+// The refusal's end when a new folder inside the one asked for would do
+// (foldercheck.h): that folder and the exact command that uses it.
+QString suggestionTail(const QString &suggestion, const QString &command, const FolderOptions &options)
+{
+    if (suggestion.isEmpty())
+        return {};
+    QString line = QStringLiteral("tavern folder %1 %2").arg(command, shellQuoted(suggestion));
+    if (options.replace)
+        line += QStringLiteral(" --replace");
+    if (options.allowLittleRoom)
+        line += QStringLiteral(" --allow-little-room");
+    if (!options.settings.isEmpty())
+        line += QStringLiteral(" --settings ") + shellQuoted(absolutePath(options.settings));
+    return QStringLiteral("; a new folder inside it would do: %1. To use it: %2").arg(shownPath(suggestion), line);
+}
 
 std::optional<FolderOptions> parseFolderOptions(const CommandContext &context, int &status)
 {
@@ -267,15 +295,17 @@ int set(const CommandContext &context, const FolderOptions &options)
         if (outcome.finding == Finding::LittleRoom)
             message += QStringLiteral(" (about %1 more while it downloads); give --allow-little-room to choose it anyway")
                            .arg(gigabytes(downloadBytes));
-        return commandFailed(context, message, QJsonObject{{QStringLiteral("kind"), outcome.kind}, {QStringLiteral("folder"), outcome.folder}});
+        message += suggestionTail(outcome.suggestion, QStringLiteral("--set"), options);
+        QJsonObject json{{QStringLiteral("kind"), outcome.kind}, {QStringLiteral("folder"), outcome.folder}};
+        if (!outcome.suggestion.isEmpty())
+            json.insert(QStringLiteral("suggestion"), outcome.suggestion);
+        return commandFailed(context, message, json);
     }
     QJsonObject json{{QStringLiteral("folder"), outcome.folder}, {QStringLiteral("keptEarlier"), outcome.keptEarlier}};
     QString text = QStringLiteral("Tavern folder: %1%2\n").arg(outcome.folder, outcome.keptEarlier ? QStringLiteral(" (the earlier install stays in use)") : QString());
     if (!outcome.foreign.isEmpty()) {
         json.insert(QStringLiteral("foreign"), QJsonArray::fromStringList(outcome.foreign));
-        text += QStringLiteral("  note: %1 also holds %2, which is not Tavern's and stays where it is; a move of the folder asks you to "
-                               "take it out first\n")
-                    .arg(outcome.folder, outcome.foreign.join(QStringLiteral(", ")));
+        text += QStringLiteral("  note: %1 A move of the folder leaves it there too.\n").arg(keptSentence(outcome.foreign, outcome.folder));
     }
     if (!outcome.error.isEmpty()) {
         json.insert(QStringLiteral("problem"), outcome.error);
@@ -325,6 +355,20 @@ int move(const CommandContext &context, const FolderOptions &options)
         }
         context.out.flush();
     };
+    // What stays where it is, said before the first step.
+    request.onKept = [&context](const QString &from, const QStringList &kept) {
+        if (kept.isEmpty())
+            return;
+        if (context.json)
+            context.out << QJsonDocument(QJsonObject{{QStringLiteral("event"), QStringLiteral("kept")},
+                                                     {QStringLiteral("kept"), QJsonArray::fromStringList(kept)},
+                                                     {QStringLiteral("message"), keptSentence(kept, from)}})
+                               .toJson(QJsonDocument::Compact)
+                        << '\n';
+        else
+            context.out << keptSentence(kept, from) << '\n';
+        context.out.flush();
+    };
     const MoveOutcome outcome = moveFolder(request);
     if (outcome.cancelled) {
         const QString message = outcome.error;
@@ -336,14 +380,22 @@ int move(const CommandContext &context, const FolderOptions &options)
         context.err.flush();
         return 130;
     }
-    if (!outcome.ok)
-        return commandFailed(context, outcome.error, QJsonObject{{QStringLiteral("kind"), outcome.kind}});
+    if (!outcome.ok) {
+        QJsonObject json{{QStringLiteral("kind"), outcome.kind}};
+        if (!outcome.suggestion.isEmpty())
+            json.insert(QStringLiteral("suggestion"), outcome.suggestion);
+        return commandFailed(context, outcome.error + suggestionTail(outcome.suggestion, QStringLiteral("--move"), options), json);
+    }
     QJsonObject json{{QStringLiteral("event"), QStringLiteral("result")},
                      {QStringLiteral("from"), outcome.from},
                      {QStringLiteral("folder"), outcome.to},
                      {QStringLiteral("copied"), outcome.copied},
                      {QStringLiteral("bytes"), double(outcome.bytes)}};
     QString text = QStringLiteral("moved %1 to %2%3\n").arg(outcome.from, outcome.to, outcome.copied ? QStringLiteral(" (copied and compared)") : QString());
+    if (!outcome.kept.isEmpty()) {
+        json.insert(QStringLiteral("kept"), QJsonArray::fromStringList(outcome.kept));
+        text += QStringLiteral("  %1\n").arg(keptSentence(outcome.kept, outcome.from, true));
+    }
     if (!outcome.error.isEmpty()) {
         json.insert(QStringLiteral("problem"), outcome.error);
         text += QStringLiteral("  note: %1\n").arg(outcome.error);

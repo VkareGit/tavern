@@ -16,6 +16,7 @@
 #include <sys/statvfs.h>
 #include <unistd.h>
 
+#include "dirhandle.h"
 #include "space.h"
 
 namespace tavern::locations {
@@ -148,6 +149,7 @@ QString nameOf(Finding finding)
     case Finding::NotADirectory: return QStringLiteral("not-a-directory");
     case Finding::Foreign: return QStringLiteral("foreign");
     case Finding::NotEmpty: return QStringLiteral("not-empty");
+    case Finding::TargetIsMount: return QStringLiteral("target-is-mount");
     case Finding::NotWritable: return QStringLiteral("not-writable");
     case Finding::NoHardLinks: return QStringLiteral("no-hard-links");
     case Finding::NoSymlinks: return QStringLiteral("no-symlinks");
@@ -163,7 +165,7 @@ QString sentenceOf(Finding finding, const QString &shown, const QString &real)
     case Finding::None: return {};
     case Finding::NotAbsolute: return QStringLiteral("give the folder as a full path, starting at /");
     case Finding::Root: return QStringLiteral("/ is the top of the whole system; choose a folder of your own");
-    case Finding::Home: return QStringLiteral("%1 is your home folder itself; choose a folder inside it, such as %1/Games/Tavern").arg(shown);
+    case Finding::Home: return QStringLiteral("%1 is your home folder itself; choose a folder inside it").arg(shown);
     case Finding::ContainsHome: return QStringLiteral("%1 holds your home folder; choose a folder inside your home instead").arg(shown);
     case Finding::ThroughLink:
         return QStringLiteral("%1 leads through a link to %2; choose %2 itself if that is where the game should go").arg(shown, real);
@@ -177,6 +179,8 @@ QString sentenceOf(Finding finding, const QString &shown, const QString &real)
     case Finding::Foreign:
         return QStringLiteral("%1 already holds other files; choose an empty folder or a new one, so nothing of yours gets mixed in").arg(shown);
     case Finding::NotEmpty: return QStringLiteral("%1 is not empty; choose an empty folder or a new one").arg(shown);
+    case Finding::TargetIsMount:
+        return QStringLiteral("%1 is a disk's own top folder (a mount point); choose a new folder inside it").arg(shown);
     case Finding::NotWritable: return QStringLiteral("Tavern may not write in %1").arg(shown);
     case Finding::NoHardLinks:
         return QStringLiteral("the disk of %1 cannot link files, which Tavern needs to update the game; choose a folder on another disk").arg(shown);
@@ -187,6 +191,41 @@ QString sentenceOf(Finding finding, const QString &shown, const QString &real)
         return QStringLiteral("the game fits in %1, but the download needs a little more room for a while").arg(shown);
     }
     return {};
+}
+
+QString keptSentence(const QStringList &names, const QString &where, bool stayed)
+{
+    if (names.isEmpty())
+        return {};
+    const QString verb = names.size() == 1 ? (stayed ? QStringLiteral("is not Tavern's and stayed") : QStringLiteral("is not Tavern's and stays"))
+                                           : (stayed ? QStringLiteral("are not Tavern's and stayed") : QStringLiteral("are not Tavern's and stay"));
+    QString list;
+    switch (names.size()) {
+    case 1: list = names.at(0); break;
+    case 2: list = QStringLiteral("%1 and %2").arg(names.at(0), names.at(1)); break;
+    case 3: list = QStringLiteral("%1, %2 and %3").arg(names.at(0), names.at(1), names.at(2)); break;
+    default: list = QStringLiteral("%1, %2, %3 and %4 more").arg(names.at(0), names.at(1), names.at(2)).arg(names.size() - 3); break;
+    }
+    return QStringLiteral("%1 %2 in %3.").arg(list, verb, where);
+}
+
+qint64 ownBytes(const QString &folder)
+{
+    qint64 total = 0;
+    const QStringList names = QDir(folder).entryList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot);
+    for (const QString &name : names) {
+        if (!isOwnName(name))
+            continue;
+        const QString path = folder + QLatin1Char('/') + name;
+        struct stat status{};
+        if (::lstat(native(path).constData(), &status) != 0)
+            continue;
+        if (S_ISDIR(status.st_mode))
+            total += treeBytes(path);
+        else if (S_ISREG(status.st_mode))
+            total += qint64(status.st_size);
+    }
+    return total;
 }
 
 qint64 treeBytes(const QString &path)
@@ -202,7 +241,18 @@ qint64 treeBytes(const QString &path)
     return total;
 }
 
-FolderCheck checkFolder(const QString &path, const CheckContext &context)
+namespace {
+
+// Whether the existing folder `path` is a mount point: its parent is on
+// another mount (dirhandle.h sameMount).
+bool isMountPoint(const QString &path)
+{
+    const fs::Fd folder(::open(native(path).constData(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+    const fs::Fd parent(::open(native(QFileInfo(path).absolutePath()).constData(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
+    return folder.valid() && parent.valid() && !fs::sameMount(parent.get(), folder.get());
+}
+
+FolderCheck checkOne(const QString &path, const CheckContext &context)
 {
     FolderCheck check;
     const bool moving = context.purpose == CheckContext::Purpose::Move;
@@ -257,6 +307,12 @@ FolderCheck checkFolder(const QString &path, const CheckContext &context)
         return refuse(Finding::NotADirectory);
     check.tavernFolder = contents.tavern();
     check.holdsGame = contents.installState;
+    if (moving && !context.currentFolder.isEmpty()) {
+        // What stays in the folder in use (foldermove.h): named before the
+        // move, never looked below.
+        check.kept = lookInto(context.currentFolder).foreign;
+        check.kept.sort();
+    }
     if (contents.exists && !contents.empty) {
         if (moving)
             return refuse(Finding::NotEmpty);
@@ -269,6 +325,8 @@ FolderCheck checkFolder(const QString &path, const CheckContext &context)
             return refuse(Finding::Foreign);
         check.foreign = contents.foreign;
     }
+    if (moving && contents.exists && isMountPoint(check.asked))
+        return refuse(Finding::TargetIsMount);
 
     const QString where = contents.exists ? check.asked : existingAncestor(check.asked);
     const ProbeResult probed = context.probe ? context.probe(where) : probeFileSystem(where);
@@ -282,7 +340,7 @@ FolderCheck checkFolder(const QString &path, const CheckContext &context)
         check.sameFileSystem = !context.currentFolder.isEmpty() && sameDevice(context.currentFolder, where)
                                // An empty folder that is a mount point is another file system.
                                && (!contents.exists || sameDevice(context.currentFolder, check.asked));
-        check.neededBytes = check.sameFileSystem ? 0 : treeBytes(context.currentFolder);
+        check.neededBytes = check.sameFileSystem ? 0 : ownBytes(context.currentFolder);
     } else {
         check.neededBytes = check.holdsGame ? 0 : gameBytes;
         check.downloadBytes = check.holdsGame ? 0 : downloadBytes;
@@ -291,6 +349,41 @@ FolderCheck checkFolder(const QString &path, const CheckContext &context)
         return refuse(Finding::NoRoom);
     if (check.freeBytes >= 0 && check.freeBytes < check.neededBytes + check.downloadBytes)
         check.warning = Finding::LittleRoom;
+    return check;
+}
+
+// The suggestion of the header: the first free name inside the folder
+// asked for, offered only when it passes the check itself.
+QString suggestionFor(const FolderCheck &check, const CheckContext &context)
+{
+    const bool moving = context.purpose == CheckContext::Purpose::Move;
+    for (int number = 1; number <= 99; ++number) {
+        const QString name = number == 1 ? QStringLiteral("Tavern") : QStringLiteral("Tavern-%1").arg(number);
+        const QString candidate = QDir::cleanPath(check.asked + QLatin1Char('/') + name);
+        const FolderContents there = lookInto(candidate);
+        struct stat status{};
+        const bool link = ::lstat(native(candidate).constData(), &status) == 0 && S_ISLNK(status.st_mode);
+        const bool free = !there.exists || (!link && there.directory && (there.empty || (!moving && there.evidence())));
+        if (!free)
+            continue;
+        const FolderCheck again = checkOne(candidate, context);
+        return again.ok() ? again.asked : QString();
+    }
+    return {};
+}
+
+} // namespace
+
+FolderCheck checkFolder(const QString &path, const CheckContext &context)
+{
+    FolderCheck check = checkOne(path, context);
+    switch (check.refusal) {
+    case Finding::Home:
+    case Finding::Foreign:
+    case Finding::NotEmpty:
+    case Finding::TargetIsMount: check.suggestion = suggestionFor(check, context); break;
+    default: break;
+    }
     return check;
 }
 

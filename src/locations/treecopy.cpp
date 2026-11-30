@@ -366,6 +366,8 @@ struct Scanner {
     Manifest &manifest;
     QList<QByteArray> skip, ownCopy, dropWhenOnlySkipped;
     QList<std::pair<QByteArray, qint64>> copyMtimes;
+    std::function<bool(const QByteArray &)> keepAtRoot;
+    bool leftOut = false;
     std::map<std::pair<quint64, quint64>, QByteArray> seen;
     uid_t owner = ::geteuid();
 
@@ -400,6 +402,10 @@ struct Scanner {
             const QByteArray path = childOf(relative, name);
             if (skip.contains(path))
                 continue;
+            if (keepAtRoot && relative == "." && !keepAtRoot(name)) {
+                leftOut = true;
+                continue;
+            }
             struct stat status{};
             if (!fs::statAt(dir, name, status))
                 return ioFailure(QStringLiteral("cannot inspect %1").arg(join(shown, path)), errno);
@@ -471,11 +477,13 @@ Outcome scanTree(int root, const QString &shown, const ScanOptions &options, Man
     struct stat status{};
     if (::fstat(root, &status) != 0)
         return ioFailure(QStringLiteral("cannot inspect %1").arg(shown), errno);
-    Scanner scanner{shown, manifest, bytesOf(options.skip), bytesOf(options.ownCopy), bytesOf(options.dropWhenOnlySkipped), {}, {}};
+    Scanner scanner{shown, manifest, bytesOf(options.skip), bytesOf(options.ownCopy), bytesOf(options.dropWhenOnlySkipped), {}, options.keepAtRoot, false, {}};
     for (const auto &[at, time] : options.copyMtimes)
         scanner.copyMtimes.append({QFile::encodeName(at), time});
     manifest.entries.push_back(scanner.entryOf(QByteArrayLiteral("."), status));
-    return scanner.walk(root, QByteArrayLiteral("."));
+    const Outcome walked = scanner.walk(root, QByteArrayLiteral("."));
+    manifest.partial = scanner.leftOut;
+    return walked;
 }
 
 // ---- copy -------------------------------------------------------------------------------
@@ -692,7 +700,7 @@ Outcome verifyCopy(int source, const QString &sourceShown, int target, const QSt
         // The source as it was recorded: nothing replaced, written, added or
         // removed since (a directory's time says the last).
         if (!sourceThere || kindOf(here) != entry.kind || quint64(here.st_ino) != entry.inode
-            || (entry.kind != Kind::Link && !sameTimes(here, entry)) || (entry.kind == Kind::File && quint64(here.st_size) != entry.size))
+            || (entry.kind != Kind::Link && !(root && manifest.partial) && !sameTimes(here, entry)) || (entry.kind == Kind::File && quint64(here.st_size) != entry.size))
             return failure(QStringLiteral("changed"),
                            QStringLiteral("%1 changed while it was being copied; nothing was moved, try again").arg(join(sourceShown, entry.path)));
         if (entry.ownCopy)

@@ -36,6 +36,7 @@
 
 #include <QJsonObject>
 #include <QString>
+#include <QStringList>
 
 #include <functional>
 #include <optional>
@@ -45,7 +46,11 @@
 namespace tavern::locations {
 
 struct MoveRecord {
-    enum class Method : quint8 { Rename, Copy };
+    // Rename: the whole folder in one rename(2); Copy: across file systems
+    // (treecopy.h); Entries: on one file system, a folder that also holds
+    // entries that are not Tavern's, whose own entries are renamed one by
+    // one into a staging directory (foldermove.h).
+    enum class Method : quint8 { Rename, Copy, Entries };
     QString id;
     QString from;
     QString to;
@@ -79,6 +84,12 @@ struct MoveRecord {
     // (fourth review L5).
     quint64 targetDevice = 0;
     quint64 targetInode = 0;
+    // Method Entries: the folder's own top-level names that move, in the
+    // order they move (the side directory, which holds the move's lock,
+    // last). Every method: the names that are not Tavern's and stay in the
+    // old folder, for what is said about it.
+    QStringList entries;
+    QStringList kept;
 
     QJsonObject toJson() const;
     static std::optional<MoveRecord> fromJson(const QJsonObject &object);

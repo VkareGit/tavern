@@ -33,6 +33,25 @@ Item {
             return qsTr("Copies about %1").arg(size(folder.neededBytes))
         return qsTr("Copies about %1 · %2 free there").arg(size(folder.neededBytes)).arg(size(folder.freeBytes))
     }
+    // What stays where it is because it is not Tavern's, in one sentence
+    // (src/locations/foldercheck.h keptSentence says the same on the
+    // command line): up to three names, then how many more.
+    function keptSentence(names, where, stayed) {
+        const n = names.length
+        if (n === 0)
+            return ""
+        if (n === 1)
+            return stayed ? qsTr("%1 is not Tavern's and stayed in %2.").arg(names[0]).arg(where)
+                          : qsTr("%1 is not Tavern's and stays in %2.").arg(names[0]).arg(where)
+        if (n === 2)
+            return stayed ? qsTr("%1 and %2 are not Tavern's and stayed in %3.").arg(names[0]).arg(names[1]).arg(where)
+                          : qsTr("%1 and %2 are not Tavern's and stay in %3.").arg(names[0]).arg(names[1]).arg(where)
+        if (n === 3)
+            return stayed ? qsTr("%1, %2 and %3 are not Tavern's and stayed in %4.").arg(names[0]).arg(names[1]).arg(names[2]).arg(where)
+                          : qsTr("%1, %2 and %3 are not Tavern's and stay in %4.").arg(names[0]).arg(names[1]).arg(names[2]).arg(where)
+        return stayed ? qsTr("%1, %2, %3 and %Ln more are not Tavern's and stayed in %4.", "", n - 3).arg(names[0]).arg(names[1]).arg(names[2]).arg(where)
+                      : qsTr("%1, %2, %3 and %Ln more are not Tavern's and stay in %4.", "", n - 3).arg(names[0]).arg(names[1]).arg(names[2]).arg(where)
+    }
     // What the person can do about a move that did not happen, by its kind
     // (src/locations/foldermove.h); the engine's own words are the details.
     function moveAdvice() {
@@ -40,7 +59,6 @@ Item {
         case "game-running":
         case "install-running": return qsTr("Another Tavern window is using the game. Wait until it has finished, then try again.")
         case "settings-inside": return qsTr("Tavern's settings file is inside the folder being moved. Keep it outside the folder, then try again.")
-        case "foreign-files": return qsTr("The folder also holds files that are not Tavern's. Move them out of it, then try again; Tavern moves only its own.")
         case "not-tavern-folder": return qsTr("The folder at that place is not the one Tavern chose. Check where the Tavern folder is, then try again.")
         case "unsafe-side":
         case "mount-inside":
@@ -442,6 +460,17 @@ Item {
                                 wrapMode: Text.WrapAnywhere
                             }
                             Label {
+                                objectName: "moveStays"
+                                textFormat: Text.PlainText
+                                Layout.fillWidth: true
+                                horizontalAlignment: Text.AlignLeft
+                                visible: text !== "" && page.folder.checkState !== FolderState.Refused
+                                text: page.keptSentence(page.folder.kept, page.folder.current, false)
+                                color: Ink.muted
+                                font.pixelSize: 12
+                                wrapMode: Text.Wrap
+                            }
+                            Label {
                                 objectName: "moveSpace"
                                 Layout.fillWidth: true
                                 horizontalAlignment: Text.AlignLeft
@@ -460,7 +489,9 @@ Item {
                                 freeBytes: page.folder.freeBytes
                                 neededBytes: page.folder.neededBytes
                                 downloadBytes: page.folder.downloadBytes
+                                suggestion: page.folder.suggestion
                                 onUseReal: page.folder.consider(page.folder.realPath, FolderState.Move)
+                                onUseSuggestion: page.folder.useSuggestion()
                             }
                             Flow {
                                 Layout.fillWidth: true
@@ -510,9 +541,21 @@ Item {
                             Layout.fillWidth: true
                             horizontalAlignment: Text.AlignLeft
                             visible: page.folder.moved && !page.folder.moving
-                            text: qsTr("Moved. Everything is now in %1.").arg(page.folder.current)
+                            text: page.folder.movedKept.length > 0 ? qsTr("Moved. Tavern's files are now in %1.").arg(page.folder.current)
+                                                                   : qsTr("Moved. Everything is now in %1.").arg(page.folder.current)
                             color: Ink.text
                             font.pixelSize: 13
+                            wrapMode: Text.Wrap
+                        }
+                        Label {
+                            objectName: "moveDoneStays"
+                            textFormat: Text.PlainText
+                            Layout.fillWidth: true
+                            horizontalAlignment: Text.AlignLeft
+                            visible: page.folder.moved && !page.folder.moving && text !== ""
+                            text: page.keptSentence(page.folder.movedKept, page.folder.movedFrom, true)
+                            color: Ink.muted
+                            font.pixelSize: 12
                             wrapMode: Text.Wrap
                         }
                         Label {

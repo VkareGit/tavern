@@ -25,6 +25,7 @@ tavern install
 tavern verify [--deep]
 tavern launch
 tavern selftest             # start the game headless and check a healthy start
+tavern login --status       # whether a login is saved and can be read for you (exit 0 saved, 3 none, 4 damaged)
 tavern logout               # remove the saved Battle.net login
 tavern store status         # what the download store holds (also prune, verify)
 tavern help                 # every command with its options; --json works for all
@@ -36,6 +37,15 @@ and `--store`. Until a folder is chosen, a command that needs one says so and
 stops; `--folder DIR` names a folder for one command, and `--game-dir`,
 `--home`, `--store` and `--settings` name single places, as tests and test
 installs do.
+
+Ctrl+C (or SIGTERM) stops `install`, `verify` and `status` cleanly: every
+download is cancelled, the game folder stays as it was, the command says it
+was stopped on request and ends with status 130, and the next run continues
+where it stopped. A second Ctrl+C ends it at once, which is just as safe.
+Downloads never wait without end: a connection that goes silent for 20
+seconds, or brings less than about 1 kB/s on average over 30 seconds, is
+dropped and tried again on another server, and a download that broke after
+its first 64 KiB goes on from the byte it reached instead of starting over.
 
 ## Install
 
@@ -81,6 +91,26 @@ and those two directories by hand to remove Tavern completely (the folder
 holds many gigabytes and the login token). An upgrade (`bin/install` again)
 keeps them too.
 
+### Other distributions
+
+For any other x86-64 distribution there is an AppImage, a single file that
+carries Tavern with its Qt and uses the machine's own C library, drivers and
+sound:
+
+```sh
+bin/package-appimage           # build build/packaging/Tavern-<version>-x86_64.AppImage
+bin/package-appimage --check   # and check it on clean Debian 13, Ubuntu 24.04 and 26.04, Fedora 45
+```
+
+It needs no root: the build runs inside an Ubuntu 26.04 base image unpacked
+under `build/packaging` and every tool is a pinned, checksummed download.
+Run the file itself (`./Tavern-0.1.0-x86_64.AppImage`, or with a command:
+`./Tavern-0.1.0-x86_64.AppImage status`). It installs no launcher entry and
+no `blizzard-hearthstone://` handler by itself, so logging in through the
+system browser needs the entry described in `packaging/README.md`; logging
+in inside the window does not. `packaging/README.md` has how it is built,
+which systems it runs on and what the check cannot show.
+
 ## Where Tavern keeps things
 
 Everything Tavern downloads or writes for the game lives in one folder, the
@@ -109,7 +139,12 @@ Tavern's own marks: its marker, an install's state, the store's marker or the
 saved login, not because it has a folder named `hearthstone`, `game-home` or
 `store`), a path that leads through a link to somewhere else
 (it shows the real place), or a disk that cannot hold hard links or symbolic
-links (FAT and exFAT sticks), which updates and the login need.
+links (FAT and exFAT sticks), which updates and the login need. For a folder
+with other files in it, your home folder itself, or a disk's own top folder,
+Tavern offers a new folder inside it instead (`Tavern`, or `Tavern-2` and so
+on when that name is taken), once that folder has passed the same checks:
+the window as a button, the command line at the end of its refusal with the
+exact command to run (`"suggestion"` in `--json`).
 
 The Settings page moves the folder later (`tavern folder --move DIR` does the
 same): on the same disk it is one rename; to another disk Tavern copies
@@ -138,8 +173,18 @@ Tavern says so and installs nothing into the empty place. `tavern folder
 DIR is the folder Tavern chose (its `.tavern-folder` carries the same id);
 `--set DIR --replace` (the window's "Start over") uses another folder
 instead, and a game that is not in it is downloaded again.
-A move refuses a folder that holds files that are not Tavern's, a link or a
-mounted disk inside it, and a settings file kept inside it. The game is never
+Your own files and folders in the Tavern folder stay where they are: Tavern
+moves only its own entries (the game, the installer's side folder, the saved
+login, the game's home, the store and its marker), says in one sentence what
+stays before the move and again after it (`"kept"` in `--json`), and never
+opens, follows or changes anything else there. On the same disk each of its
+entries is renamed into a hidden folder beside the new place, which then
+takes the new name; to another disk only its entries are copied, checked and
+removed. The old folder then stays with your entries in it, and is no longer
+a Tavern folder. A stopped move of this kind is put right by the next start
+like any other.
+A move refuses a link or a mounted disk inside Tavern's own entries, and a
+settings file kept inside the folder. The game is never
 downloaded again for a move, and it cannot run during one. A window started
 with `--folder DIR` shows that folder for the one run and does not move it.
 
@@ -183,6 +228,44 @@ installs use; `--folder DIR` uses another Tavern folder for one run.
 6. Play checks once more that the install is sound and current, then starts
    the game in its own home folder so it does not write into yours.
 
+## Logging in
+
+The window's Log in button shows Blizzard's own login page inside Tavern.
+"Log in with the system browser" opens the same page in your browser
+instead; when you finish there, the browser hands the address it comes back
+with to Tavern's login entry, `local.tavern.Login.desktop`, which passes it
+to the waiting window. A launcher that supports D-Bus activation (GIO, which
+GTK programs use, does) sends the address inside a D-Bus message to
+`tavern login --dbus-activated`, started by the session bus from
+`local.tavern.Login.service`, so it never appears in Tavern's command line.
+Any other launcher runs `tavern login --callback ADDRESS`, which clears the
+address from its command line as the first thing it does. A browser that
+hands the address to `xdg-open` instead of opening it through GIO itself
+still shows it in `xdg-open`'s own command line for a moment; Tavern cannot
+change that.
+Either way, an address is taken only while a window waits for one, only from
+your own user, and only in the form a Battle.net login comes back in.
+
+`tavern login --status` says whether a login is saved for the Tavern folder
+in use and whether it can be read for you, without showing any of it: exit
+status 0 when it is, 3 when no login is saved, and 4 when something is there
+that the game would not read for you (saved under another user name, cut
+short, not Tavern's, or a link in the game folder that leads elsewhere).
+`--json` gives `{"state": "saved" | "none" | "damaged", "reason": ...,
+"path": ...}`. The window's "logged in" uses the same check.
+
+Upgrading from a version before the D-Bus entry: the package no longer
+installs `tavern-login.desktop`, and the desktop's settings that named it
+fall back to the new entry by themselves (both `xdg-mime query default` and
+GIO pick the only installed handler of `blizzard-hearthstone://`). If
+another program also handles those addresses, or a copy of the old entry
+is left in `~/.local/share/applications`, the login view says so while it
+waits for the browser; "Send browser logins to Tavern" fixes it, as does
+
+```sh
+xdg-mime default local.tavern.Login.desktop x-scheme-handler/blizzard-hearthstone x-scheme-handler/wtcg
+```
+
 ## Layout
 
 | Path | Contents |
@@ -190,6 +273,7 @@ installs use; `--folder DIR` uses another Tavern folder for one run.
 | `backlog/` | tasks, decisions and documents (Backlog.md) |
 | `bin/` | scripts: `build`, `test`, `check`, `install`, `reference-manifest`, `record-fixtures` |
 | `pkgbuild/` | the Arch package: `PKGBUILD` and `tavern.desktop` |
+| `packaging/` | the AppImage for other distributions: pinned downloads, build and check scripts (`bin/package-appimage`) |
 | `design/` | the icon set and the illustrations, drawn for Tavern |
 | `tavern.pro` | top-level qmake project: the engine, the command line, the tests |
 | `common.pri`, `.qmake.conf` | settings every project shares: C++20, warnings as errors, sanitizer switch |
@@ -238,6 +322,22 @@ untouched; give each concurrent run its own directory with
 libFuzzer) is shown as `SKIP` with the reason. Full logs are in `build/check/logs/`, the fuzz corpus grows in
 `build/fuzz-corpus/`, and inputs that crashed the fuzzer land in
 `build/fuzz-crashes/`.
+
+### Stand-ins
+
+The replacements for the Mac-only libraries live in `stubs/`
+(`stubs/README.md`). The `stubs` stage of `bin/check` runs their own tests;
+the game itself is started on them only when asked for, because it takes
+longer and needs the game copy in `reference/game`, which is not in git:
+
+```sh
+GAME_TEST=1 bin/check      # the gate plus the gametest stage: the game started without a window on the stand-ins just built
+stubs/build && stubs/game-test   # the same test on its own, on build/stubs
+```
+
+Without the game copy the stage shows `SKIP` and says so.
+`bin/watch-game-version` runs the same test by itself whenever it sees a new
+game version (`--game-test` runs it every time).
 
 ## Scripts
 

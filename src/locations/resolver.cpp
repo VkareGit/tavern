@@ -37,7 +37,8 @@ QString folderOfOldShape(const Places &named, Places *effective)
         return {};
     if (effective->store != inside.store && effective->store != legacy.store)
         return {};
-    // A folder that holds anything else would carry it along in a move.
+    // A folder that holds anything else is not taken for the Tavern folder
+    // on the word of an older settings file alone.
     if (!lookInto(folder).foreign.isEmpty())
         return {};
     return folder;

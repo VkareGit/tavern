@@ -35,6 +35,10 @@
 //                    there yet or a Tavern folder is fine, and other entries
 //                    of a Tavern folder are named in `foreign`
 //   not-empty        (a move) the target holds anything at all
+//   target-is-mount  (a move) the target is an empty folder that is a disk's
+//                    own top folder (a mount point): the copy could not be
+//                    put in its place, and a disk taken away would leave the
+//                    empty mount point under the folder's name
 //   not-writable     a probe directory cannot be made in the folder (or,
 //                    when the folder is not there yet, in the nearest
 //                    folder above it that is)
@@ -51,6 +55,18 @@
 // Warned, the person decides:
 //   little-room      the game fits, but not with the store's share and the
 //                    Unity package while it downloads (space.h downloadBytes)
+//
+// A suggestion: when the folder asked for is refused as `home`, `foreign`,
+// `not-empty` or `target-is-mount`, a new folder inside it may still do. The
+// check then names <asked>/Tavern (or Tavern-2, Tavern-3, ... while that
+// name is taken by anything but an empty folder, or, for a choice, a Tavern
+// folder), but only after that folder passed the same check itself; no
+// suggestion when it does not. A populated folder is never taken as it is.
+//
+// For a move, the folder in use is looked into as well: its entries that
+// are not Tavern's (places.h lookInto) stay where they are (foldermove.h),
+// and the room needed across file systems counts Tavern's own entries only,
+// without looking below the others.
 //
 // Not a finding, but measured: whether the file system can exchange two
 // directories in one step (renameat2 RENAME_EXCHANGE). The installer uses
@@ -86,6 +102,7 @@ enum class Finding : quint8 {
     NotADirectory,
     Foreign,
     NotEmpty,
+    TargetIsMount,
     NotWritable,
     NoHardLinks,
     NoSymlinks,
@@ -96,6 +113,10 @@ enum class Finding : quint8 {
 QString nameOf(Finding finding);
 // One plain English sentence for the command line, with the paths in it.
 QString sentenceOf(Finding finding, const QString &shown, const QString &real);
+// What stays where it is, in one sentence: "bliz is not Tavern's and stays
+// in ~/games." (up to three names, then "and N more"); `stayed` for after
+// the move. Empty for no names.
+QString keptSentence(const QStringList &names, const QString &where, bool stayed = false);
 
 // What the probe found where the folder is or will be.
 struct ProbeResult {
@@ -133,6 +154,12 @@ struct FolderCheck {
     bool holdsGame = false;
     // A Tavern folder's entries that are not Tavern's (left where they are).
     QStringList foreign;
+    // A move: the entries of the folder in use that are not Tavern's, which
+    // stay where they are (sorted).
+    QStringList kept;
+    // A new folder inside the one asked for that passed the check (see
+    // above); empty when there is none.
+    QString suggestion;
     // Free bytes where the folder is or will be; -1 when unknown.
     qint64 freeBytes = -1;
     // What must fit: the game (0 when the folder already holds one, or a
@@ -149,5 +176,8 @@ FolderCheck checkFolder(const QString &path, const CheckContext &context);
 
 // The bytes of every regular file under `path` (not following links).
 qint64 treeBytes(const QString &path);
+// The same for Tavern's own entries of a folder only (places.h isOwnName);
+// nothing below the other entries is looked at.
+qint64 ownBytes(const QString &folder);
 
 } // namespace tavern::locations

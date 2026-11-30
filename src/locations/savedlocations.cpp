@@ -6,6 +6,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonParseError>
 
@@ -79,7 +80,9 @@ QJsonObject MoveRecord::toJson() const
     QJsonObject object{{QStringLiteral("id"), id},
                        {QStringLiteral("from"), from},
                        {QStringLiteral("to"), to},
-                       {QStringLiteral("method"), method == Method::Rename ? QStringLiteral("rename") : QStringLiteral("copy")},
+                       {QStringLiteral("method"), method == Method::Rename ? QStringLiteral("rename")
+                                                  : method == Method::Copy ? QStringLiteral("copy")
+                                                                           : QStringLiteral("entries")},
                        {QStringLiteral("createdTarget"), createdTarget},
                        {QStringLiteral("fromDevice"), QString::number(fromDevice)},
                        {QStringLiteral("fromInode"), QString::number(fromInode)}};
@@ -100,6 +103,10 @@ QJsonObject MoveRecord::toJson() const
     identity("fromParentDevice", "fromParentInode", fromParentDevice, fromParentInode);
     identity("toParentDevice", "toParentInode", toParentDevice, toParentInode);
     identity("targetDevice", "targetInode", targetDevice, targetInode);
+    if (!entries.isEmpty())
+        object.insert(QStringLiteral("entries"), QJsonArray::fromStringList(entries));
+    if (!kept.isEmpty())
+        object.insert(QStringLiteral("kept"), QJsonArray::fromStringList(kept));
     return object;
 }
 
@@ -138,7 +145,8 @@ std::optional<MoveRecord> MoveRecord::fromJson(const QJsonObject &object)
     MoveRecord record;
     const QString method = object.value(QStringLiteral("method")).toString();
     if (!usablePath(object.value(QStringLiteral("from"))) || !usablePath(object.value(QStringLiteral("to")))
-        || (method != QLatin1String("rename") && method != QLatin1String("copy")) || !object.value(QStringLiteral("id")).isString())
+        || (method != QLatin1String("rename") && method != QLatin1String("copy") && method != QLatin1String("entries"))
+        || !object.value(QStringLiteral("id")).isString())
         return std::nullopt;
     bool deviceOk = false, inodeOk = false;
     record.fromDevice = object.value(QStringLiteral("fromDevice")).toString().toULongLong(&deviceOk);
@@ -148,7 +156,7 @@ std::optional<MoveRecord> MoveRecord::fromJson(const QJsonObject &object)
     record.id = object.value(QStringLiteral("id")).toString();
     record.from = QDir::cleanPath(object.value(QStringLiteral("from")).toString());
     record.to = QDir::cleanPath(object.value(QStringLiteral("to")).toString());
-    record.method = method == QLatin1String("rename") ? Method::Rename : Method::Copy;
+    record.method = method == QLatin1String("rename") ? Method::Rename : method == QLatin1String("copy") ? Method::Copy : Method::Entries;
     record.createdTarget = object.value(QStringLiteral("createdTarget")).toBool();
     record.staging = object.value(QStringLiteral("staging")).toString();
     if (!record.staging.isEmpty() && !usableName(record.staging))
@@ -172,6 +180,20 @@ std::optional<MoveRecord> MoveRecord::fromJson(const QJsonObject &object)
     if (!identity("fromParentDevice", "fromParentInode", record.fromParentDevice, record.fromParentInode)
         || !identity("toParentDevice", "toParentInode", record.toParentDevice, record.toParentInode)
         || !identity("targetDevice", "targetInode", record.targetDevice, record.targetInode))
+        return std::nullopt;
+    // Names of one component each, as the folder held them.
+    const auto names = [&object](const char *key, QStringList &into) {
+        for (const QJsonValue &value : object.value(QLatin1String(key)).toArray()) {
+            if (!value.isString() || !usableName(value.toString()))
+                return false;
+            into.append(value.toString());
+        }
+        return true;
+    };
+    if (!names("entries", record.entries) || !names("kept", record.kept))
+        return std::nullopt;
+    // An Entries move names its staging directory from the start.
+    if (record.method == Method::Entries && record.staging.isEmpty())
         return std::nullopt;
     return record;
 }

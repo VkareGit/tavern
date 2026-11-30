@@ -27,7 +27,14 @@
 //       Moves the Tavern folder to DIR without downloading anything
 //       (foldermove.h), printing progress; Ctrl+C stops it before the switch
 //       and leaves everything where it was (status 130). Refused
-//       ("unfinished-move") while an earlier move waits for a disk.
+//       ("unfinished-move") while an earlier move waits for a disk. Entries
+//       of the folder that are not Tavern's stay where they are: one
+//       sentence says which before the first step ("event": "kept" with
+//       "kept" and "message" in --json) and the result again ("kept").
+//
+//   A refusal of --set or --move whose new subfolder would do
+//   (foldercheck.h) ends with that folder and the exact command that uses
+//   it, and carries it as "suggestion" in --json.
 //   tavern folder --forget-move [--settings FILE] [--json]
 //       Drops the record of a move that waits for a disk (after one more
 //       try to finish it), and says what stays where ("leftBehind").

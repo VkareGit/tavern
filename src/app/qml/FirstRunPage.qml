@@ -190,7 +190,9 @@ Item {
                 freeBytes: page.folder.freeBytes
                 neededBytes: page.folder.neededBytes
                 downloadBytes: page.folder.downloadBytes
+                suggestion: page.folder.suggestion
                 onUseReal: page.folder.consider(page.folder.realPath, FolderState.Choose)
+                onUseSuggestion: page.folder.useSuggestion()
             }
 
             MoveProgressBlock {

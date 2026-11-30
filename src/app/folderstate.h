@@ -14,6 +14,7 @@
 
 #include <QObject>
 #include <QString>
+#include <QStringList>
 #include <QUrl>
 
 #include <functional>
@@ -45,6 +46,13 @@ class FolderState : public QObject {
     Q_PROPERTY(double downloadBytes READ downloadBytes NOTIFY changed)
     // The candidate already holds a game Tavern installed.
     Q_PROPERTY(bool holdsGame READ holdsGame NOTIFY changed)
+    // A move: the entries of the folder in use that are not Tavern's and
+    // stay where they are (src/locations/foldermove.h), sorted.
+    Q_PROPERTY(QStringList kept READ kept NOTIFY changed)
+    // A candidate refused as it is, whose new subfolder passed the same
+    // check (src/locations/foldercheck.h): as shown, and its full path.
+    Q_PROPERTY(QString suggestion READ suggestion NOTIFY changed)
+    Q_PROPERTY(QString suggestionPath READ suggestionPath NOTIFY changed)
 
     // An install from before the folder existed, found on a first run.
     Q_PROPERTY(bool found READ found NOTIFY changed)
@@ -70,6 +78,10 @@ class FolderState : public QObject {
     // What that move left in the old folder (files that changed or came in
     // after the copy was checked), in the engine's words; empty when nothing.
     Q_PROPERTY(QString movedNote READ movedNote NOTIFY changed)
+    // What stayed in the old folder because it is not Tavern's, and where
+    // that folder is (as shown).
+    Q_PROPERTY(QStringList movedKept READ movedKept NOTIFY changed)
+    Q_PROPERTY(QString movedFrom READ movedFrom NOTIFY changed)
 
     // A move whose record is kept because a place it wrote to cannot be
     // reached (src/locations/foldermove.h, fourth review F1, F2): the place
@@ -107,6 +119,7 @@ public:
         NotADirectory,
         Foreign,
         NotEmpty,
+        TargetIsMount,
         NotWritable,
         NoHardLinks,
         NoSymlinks,
@@ -148,6 +161,9 @@ public:
     double neededBytes() const { return m_neededBytes; }
     double downloadBytes() const { return m_downloadBytes; }
     bool holdsGame() const { return m_holdsGame; }
+    QStringList kept() const { return m_kept; }
+    QString suggestion() const { return m_suggestion; }
+    QString suggestionPath() const { return m_suggestionPath; }
     bool found() const { return m_found; }
     QString foundFolder() const { return m_foundFolder; }
     QString foundVersion() const { return m_foundVersion; }
@@ -162,6 +178,8 @@ public:
     QString failureDetail() const { return m_failureDetail; }
     bool moved() const { return m_moved; }
     QString movedNote() const { return m_movedNote; }
+    QStringList movedKept() const { return m_movedKept; }
+    QString movedFrom() const { return m_movedFrom; }
     bool pendingMove() const { return m_pending.pending; }
     QString pendingWaitingFor() const { return m_pending.waitingFor; }
     QString pendingLeftBehind() const { return m_pending.leftBehind; }
@@ -172,6 +190,9 @@ public:
     // The window's requests.
     Q_INVOKABLE void consider(const QString &path, tavern::app::FolderState::Purpose purpose);
     Q_INVOKABLE void considerUrl(const QUrl &url, tavern::app::FolderState::Purpose purpose);
+    // Looks at the suggested subfolder instead, for the same purpose; the
+    // flow goes on as for any folder looked at (its confirmation too).
+    Q_INVOKABLE void useSuggestion();
     Q_INVOKABLE void choose();
     Q_INVOKABLE void keepFound();
     Q_INVOKABLE void move();
@@ -212,6 +233,9 @@ public:
         double neededBytes = 0;
         double downloadBytes = 0;
         bool holdsGame = false;
+        QStringList kept;
+        QString suggestion;
+        QString suggestionPath;
     };
     void setChecking(const QString &candidate, const QString &candidatePath, Purpose purpose);
     void setCheck(const Check &check, Purpose purpose);
@@ -219,7 +243,7 @@ public:
     void setMoveProgress(MoveStage stage, double done, double total);
     void setMoveAllowed(bool allowed);
     void setFailure(const QString &kind, const QString &detail);
-    void setMoved(bool moved, const QString &note = {});
+    void setMoved(bool moved, const QString &note = {}, const QStringList &kept = {}, const QString &from = {});
     struct Pending {
         bool pending = false;
         QString waitingFor;
@@ -250,6 +274,9 @@ private:
     double m_neededBytes = 0;
     double m_downloadBytes = 0;
     bool m_holdsGame = false;
+    QStringList m_kept;
+    QString m_suggestion;
+    QString m_suggestionPath;
     bool m_found = false;
     QString m_foundFolder;
     QString m_foundVersion;
@@ -264,6 +291,8 @@ private:
     QString m_failureDetail;
     bool m_moved = false;
     QString m_movedNote;
+    QStringList m_movedKept;
+    QString m_movedFrom;
     Pending m_pending;
     bool m_missing = false;
     QString m_missingDetail;

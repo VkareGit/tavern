@@ -29,8 +29,10 @@
 //           recorded kind, bits, group, ACLs, times and size, every file's
 //           bytes are read back and their MD5 is the recorded one, and every
 //           source entry is still what was recorded (inode, size, times;
-//           a directory's time changes when an entry is added or removed).
-//           A source that changed while it was copied is a refusal.
+//           a directory's time changes when an entry is added or removed;
+//           not the root's own times when only some of its entries were
+//           taken, as the person's entries beside them may change). A
+//           source that changed while it was copied is a refusal.
 //   remove  later, the source entries of the manifest only, deepest first,
 //           and each only while it is still what was recorded (kind, inode,
 //           size, modification time, and the change time of a file with one
@@ -132,6 +134,11 @@ struct Manifest {
     std::vector<Entry> entries;
     qint64 bytes = 0;
     qint64 files = 0;
+    // Only some of the root's entries were taken (ScanOptions::keepAtRoot):
+    // the root's own times may change with what is left beside them, so the
+    // check after the copy does not compare them (not kept in the JSON; the
+    // check runs in the move that scanned).
+    bool partial = false;
     QByteArray toJson() const;
     static std::optional<Manifest> fromJson(const QByteArray &bytes);
     const Entry *find(const QByteArray &path) const;
@@ -168,6 +175,11 @@ struct ScanOptions {
     // A directory whose only entries are skipped is left out as well.
     QStringList dropWhenOnlySkipped;
     QList<std::pair<QString, qint64>> copyMtimes;
+    // When set, only the root's entries it accepts are taken; the others are
+    // not looked at at all (no stat, no open, nothing below them), neither
+    // copied nor removed, and the manifest is partial when any was left out
+    // (the folder move: what is not Tavern's stays where it is).
+    std::function<bool(const QByteArray &name)> keepAtRoot;
 };
 Outcome scanTree(int root, const QString &shown, const ScanOptions &options, Manifest &manifest);
 

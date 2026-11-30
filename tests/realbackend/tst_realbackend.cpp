@@ -1090,7 +1090,7 @@ private slots:
         QDir().mkpath(runtime);
         QFile::setPermissions(runtime, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
         const QString mime = world.root.filePath(QStringLiteral("xdg-mime"));
-        QVERIFY(writeFile(mime, "#!/bin/sh\n[ \"$1\" = query ] && echo tavern-login.desktop\nexit 0\n"));
+        QVERIFY(writeFile(mime, "#!/bin/sh\n[ \"$1\" = query ] && echo local.tavern.Login.desktop\nexit 0\n"));
         QFile::setPermissions(mime, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
 
         login::BridgeOptions bridge;
@@ -1160,7 +1160,7 @@ private slots:
         QTRY_COMPARE(window.text("primaryButton"), QString("Log in"));
 
         // The system browser: the window waits for the callback, which
-        // comes from the real command, as tavern-login.desktop runs it.
+        // comes from the real command, as local.tavern.Login.desktop runs it.
         site.setNext("styled");
         window.click("primaryButton");
         QTRY_VERIFY_WITH_TIMEOUT(window.item("systemBrowserButton") && window.item("systemBrowserButton")->isVisible(), 30000);

@@ -230,7 +230,7 @@ public:
         if (!site.start() || !dir.isValid())
             qFatal("no fake login site");
         mime = dir.path() + "/xdg-mime";
-        writeFile(mime, "#!/bin/sh\n[ \"$1\" = query ] && echo tavern-login.desktop\nexit 0\n");
+        writeFile(mime, "#!/bin/sh\n[ \"$1\" = query ] && echo local.tavern.Login.desktop\nexit 0\n");
         QFile::setPermissions(mime, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
         for (const char *scheme : {"http", "https", "blizzard-hearthstone", "wtcg"})
             QDesktopServices::setUrlHandler(scheme, this, "open");
@@ -1810,6 +1810,133 @@ private slots:
         QCOMPARE(fixture.backend.calls(), QStringList{"moveFolder"});
     }
 
+    // Task 79: before a move the folder card says in one sentence what stays
+    // where it is because it is not Tavern's (up to three names, then how
+    // many more), and the result says it again.
+    void theMoveSaysWhatStays()
+    {
+        Fixture fixture;
+        QCOMPARE(fixture.backend.apply({{"set", QJsonObject{{"install", "Installed"}, {"login", "LoggedIn"}}}}), QString());
+        QVERIFY(fixture.load());
+        fixture.key(Qt::Key_Comma, Qt::ControlModifier);
+        QTRY_VERIFY(fixture.shown("settingsPage"));
+        QJsonObject target{{"current", "~/games"}, {"purpose", "Move"}, {"candidate", "~/gamez"}, {"kept", QJsonArray{"bliz"}},
+                           {"neededBytes", 0}, {"freeBytes", 980000000000.0}};
+        QCOMPARE(fixture.backend.apply({{"folder", target}}), QString());
+        fixture.settle();
+        reveal(fixture, "moveStays");
+        QCOMPARE(fixture.text("moveStays"), fixture.tr("%1 is not Tavern's and stays in %2.").arg("bliz", "~/games"));
+        QCOMPARE(fixture.text("moveStays"), QString("bliz is not Tavern's and stays in ~/games."));
+        QVERIFY(fixture.shown("moveHereButton"));
+        target.insert("kept", QJsonArray{"bliz", "music", "notes.txt", "photos", "Projects"});
+        QCOMPARE(fixture.backend.apply({{"folder", target}}), QString());
+        fixture.settle();
+        QCOMPARE(fixture.text("moveStays"), QString("bliz, music, notes.txt and 2 more are not Tavern's and stay in ~/games."));
+        // A name that looks like markup is shown as it is.
+        target.insert("kept", QJsonArray{"<b>bold</b>"});
+        QCOMPARE(fixture.backend.apply({{"folder", target}}), QString());
+        fixture.settle();
+        QCOMPARE(fixture.item("moveStays")->property("textFormat").toInt(), int(Qt::PlainText));
+        // Nothing of the person's: no sentence.
+        target.remove("kept");
+        QCOMPARE(fixture.backend.apply({{"folder", target}}), QString());
+        fixture.settle();
+        QVERIFY(!fixture.shown("moveStays"));
+        // The result names what stayed, and where.
+        QCOMPARE(fixture.backend.apply({{"folder", QJsonObject{{"current", "~/gamez"}, {"moved", true}, {"movedKept", QJsonArray{"bliz"}},
+                                                               {"movedFrom", "~/games"}}}}),
+                 QString());
+        fixture.settle();
+        reveal(fixture, "moveDoneStays");
+        QCOMPARE(fixture.text("moveDone"), QString("Moved. Tavern's files are now in ~/gamez."));
+        QCOMPARE(fixture.text("moveDoneStays"), QString("bliz is not Tavern's and stayed in ~/games."));
+        QCOMPARE(fixture.backend.apply({{"folder", QJsonObject{{"current", "~/gamez"}, {"moved", true}}}}), QString());
+        fixture.settle();
+        QCOMPARE(fixture.text("moveDone"), QString("Moved. Everything is now in ~/gamez."));
+        QVERIFY(!fixture.shown("moveDoneStays"));
+    }
+
+    // Task 79: a folder refused as it is, whose new subfolder passed the same
+    // check, offers that subfolder as a button; pressing it looks at it, and
+    // the flow goes on as for any folder (the confirmation stays).
+    void aRefusedFolderOffersTheFolderInside()
+    {
+        Fixture fixture;
+        const QJsonObject refused{{"firstRun", true}, {"candidate", "~/Documents"}, {"finding", "Foreign"},
+                                  {"suggestion", "~/Documents/Tavern"}, {"suggestionPath", "/home/user/Documents/Tavern"},
+                                  {"neededBytes", 13244402431.0}, {"downloadBytes", 802629559.0}, {"freeBytes", 312400000000.0}};
+        QCOMPARE(fixture.backend.apply({{"set", QJsonObject{{"install", "NotInstalled"}}}, {"folder", refused}}), QString());
+        QVERIFY(fixture.load());
+        fixture.settle();
+        QVERIFY(fixture.shown("folderCheckUseSuggestion"));
+        QCOMPARE(fixture.text("folderCheckUseSuggestion"), fixture.tr("Use %1").arg("~/Documents/Tavern"));
+        QVERIFY(!fixture.item("firstRunButton")->isEnabled());
+        QVERIFY(fixture.backend.calls().isEmpty());
+        fixture.click("folderCheckUseSuggestion");
+        QCOMPARE(fixture.backend.calls(), QStringList{"checkFolder"});
+        // No suggestion: no button.
+        QJsonObject plain = refused;
+        plain.remove("suggestion");
+        plain.remove("suggestionPath");
+        QCOMPARE(fixture.backend.apply({{"folder", plain}}), QString());
+        fixture.settle();
+        QVERIFY(!fixture.shown("folderCheckUseSuggestion"));
+        // A move's target, the same way.
+        QCOMPARE(fixture.backend.apply({{"set", QJsonObject{{"install", "Installed"}, {"login", "LoggedIn"}}},
+                                        {"folder", QJsonObject{{"current", "~/games"}, {"purpose", "Move"}, {"candidate", "~/gamez"},
+                                                               {"finding", "NotEmpty"}, {"suggestion", "~/gamez/Tavern"},
+                                                               {"suggestionPath", "/home/user/gamez/Tavern"}}}}),
+                 QString());
+        fixture.settle();
+        fixture.key(Qt::Key_Comma, Qt::ControlModifier);
+        QTRY_VERIFY(fixture.shown("settingsPage"));
+        reveal(fixture, "moveForgetButton");
+        QVERIFY(!fixture.shown("moveHereButton"));
+        QVERIFY(fixture.shown("moveCheckUseSuggestion"));
+        fixture.click("moveCheckUseSuggestion");
+        QCOMPARE(fixture.backend.calls().last(), QString("checkFolder"));
+    }
+
+    // What the button asks for: the suggested folder's full path, for the
+    // same purpose, and only while the folder looked at is refused.
+    void theSuggestionIsLookedAtForTheSamePurpose()
+    {
+        using tavern::app::FolderState;
+        FolderState state;
+        QStringList asked;
+        QList<FolderState::Purpose> purposes;
+        FolderState::Actions actions;
+        actions.check = [&](const QString &path, FolderState::Purpose purpose) {
+            asked << path;
+            purposes << purpose;
+        };
+        state.setActions(actions);
+        FolderState::Check check;
+        check.candidate = "~/gamez";
+        check.candidatePath = "/home/user/gamez";
+        check.finding = FolderState::Finding::NotEmpty;
+        check.suggestion = "~/gamez/Tavern";
+        check.suggestionPath = "/home/user/gamez/Tavern";
+        check.kept = {"bliz"};
+        state.setCheck(check, FolderState::Purpose::Move);
+        QCOMPARE(state.suggestion(), QString("~/gamez/Tavern"));
+        QCOMPARE(state.kept(), QStringList{"bliz"});
+        state.useSuggestion();
+        QCOMPARE(asked, QStringList{"/home/user/gamez/Tavern"});
+        QCOMPARE(purposes, QList<FolderState::Purpose>{FolderState::Purpose::Move});
+        // Looking at another folder forgets the suggestion and what stays.
+        state.setChecking("~/x", "/home/user/x", FolderState::Purpose::Move);
+        QVERIFY(state.suggestion().isEmpty());
+        QVERIFY(state.kept().isEmpty());
+        state.useSuggestion();
+        QCOMPARE(asked.size(), 1);
+        // A folder that may be used offers nothing.
+        check.finding = FolderState::Finding::None;
+        state.setCheck(check, FolderState::Purpose::Choose);
+        state.useSuggestion();
+        QCOMPARE(asked.size(), 1);
+    }
+
     void closeOnLaunchQuitsWhenTheGameIsUp()
     {
         Fixture fixture;
@@ -1937,7 +2064,7 @@ private slots:
         QFETCH(bool, smallest);
         QFETCH(bool, save);
         const QJsonArray states = readJson(sourceRoot + "/tests/app/states.json").value("states").toArray();
-        QCOMPARE(states.size(), 61);
+        QCOMPARE(states.size(), 62);
 
         Fixture fixture(language, accent);
         QVERIFY(fixture.load());
