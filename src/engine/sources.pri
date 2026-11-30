@@ -9,6 +9,7 @@ HEADERS += \
     $$PWD/bltestream.h \
     $$PWD/bpsv.h \
     $$PWD/bytereader.h \
+    $$PWD/programdir.h \
     $$PWD/canceltoken.h \
     $$PWD/cdnurl.h \
     $$PWD/commandline.h \

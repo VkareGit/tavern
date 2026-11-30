@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "installcommands.h"
 
+#include "programdir.h"
+
 #include <QCoreApplication>
 #include <QElapsedTimer>
 #include <QHash>
@@ -315,7 +317,7 @@ std::optional<InstallSettings> commonSettings(const CommandContext &context, con
     settings.region = options.value(QStringLiteral("--region"), QStringLiteral("eu"));
     settings.locale = options.value(QStringLiteral("--locale"), QStringLiteral("enUS"));
     settings.only = options.all(QStringLiteral("--only"));
-    settings.standInsDir = options.value(QStringLiteral("--stand-ins"), QCoreApplication::applicationDirPath() + QLatin1String("/stubs"));
+    settings.standInsDir = options.value(QStringLiteral("--stand-ins"), programDirectory() + QLatin1String("/stubs"));
     settings.network.settings.parallel = 8;
     if (options.has(QStringLiteral("--parallel"))) {
         bool ok = false;

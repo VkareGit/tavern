@@ -183,7 +183,8 @@ int show(const CommandContext &context, const QString &settings)
     const Layout layout = resolve(Overrides{settings, {}, {}, {}, {}, {}});
     QJsonObject json{{QStringLiteral("chosen"), layout.chosen()},
                      {QStringLiteral("source"), sourceName(layout.source)},
-                     {QStringLiteral("settings"), layout.settingsPath}};
+                     {QStringLiteral("settings"), layout.settingsPath},
+                     {QStringLiteral("standIns"), layout.standIns}};
     QString text;
     QTextStream out(&text);
     if (layout.source == Source::Folder) {

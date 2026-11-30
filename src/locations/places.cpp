@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "places.h"
 
+#include "programdir.h"
+
 #include "atomicfile.h"
 
 #include <QCoreApplication>
@@ -82,7 +84,7 @@ Places legacyPlaces()
 
 QString defaultStandIns()
 {
-    return QCoreApplication::applicationDirPath() + QStringLiteral("/stubs");
+    return programDirectory() + QStringLiteral("/stubs");
 }
 
 Places placesIn(const QString &folder)

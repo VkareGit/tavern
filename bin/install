@@ -146,6 +146,11 @@ run() {
         XDG_DATA_HOME="$OUT/check/data" XDG_CACHE_HOME="$OUT/check/cache" "$BIN" "$@"
 }
 run version
+# Started through the /usr/bin link, the program must still find the
+# stand-ins beside the real file.
+found="$(run folder --json | sed -n 's/.*"standIns":"\([^"]*\)".*/\1/p')"
+[ "$found" = "$STUBS" ] || fail "started as usr/bin/tavern, the program looks for stand-ins in '$found', not $STUBS"
+echo "stand-ins: found beside the real program when started through the link"
 run help >"$OUT/check/help.txt"
 echo "$(wc -l <"$OUT/check/help.txt") lines of help; commands: $(sed -n 's/^  \([a-z][a-z]*\)  .*/\1/p' "$OUT/check/help.txt" | tr '\n' ' ')"
 run status --offline --game-dir "$OUT/check/game"
