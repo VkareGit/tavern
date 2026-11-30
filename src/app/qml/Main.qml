@@ -812,6 +812,7 @@ ApplicationWindow {
                 anchors.bottom: footer.top
                 anchors.leftMargin: 48
                 anchors.bottomMargin: 12
+                maximumWidth: parent.width - 48 - 16
                 visible: backend.newerTavernVersion !== "" && !win.folderMissing && !updateNotice.visible
                 version: backend.newerTavernVersion
                 onOpenRelease: backend.openTavernRelease()
@@ -831,6 +832,7 @@ ApplicationWindow {
                 anchors.bottom: footer.top
                 anchors.leftMargin: 48
                 anchors.bottomMargin: 12
+                maximumWidth: parent.width - 48 - 16
                 visible: backend.thisTavern.updateNoticeVisible && !win.firstRun && !win.folderMissing
                 onFinished: Qt.callLater(win.focusPrimary)
             }

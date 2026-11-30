@@ -25,6 +25,8 @@
 #include <QDirIterator>
 #include <QFile>
 #include <QFont>
+#include <QFontDatabase>
+#include <QFontInfo>
 #include <QGuiApplication>
 #include <QImage>
 #include <QJsonArray>
@@ -2442,6 +2444,12 @@ private slots:
         QTest::newRow("pl dark") << "pl" << "#7a1020" << "pl-dark" << false << true;
         QTest::newRow("pl smallest") << "pl" << QString() << "pl-smallest" << true
                                      << qEnvironmentVariableIsSet("TAVERN_APP_SMALLEST_SHOTS");
+        // The same in the other of the two common default fonts: a system
+        // shows the window in Liberation Sans or in the wider DejaVu Sans
+        // (Debian's, Ubuntu's, and Arch's when both are installed, as in the
+        // check workflow), and the narrowest window must hold either.
+        QTest::newRow("pl smallest, other font") << "pl" << QString() << "pl-smallest-other-font" << true
+                                                 << qEnvironmentVariableIsSet("TAVERN_APP_SMALLEST_SHOTS");
     }
 
     void layoutOfEveryState()
@@ -2452,10 +2460,23 @@ private slots:
         QFETCH(bool, smallest);
         QFETCH(bool, save);
         const QJsonArray states = readJson(sourceRoot + "/tests/app/states.json").value("states").toArray();
-        QCOMPARE(states.size(), 87);
+        QCOMPARE(states.size(), 88);
 
         Fixture fixture(language, accent);
         QVERIFY(fixture.load());
+        // The window's font reaches every control and popup in it (the
+        // application's font does not reach the controls' style).
+        QFont font = fixture.window->property("font").value<QFont>();
+        const QString shown = QFontInfo(font).family();
+        if (tag.endsWith("-other-font")) {
+            const QString other = shown == QLatin1String("DejaVu Sans") ? QStringLiteral("Liberation Sans") : QStringLiteral("DejaVu Sans");
+            if (!QFontDatabase::hasFamily(other))
+                QSKIP(qPrintable(QStringLiteral("%1 is not installed here (the window shows %2)").arg(other, shown)));
+            font.setFamilies({other});
+            fixture.window->setProperty("font", font);
+            QCOMPARE(QFontInfo(fixture.window->property("font").value<QFont>()).family(), other);
+        }
+        qInfo().noquote() << "font:" << QFontInfo(fixture.window->property("font").value<QFont>()).family();
         QCOMPARE(fixture.theme->accent(), accent.isEmpty() ? QString("#FFD60A") : accent);
         if (smallest) {
             fixture.window->resize(fixture.window->minimumSize());
