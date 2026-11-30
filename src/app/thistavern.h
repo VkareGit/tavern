@@ -4,8 +4,10 @@
 // What the window knows of how this Tavern is installed, and the offers
 // that follow (src/selfinstall/selfinstall.h does the work):
 //
-//  - a package (or a build of the sources): nothing to offer, the system's
-//    package manager installs and removes it;
+//  - a package: nothing to offer, the system's package manager installs
+//    and removes it;
+//  - a build of the sources, run from anywhere but /usr: nothing to offer
+//    either, it is not installed at all;
 //  - the copy installed from an AppImage: Settings offers to remove it;
 //  - another AppImage file (downloaded and run): on the first run a step
 //    before the folder choice offers to install it; when an older copy is
@@ -21,7 +23,9 @@
 #include <QObject>
 #include <QString>
 #include <QStringList>
+#include <QTimer>
 
+#include <chrono>
 #include <functional>
 
 namespace tavern::app {
@@ -37,6 +41,11 @@ class ThisTavern : public QObject {
     Q_PROPERTY(QString installedPath READ installedPath NOTIFY changed)
     Q_PROPERTY(QString installedVersion READ installedVersion NOTIFY changed)
     Q_PROPERTY(Offer offer READ offer NOTIFY changed)
+    // Whether the facts are known: false from expectFacts() until they
+    // arrive or the wait's bound passes, so the first run shows neither the
+    // install step nor the folder choice before it is clear which comes
+    // first, and never keeps anyone out for longer than the bound.
+    Q_PROPERTY(bool known READ known NOTIFY changed)
     // The first run's step: an offer not answered yet.
     Q_PROPERTY(bool stepVisible READ stepVisible NOTIFY changed)
     // The line at the foot of the main page: an update not answered yet.
@@ -56,7 +65,7 @@ class ThisTavern : public QObject {
     Q_PROPERTY(bool canRemove READ canRemove NOTIFY changed)
 
 public:
-    enum class Kind { Package, InstalledCopy, File };
+    enum class Kind { Package, Source, InstalledCopy, File };
     Q_ENUM(Kind)
     enum class Offer { None, Install, Update };
     Q_ENUM(Offer)
@@ -93,6 +102,7 @@ public:
     QString installedPath() const { return m_facts.installedPath; }
     QString installedVersion() const { return m_facts.installedVersion; }
     Offer offer() const { return m_facts.offer; }
+    bool known() const { return m_known; }
     bool stepVisible() const;
     bool updateNoticeVisible() const;
     Stage stage() const { return m_stage; }
@@ -114,7 +124,10 @@ public:
     // Leaves a finished or failed state.
     Q_INVOKABLE void dismiss();
 
-    // The backend's side.
+    // The backend's side. expectFacts: the facts are being looked for; the
+    // window waits for them at most `bound`, then goes on as if nothing
+    // were offered (an answer that comes later still counts).
+    void expectFacts(std::chrono::milliseconds bound);
     void setFacts(const Facts &facts);
     void setCanRemove(bool can);
     // The work itself: called with the work to do; the backend calls
@@ -133,6 +146,8 @@ private:
     void start(Work work);
 
     Facts m_facts;
+    bool m_known = true;
+    QTimer m_bound;
     Stage m_stage = Stage::Idle;
     Work m_work = Work::Installing;
     QString m_failureDetail;

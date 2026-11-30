@@ -19,6 +19,7 @@
 #include <fcntl.h>
 #include <stdio.h>
 #include <sys/stat.h>
+#include <sys/statfs.h>
 #include <unistd.h>
 
 Q_LOGGING_CATEGORY(lcEntry, "tavern.login.entry")
@@ -275,6 +276,30 @@ QString runningAppImage()
     if (image.isEmpty() && qEnvironmentVariableIsSet("APPIMAGE"))
         qCInfo(lcEntry).noquote() << "not treated as running from an AppImage:" << why;
     return image;
+}
+
+std::optional<bool> onFuse(const QString &path)
+{
+    struct statfs where{};
+    if (path.isEmpty() || ::statfs(QFile::encodeName(path).constData(), &where) != 0)
+        return std::nullopt;
+    // FUSE_SUPER_MAGIC (linux/magic.h).
+    return where.f_type == 0x65735546;
+}
+
+bool extractedAndRunFrom(const QString &image, const QString &appDir, bool variableSet, std::optional<bool> appDirOnFuse)
+{
+    if (image.isEmpty())
+        return false;
+    if (appDirOnFuse)
+        return !*appDirOnFuse;
+    return variableSet || QFileInfo(QDir::cleanPath(appDir)).fileName().startsWith(QLatin1String("appimage_extracted_"));
+}
+
+bool runningExtractedAndRun()
+{
+    const QString appDir = qEnvironmentVariable("APPDIR");
+    return extractedAndRunFrom(runningAppImage(), appDir, qEnvironmentVariableIsSet("APPIMAGE_EXTRACT_AND_RUN"), onFuse(appDir));
 }
 
 QString installedAppImagePath(const QString &home)

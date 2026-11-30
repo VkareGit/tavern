@@ -53,7 +53,7 @@ Item {
         case ThisTavern.Working:
             return qsTr("This takes a few seconds.")
         case ThisTavern.Done:
-            return qsTr("You find Tavern among your applications from now on. It is kept in %1, so you can delete the file you downloaded.")
+            return qsTr("From now on you will find Tavern among your applications. It is kept in %1, so you can delete the file you downloaded.")
                     .arg(self.installedPath)
         case ThisTavern.Failed:
             return qsTr("Nothing else was changed. You can try again, or just run Tavern from this file.")
@@ -111,7 +111,7 @@ Item {
             Layout.topMargin: 8
             visible: step.self.stage === ThisTavern.Idle && step.self.packageToo && !step.updating
             horizontalAlignment: Text.AlignLeft
-            text: qsTr("Tavern from your system's packages is installed too. Your applications then start this one instead, until you remove it again.")
+            text: qsTr("Tavern is also installed from your system's packages. Once this one is installed, your applications start it instead, until you remove it.")
             color: Ink.muted
             font.pixelSize: 13
             lineHeight: 1.1

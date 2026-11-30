@@ -20,6 +20,7 @@
 
 #include <csignal>
 #include <fcntl.h>
+#include <poll.h>
 #include <sched.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
@@ -347,17 +348,38 @@ void TestStore::crashMidWriteLeavesNothing()
 // A child stores objects as fast as it can (streamed writes of random
 // sizes, and whole puts) and is killed with SIGKILL after a random time, 25
 // times over. After each kill the store opens, and every object in it
-// proves itself again: nothing half written ever has an object's name.
+// proves itself again: nothing half written ever has an object's name, and
+// no object the child had finished storing is lost.
+//
+// The child says through a pipe each time an object is stored, and the
+// random time starts only after its first one: under load (the sanitizer
+// stage beside compilers) the child may get no processor time at all
+// within a fixed 5 to 60 ms, and a kill before its first object proves
+// nothing about writes. Measured (own measurement, 300 runs of the
+// sanitizer build, eight at a time beside a sanitizer build compiling,
+// load average 13 to 14 on 22 threads): with a fixed time from the fork,
+// 18 runs stored 25 objects or fewer in all 25 rounds (as few as 3) and
+// failed that count, none for a lost or half-written object; with this
+// wait, 300 of 300 passed, 66 to 290 objects.
 void TestStore::killedAtRandomMoments()
 {
     QRandomGenerator random(23);
     qint64 objects = 0;
+    qint64 reported = 0;
     qint64 leftovers = 0;
     for (int round = 0; round < 25; ++round) {
         const quint32 seed = random.generate();
+        int stored[2];
+        QCOMPARE(::pipe2(stored, O_CLOEXEC), 0);
         const pid_t child = ::fork();
         QVERIFY(child >= 0);
         if (child == 0) {
+            ::close(stored[0]);
+            const auto tell = [&] {
+                const char one = 1;
+                if (::write(stored[1], &one, 1) != 1)
+                    ::_exit(4);
+            };
             auto store = ObjectStore::open(root());
             if (!store)
                 ::_exit(2);
@@ -365,7 +387,8 @@ void TestStore::killedAtRandomMoments()
             for (int n = 0;; ++n) {
                 const QByteArray content = randomBytes(qsizetype(generator.bounded(1, 400000)), generator.generate());
                 if (n % 2 == 0) {
-                    (void)store->put(StoreArea::Content, md5Of(content), content);
+                    if (store->put(StoreArea::Content, md5Of(content), content))
+                        tell();
                     continue;
                 }
                 auto writer = store->beginContent(md5Of(content), quint64(content.size()));
@@ -373,14 +396,28 @@ void TestStore::killedAtRandomMoments()
                     ::_exit(3);
                 for (qsizetype at = 0; at < content.size(); at += 4096)
                     (void)(*writer)->write(QByteArrayView(content).sliced(at, std::min<qsizetype>(4096, content.size() - at)));
-                (void)(*writer)->commit();
+                if ((*writer)->commit())
+                    tell();
             }
         }
-        ::usleep(useconds_t(1000 * random.bounded(5, 60)));
+        ::close(stored[1]);
+        const auto closeRead = qScopeGuard([&] { ::close(stored[0]); });
+        // The first object; a minute is far beyond any load measured.
+        char byte = 0;
+        pollfd first{stored[0], POLLIN, 0};
+        const bool started = ::poll(&first, 1, 60000) == 1 && ::read(stored[0], &byte, 1) == 1;
+        if (started) {
+            ++reported;
+            ::usleep(useconds_t(1000 * random.bounded(5, 60)));
+        }
         ::kill(child, SIGKILL);
         int status = 0;
         QCOMPARE(::waitpid(child, &status, 0), child);
+        QVERIFY2(started, "the child stored nothing within a minute");
         QVERIFY(WIFSIGNALED(status));
+        char buffer[256];
+        for (ssize_t got; (got = ::read(stored[0], buffer, sizeof buffer)) > 0;)
+            reported += got;
         leftovers += filesUnder(root() + QStringLiteral("/tmp"));
 
         auto store = ObjectStore::open(root());
@@ -390,10 +427,13 @@ void TestStore::killedAtRandomMoments()
         VERIFY_OK(verified);
         QVERIFY2(verified->removed.isEmpty(), qPrintable(verified->removed.join(u' ')));
         objects = verified->checked;
+        // Stored and said so: still there. (One more may have been stored
+        // in the moment between its rename and its word.)
+        QVERIFY2(objects >= reported, qPrintable(QStringLiteral("%1 objects in the store, %2 stored").arg(objects).arg(reported)));
+        QVERIFY(objects <= reported + round + 1);
     }
     qInfo("25 kills: %lld objects stored and proven, %lld half-written files found in tmp/ and cleared",
           static_cast<long long>(objects), static_cast<long long>(leftovers));
-    QVERIFY(objects > 25);
 }
 
 void TestStore::pruneKeepsOnlyTheNamedBuild()

@@ -102,8 +102,12 @@ LaunchResult<PreparedLaunch> prepareGame(const LaunchSpec &spec);
 // The same; true when options.txt changed.
 LaunchResult<bool> prepareLaunch(const LaunchSpec &spec);
 
-// The default home root: ${XDG_DATA_HOME:-~/.local/share}/tavern/game-home,
-// inside Tavern's own data, never the user's home itself.
+// ${XDG_DATA_HOME:-~/.local/share}/tavern/game-home: the game's home in
+// the folder earlier versions of Tavern used (locations::legacyPlaces),
+// never the user's home itself. Only `tavern launch` without --home takes
+// it (launchcommands.h); the window uses the game-home of the Tavern folder
+// (locations::placesIn), so a game directory in a Tavern folder is launched
+// from the command line with --home <Tavern folder>/game-home.
 QString defaultGameHomeRoot();
 
 } // namespace tavern::launch

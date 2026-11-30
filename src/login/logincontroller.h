@@ -184,12 +184,13 @@ public:
         QString xdgMime = QStringLiteral("xdg-mime");
         // The AppImage the login comes back through (empty: none; the
         // installed copy when there is one, loginAppImage), whether it was
-        // started without FUSE (APPIMAGE_EXTRACT_AND_RUN=1, which the
-        // entry's Exec then sets too), the data directory its login entry
+        // started without FUSE (runningExtractedAndRun: the variable or the
+        // option; the entry's Exec then sets the variable), the data
+        // directory its login entry
         // is written to, and the bus told to read its services again
         // (empty: the session bus). See appimageentry.h.
         QString appImage = loginAppImage();
-        bool appImageExtractAndRun = qEnvironmentVariable("APPIMAGE_EXTRACT_AND_RUN") == QLatin1String("1");
+        bool appImageExtractAndRun = runningExtractedAndRun();
         QString dataHome = userDataHome();
         QStringList dataDirs = systemDataDirs();
         QString busAddress;

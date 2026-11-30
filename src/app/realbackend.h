@@ -173,6 +173,11 @@ public:
         bool selfInstall = false;
         std::optional<selfinstall::Places> selfInstallPlaces;
         std::optional<selfinstall::Running> selfInstallRunning;
+        // How long the first run waits, from begin(), for that answer before
+        // it shows the folder choice anyway (ThisTavern::expectFacts). The
+        // answer follows the settings and reads a few small files; a slow
+        // disk or a busy file thread must still not keep anyone out.
+        std::chrono::milliseconds selfInstallWait{2500};
 
         static net::Settings quickCheck();
     };

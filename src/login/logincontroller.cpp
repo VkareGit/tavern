@@ -31,7 +31,7 @@ constexpr int chromiumAborted = -3;
 // catalog src/login/i18n/pl.json has every one (tests/login checks).
 const char *const idleLoggedIn = "You are logged in to Battle.net.";
 const char *const idleLoggedOut = "Log in with your Battle.net account to play.";
-const char *const idleNoProfile = "Tavern does not know where to save the login yet: choose the folder for the game first.";
+const char *const idleNoProfile = "Tavern does not know where to save the login yet: choose the Tavern folder first.";
 const char *const browsing = "Log in on the Battle.net page below.";
 const char *const waiting = "Finish the login in your browser. Tavern is waiting for it to come back.";
 const char *const loggedInNow = "You are logged in. Tavern saved the login for the game.";
@@ -49,9 +49,9 @@ const char *const badCallback = "Battle.net came back without a usable login. Tr
 const char *const unexpectedCallback =
     "Battle.net came back in a form Tavern does not know, so nothing was saved. Try again.";
 const char *const saveFailed =
-    "The login could not be saved in the game's folder. Check that you may write there, then try again.";
+    "The login could not be saved in your Tavern folder. Check that you may write there, then try again.";
 const char *const logoutFailed =
-    "Tavern could not remove the saved login. Check that you may write to the game's folder.";
+    "Tavern could not remove the saved login. Check that you may write to your Tavern folder.";
 const char *const browserUnavailable = "No web browser could be opened. Log in here in Tavern instead.";
 const char *const channelUnavailable =
     "Tavern cannot wait for the browser: another Tavern window is already waiting for a login.";

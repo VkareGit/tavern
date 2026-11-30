@@ -81,7 +81,7 @@ inline constexpr char loginDesktopId[] = "local.tavern.Login.desktop";
 inline constexpr char loginObjectPath[] = "/local/tavern/Login";
 inline constexpr char applicationInterface[] = "org.freedesktop.Application";
 // The entry's ID before D-Bus activation, which a person's mimeapps.list may still
-// name after an upgrade (README, "Logging in").
+// name after an upgrade (docs/login.md).
 inline constexpr char earlierLoginDesktopId[] = "tavern-login.desktop";
 
 // $XDG_RUNTIME_DIR/tavern-login-callback, or empty when the session has no

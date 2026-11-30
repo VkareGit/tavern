@@ -52,7 +52,9 @@
 //            how this Tavern is installed (thistavern.h), every field not
 //            given at its default (a package, nothing offered or running);
 //            with "finish": true or false instead, the running install or
-//            removal ends that way, with the facts given
+//            removal ends that way, with the facts given; {"expect": ms}
+//            alone: the facts are being looked for, and the window waits
+//            for them at most ms milliseconds (ThisTavern::expectFacts)
 //   "tavernRelease": {"checks": true, "newer": "0.2.0"}
 //            what the window knows of a newer Tavern: whether this one looks
 //            (false: an installed package) and the version to offer ("" or

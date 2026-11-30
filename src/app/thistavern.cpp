@@ -4,7 +4,21 @@
 
 namespace tavern::app {
 
-ThisTavern::ThisTavern(QObject *parent) : QObject(parent) {}
+ThisTavern::ThisTavern(QObject *parent) : QObject(parent)
+{
+    m_bound.setSingleShot(true);
+    connect(&m_bound, &QTimer::timeout, this, [this] {
+        m_known = true;
+        emit changed();
+    });
+}
+
+void ThisTavern::expectFacts(std::chrono::milliseconds bound)
+{
+    m_known = false;
+    m_bound.start(bound);
+    emit changed();
+}
 
 bool ThisTavern::stepVisible() const
 {
@@ -37,7 +51,7 @@ void ThisTavern::install()
 
 void ThisTavern::remove(bool withGame)
 {
-    if (m_stage == Stage::Working || m_facts.kind == Kind::Package || !installed() || !m_canRemove)
+    if (m_stage == Stage::Working || m_facts.kind == Kind::Package || m_facts.kind == Kind::Source || !installed() || !m_canRemove)
         return;
     start(withGame ? Work::RemovingWithGame : Work::Removing);
 }
@@ -66,9 +80,11 @@ void ThisTavern::dismiss()
 
 void ThisTavern::setFacts(const Facts &facts)
 {
-    if (facts == m_facts)
+    m_bound.stop();
+    if (facts == m_facts && m_known)
         return;
     m_facts = facts;
+    m_known = true;
     emit changed();
 }
 

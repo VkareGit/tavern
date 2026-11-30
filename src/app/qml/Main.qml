@@ -179,7 +179,7 @@ ApplicationWindow {
         }
         switch (backend.loginState) {
         case Backend.LoggedOut: return qsTr("Hearthstone is installed. Log in with your Battle.net account to start playing.")
-        case Backend.LoggingIn: return qsTr("Finish logging in in the Battle.net window.")
+        case Backend.LoggingIn: return qsTr("Finish logging in on the Battle.net page.")
         }
         return qsTr("Everything is set. Have a good game!")
     }
@@ -327,7 +327,7 @@ ApplicationWindow {
 
     function quitBody() {
         if (backend.folder.moving)
-            return qsTr("Tavern is moving the game's folder. Quitting stops the move; everything stays in the old folder.")
+            return qsTr("Tavern is moving the Tavern folder. Quitting stops the move; everything stays in the old folder.")
         if (backend.gameState === Backend.Starting || backend.gameState === Backend.Running)
             return qsTr("Hearthstone is still running.")
         if (backend.installState === Backend.Verifying)

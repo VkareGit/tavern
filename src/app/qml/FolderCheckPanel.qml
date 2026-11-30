@@ -44,7 +44,7 @@ Rectangle {
     function sentence() {
         switch (refused ? finding : warning) {
         case FolderState.NotAbsolute: return qsTr("Choose a folder with the button, or give its full path.")
-        case FolderState.Root: return qsTr("That is the top of the whole system. Choose a folder of your own, inside your home folder.")
+        case FolderState.Root: return qsTr("That is the top folder of the whole system. Choose a folder of your own, inside your home folder.")
         case FolderState.Home: return qsTr("That is your home folder itself. Choose a folder inside it.")
         case FolderState.ContainsHome: return qsTr("That folder holds your home folder. Choose a folder inside your home folder instead.")
         case FolderState.ThroughLink: return qsTr("This folder is really at %1 and is reached through a shortcut. Use that place instead, so you always know where the game is.").arg(realPath)

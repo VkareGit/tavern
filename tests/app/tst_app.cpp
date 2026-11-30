@@ -7,6 +7,7 @@
 // this); with TAVERN_APP_SCALE=2 the window renders at scale 2.
 
 #include "backend.h"
+#include "callouts.h"
 #include "fakebackend.h"
 #include "fakesite.h"
 #include "gameprofile.h"
@@ -367,6 +368,52 @@ struct ContrastResult {
     double required = 0;
 };
 
+// Whether nothing shown is half way through a transition: every popup in
+// the window (dialogs, the shortcut list, tooltips) has finished coming in
+// or going, so its item is at full opacity and scale. The Material style
+// fades a tooltip in and out over 500 ms (its ToolTip.qml) and grows a
+// popup from 0.9; a picture or a contrast measurement taken in between
+// reads colours no one sees for long (a tooltip caught half faded measured
+// 1.38:1). Popups are the window's only transitions that outlast
+// Fixture::settle().
+// What is still moving, for the message; empty when the window is at rest.
+QString unrest(QQuickWindow *window)
+{
+    QStringList moving;
+    QList<QQuickItem *> pending{window->contentItem()};
+    while (!pending.isEmpty()) {
+        QQuickItem *item = pending.takeLast();
+        if (!item->isVisible())
+            continue;
+        // Within a thousandth: an enter transition may end a hair short
+        // (measured: a dialog left at scale 0.99999999999980593).
+        if (item->inherits("QQuickPopupItem") && (item->opacity() < 0.999 || std::abs(item->scale() - 1) > 0.001)) {
+            QStringList texts;
+            for (QQuickItem *inner : item->childItems())
+                for (QQuickItem *leaf : inner->childItems())
+                    if (!leaf->property("text").toString().isEmpty())
+                        texts << leaf->property("text").toString();
+            moving << QString("a popup at opacity %1, scale %2 (%3)")
+                          .arg(QString::number(item->opacity(), 'g', 17), QString::number(item->scale(), 'g', 17), texts.join(", "));
+        }
+        pending.append(item->childItems());
+    }
+    return moving.join("; ");
+}
+bool atRest(QQuickWindow *window)
+{
+    return unrest(window).isEmpty();
+}
+
+// The pointer off the window, so no control is hovered and no tooltip
+// waits for its delay: Qt Quick hovers again whatever moves under a pointer
+// that stays still (a page opening, a scroll), and the next state's layout
+// would put some control there.
+void parkPointer(QQuickWindow *window)
+{
+    QTest::mouseMove(window, QPoint(-50, -50));
+}
+
 // The contrast of every visible text against what is really drawn behind
 // it, read from the rendered window: the texts are hidden, the window is
 // grabbed, and each text's colour is compared with every pixel under its
@@ -377,6 +424,9 @@ struct ContrastResult {
 // on purpose).
 QList<ContrastResult> measureContrast(QQuickWindow *window)
 {
+    // Never mid-fade (atRest); a window that does not come to rest is
+    // measured as it is, and the caller's own check names it.
+    [[maybe_unused]] const bool rested = QTest::qWaitFor([window] { return atRest(window); }, 3000);
     QList<QQuickItem *> texts;
     bool popup = false;
     for (QQuickItem *item : drawnItems(window)) {
@@ -2419,7 +2469,9 @@ private slots:
             const QString name = state.value("name").toString();
             const QString where = tag + "-" + name;
 
-            // Each state starts from the defaults, on the main page.
+            // Each state starts from the defaults, on the main page, with
+            // nothing hovered.
+            parkPointer(fixture.window);
             fixture.backend.dismissError();
             fixture.settings().load({}, FakeBackend::gameLocales());
             QCOMPARE(fixture.backend.apply({{"settings", QJsonObject{{"failWrites", ""}}}}), QString());
@@ -2485,8 +2537,10 @@ private slots:
                 field->setProperty("text", edit.value("text").toString());
                 QMetaObject::invokeMethod(field, "editingFinished");
             }
-            if (state.contains("click"))
+            if (state.contains("click")) {
                 fixture.click(qPrintable(state.value("click").toString()));
+                parkPointer(fixture.window);
+            }
             if (state.contains("focus")) {
                 QQuickItem *focused = fixture.item(qPrintable(state.value("focus").toString()));
                 QVERIFY2(focused, qPrintable(where));
@@ -2516,6 +2570,13 @@ private slots:
             if (!popup.isEmpty())
                 QTRY_VERIFY(fixture.popupOpen(popupName));
             fixture.settle();
+            // The picture and the measurements only of a window at rest,
+            // and with no popup the state did not open (a tooltip left from
+            // the state before, or of a control that came under the pointer).
+            QTRY_VERIFY2_WITH_TIMEOUT(atRest(fixture.window), qPrintable(where + ": still moving: " + unrest(fixture.window)), 3000);
+            if (popup.isEmpty() && !state.contains("focus") && !state.contains("click"))
+                for (QQuickItem *item : drawnItems(fixture.window))
+                    QVERIFY2(!item->inherits("QQuickPopupItem"), qPrintable(where + ": a popup no one opened is shown"));
             // Saved first, so a failing check below can be looked at.
             if (save)
                 saveShot(fixture, where);
@@ -2728,6 +2789,136 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(quit.count(), 1, 8000);
     }
 
+    // The first run's first page is the right one: while the check of how
+    // this Tavern is installed is out, neither the folder choice nor the
+    // install step shows (watched at every frame and every millisecond);
+    // a slow answer brings the offer, and a check that never answers lets
+    // the folder choice show once the wait's bound has passed.
+    void firstRunWaitsForTheInstallOffer_data()
+    {
+        QTest::addColumn<int>("answerAfter");
+        QTest::addColumn<int>("bound");
+        QTest::newRow("slow answer") << 1200 << 4000;
+        // Longer than the window takes to start, so the wait is seen.
+        QTest::newRow("no answer") << -1 << 2500;
+    }
+    void firstRunWaitsForTheInstallOffer()
+    {
+        QFETCH(int, answerAfter);
+        QFETCH(int, bound);
+        Fixture fixture;
+        const QJsonObject downloaded{{"kind", "File"}, {"version", "0.2.0"},
+                                     {"runningPath", "~/Downloads/Tavern-0.2.0-x86_64.AppImage"}, {"offer", "Install"}};
+        QJsonArray start;
+        if (answerAfter >= 0)
+            start.append(QJsonObject{{"after", answerAfter}, {"thisTavern", downloaded}});
+        QCOMPARE(fixture.backend.load(QJsonObject{{"start", start}}), QString());
+        // From before the wait starts, so no time measured is longer than
+        // the time that really passed.
+        QElapsedTimer since;
+        since.start();
+        QCOMPARE(fixture.backend.apply({{"folder", QJsonObject{{"firstRun", true}, {"candidate", "~/Games/Tavern"}, {"freeBytes", 312400000000.0}}},
+                                        {"thisTavern", QJsonObject{{"expect", bound}}}}),
+                 QString());
+        QVERIFY(fixture.load());
+        fixture.backend.begin();
+
+        qint64 folderAt = -1;
+        qint64 stepAt = -1;
+        bool waitingShown = false;
+        const auto look = [&] {
+            if (folderAt < 0 && fixture.shown("folderCard"))
+                folderAt = since.elapsed();
+            if (stepAt < 0 && fixture.shown("installStep"))
+                stepAt = since.elapsed();
+            waitingShown = waitingShown || fixture.shown("firstRunWaiting");
+        };
+        const QMetaObject::Connection frames = QObject::connect(fixture.window, &QQuickWindow::afterAnimating, fixture.window, look);
+        QTimer often;
+        QObject::connect(&often, &QTimer::timeout, look);
+        often.start(1);
+        QTRY_VERIFY_WITH_TIMEOUT(answerAfter >= 0 ? stepAt >= 0 : folderAt >= 0, bound + 3000);
+        fixture.settle();
+        look();
+        QObject::disconnect(frames);
+        often.stop();
+        if (answerAfter >= 0) {
+            QVERIFY2(folderAt < 0, qPrintable(QString("the folder choice showed at %1 ms, before the offer").arg(folderAt)));
+            QVERIFY2(stepAt >= answerAfter, qPrintable(QString("the step showed at %1 ms").arg(stepAt)));
+            QVERIFY(waitingShown);
+            QTRY_VERIFY(fixture.focused("installStepInstall"));
+        } else {
+            // The bound is a coarse timer, which may fire up to 5% early
+            // (Qt::CoarseTimer, https://doc.qt.io/qt-6/qt.html#TimerType-enum).
+            QVERIFY2(folderAt >= bound * 95 / 100,
+                     qPrintable(QString("the folder choice showed at %1 ms, before the %2 ms bound").arg(folderAt).arg(bound)));
+            QVERIFY(stepAt < 0);
+            QVERIFY(!fixture.shown("firstRunWaiting"));
+        }
+    }
+
+    void realLoginPicture()
+    {
+        // Run by bin/readme-screenshots --online, in a throwaway HOME: the
+        // README's picture of the login view with Battle.net's own page, as
+        // `tavern open` loads it (the login library's own address, no test
+        // site). The system browser and xdg-mime are the recorders of the
+        // other pictures. Nothing is typed, clicked or sent in the page.
+        if (qEnvironmentVariable("TAVERN_APP_REAL_LOGIN") != "1")
+            QSKIP("only with TAVERN_APP_REAL_LOGIN=1 (bin/readme-screenshots --online)");
+        QJsonObject set;
+        for (const QJsonValue value : readJson(sourceRoot + "/tests/app/states.json").value("states").toArray())
+            if (value.toObject().value("name").toString() == "login-page")
+                set = value.toObject().value("set").toObject();
+        QVERIFY(!set.isEmpty());
+        Fixture fixture;
+        QVERIFY(fixture.load());
+        QCOMPARE(fixture.backend.apply({{"set", set}, {"folder", QJsonObject()}}), QString());
+        LoginSite &site = loginSite();
+        tavern::login::BridgeOptions options;
+        options.callbackSocketPath = site.dir.path() + "/login.socket";
+        options.xdgMime = site.mime;
+        auto provider = std::make_unique<tavern::app::WebLogin>(loginLibrary->bridge(), options);
+        provider->setProfile(site.profile());
+        fixture.backend.setLoginProvider(std::move(provider));
+        parkPointer(fixture.window);
+        QVERIFY(fixture.backend.run(Backend::Action::LogIn));
+        QTRY_VERIFY(fixture.shown("loginView"));
+        QTRY_VERIFY_WITH_TIMEOUT(fixture.item("loginWebView") && fixture.item("loginWebView")->property("shownOnce").toBool(),
+                                 60000);
+        QObject *controller = fixture.backend.loginController();
+        QVERIFY(loginStateIs(fixture, "Browsing"));
+
+        // At rest: the page's scripts have drawn the form and nothing moves
+        // but a text cursor (a few pixels) over three grabs a second apart.
+        QQuickItem *web = fixture.item("loginWebView");
+        QImage before;
+        int still = 0;
+        int seconds = 0;
+        for (; still < 3; ++seconds) {
+            QVERIFY2(seconds < 60, "the login page did not come to rest within a minute");
+            QTest::qWait(1000);
+            const QImage frame = grabWholeFrame(fixture.window).copy(sceneBox(web).toAlignedRect());
+            int changed = 0;
+            if (frame.size() == before.size())
+                for (int y = 0; y < frame.height(); ++y)
+                    for (int x = 0; x < frame.width(); ++x)
+                        changed += frame.pixel(x, y) != before.pixel(x, y);
+            still = frame.size() == before.size() && changed < 400 ? still + 1 : 0;
+            before = frame;
+        }
+        const QString host = controller->property("currentHost").toString();
+        qInfo().noquote() << "real login page:" << host << "title:" << web->property("title").toString()
+                          << "language:" << web->property("profile").value<QObject *>()->property("httpAcceptLanguage").toString()
+                          << "at rest after" << seconds << "s";
+        QVERIFY2(host.endsWith(".battle.net"), qPrintable(host));
+        QVERIFY(controller->property("currentSecure").toBool());
+        QCOMPARE(controller->property("notice").toInt(), 0);
+        QVERIFY(loginStateIs(fixture, "Browsing"));
+        QTRY_VERIFY2_WITH_TIMEOUT(atRest(fixture.window), qPrintable(unrest(fixture.window)), 3000);
+        saveShot(fixture, "en-default-login-page");
+    }
+
     void sharpAtScaleTwo()
     {
         // Run by tests/app/run with TAVERN_APP_SCALE=2: the whole window,
@@ -2785,6 +2976,9 @@ private:
         const QImage image = grabWholeFrame(fixture.window);
         QVERIFY2(!image.isNull(), qPrintable(name));
         QVERIFY2(image.save(directory + "/" + name + ".png"), qPrintable(name));
+        // The README's marked pictures of this state, when asked for.
+        const QString callouts = tavern::test::drawCallouts(fixture.window, image, name, fixture.theme->accent(), directory);
+        QVERIFY2(callouts.isEmpty(), qPrintable(callouts));
     }
 };
 

@@ -10,10 +10,16 @@ import Tavern
 // much is free there; the folder picker chooses another; one button goes
 // on. An install found from before is offered to keep, so nothing is
 // downloaded twice. Every decision is the backend's (folderstate.h).
+// Until it is known whether a downloaded Tavern offers to install itself
+// first (thistavern.h known, which waits a bounded time), only the header
+// and a quiet line show, so the folder choice never flashes up before
+// the offer.
 Item {
     id: page
     objectName: "firstRunPage"
     readonly property var folder: backend.folder
+    readonly property bool waiting: !backend.thisTavern.known
+    property bool installStepSeen: false
     // "Choose another folder" on the offer to keep an earlier install.
     property bool choosingOther: false
     readonly property bool keeping: folder.found && !choosingOther && !folder.moving
@@ -26,6 +32,8 @@ Item {
 
     // What the main button does; Enter presses it too.
     function goOn() {
+        if (waiting)
+            return
         if (installStep.visible)
             return installStep.goOn()
         if (folder.moving)
@@ -48,12 +56,16 @@ Item {
         target: page.folder
         function onChanged() { Qt.callLater(page.focusPrimary) }
     }
+    onWaitingChanged: if (!waiting) Qt.callLater(focusPrimary)
 
     function headline() {
         if (folder.moving)
             return qsTr("Moving Hearthstone")
         if (keeping)
             return qsTr("Hearthstone is already here")
+        // The install step before it said the welcome already.
+        if (installStepSeen)
+            return qsTr("Choose the Tavern folder")
         return qsTr("Welcome to Tavern")
     }
     function detail() {
@@ -63,7 +75,7 @@ Item {
             return qsTr("Tavern found the game you installed before. It keeps using it where it is, so nothing is downloaded again.")
         if (folder.found)
             return qsTr("Tavern moves the game you have to the folder you choose here, so nothing is downloaded again.")
-        return qsTr("First, choose where Tavern keeps Hearthstone. The game and everything Tavern downloads for it stay together in this one folder.")
+        return qsTr("Choose where Tavern keeps Hearthstone. The game and everything Tavern downloads for it stay together in this one folder.")
     }
     function spaceLine() {
         // A refused folder's room is beside the point; the panel says why
@@ -117,13 +129,37 @@ Item {
         anchors.right: parent.right
         anchors.top: header.bottom
         anchors.bottom: parent.bottom
-        visible: backend.thisTavern.stepVisible
-        onVisibleChanged: if (!visible) Qt.callLater(page.focusPrimary)
+        visible: backend.thisTavern.stepVisible && !page.waiting
+        onVisibleChanged: {
+            if (visible)
+                page.installStepSeen = true
+            else
+                Qt.callLater(page.focusPrimary)
+        }
+    }
+
+    // While the answer is awaited: a line only if the wait is noticeable.
+    Label {
+        objectName: "firstRunWaiting"
+        x: 56
+        anchors.top: header.bottom
+        anchors.topMargin: 56
+        visible: page.waiting && noticeable.done
+        text: qsTr("Please wait…")
+        color: Ink.muted
+        font.pixelSize: 15
+        Timer {
+            id: noticeable
+            property bool done: false
+            interval: 600
+            running: page.waiting && !done
+            onTriggered: done = true
+        }
     }
 
     Flickable {
         id: flick
-        visible: !installStep.visible
+        visible: !installStep.visible && !page.waiting
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: header.bottom

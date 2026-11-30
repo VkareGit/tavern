@@ -24,6 +24,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcess>
+#include <QScopeGuard>
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTest>
@@ -406,14 +407,121 @@ private slots:
         QVERIFY(treeOf(world.places.dataDirs.first()) == system);
         QVERIFY(!QFileInfo::exists(world.places.desktopPath()));
 
-        // Outside an AppImage both commands refuse in plain words.
+        // Outside an AppImage both commands refuse in plain words: a
+        // package's program lies below /usr, anything else was built from
+        // the sources, and each says which.
         si::Running package;
         package.version = QStringLiteral("0.1.0");
+        package.program = QStringLiteral("/usr/lib/tavern/tavern");
         const si::Outcome refused = si::install(world.places, package, quiet());
         QCOMPARE(refused.kind, QStringLiteral("not-appimage"));
         QVERIFY(refused.error.contains(QStringLiteral("installed by your system's packages")));
         QCOMPARE(si::uninstall(world.places, package, quiet()).kind, QStringLiteral("not-appimage"));
-        QCOMPARE(si::inspect(world.places, package).kind, si::Status::Kind::NotAppImage);
+        QCOMPARE(si::inspect(world.places, package).kind, si::Status::Kind::Package);
+        QCOMPARE(si::inspect(world.places, package).toJson().value("running").toObject().value("kind").toString(), QStringLiteral("package"));
+
+        si::Running built = package;
+        built.program = world.root + QStringLiteral("/src/tavern/build/tavern");
+        const si::Outcome refusedBuild = si::install(world.places, built, quiet());
+        QCOMPARE(refusedBuild.kind, QStringLiteral("not-appimage"));
+        QVERIFY2(refusedBuild.error.contains(QStringLiteral("built from the sources")), qPrintable(refusedBuild.error));
+        QVERIFY(!refusedBuild.error.contains(QStringLiteral("packages")));
+        QCOMPARE(si::uninstall(world.places, built, quiet()).kind, QStringLiteral("not-appimage"));
+        QCOMPARE(si::inspect(world.places, built).kind, si::Status::Kind::Source);
+        QCOMPARE(si::inspect(world.places, built).toJson().value("running").toObject().value("kind").toString(), QStringLiteral("source"));
+        QCOMPARE(si::inspect(world.places, built).offer, si::Status::Offer::None);
+        QVERIFY(si::fromSystemPackage(QStringLiteral("/usr/bin/../lib/tavern/tavern")));
+        QVERIFY(!si::fromSystemPackage(QStringLiteral("/usr")));
+        QVERIFY(!si::fromSystemPackage(QStringLiteral("/usrlocal/tavern")));
+        QVERIFY(!si::fromSystemPackage(QString()));
+    }
+
+    // Started without FUSE, by the variable or by the option
+    // --appimage-extract-and-run (which leaves no variable): both the
+    // self-install and the login's entries see it, through the one
+    // decision (appimageentry.h runningExtractedAndRun), and the files one
+    // writes are the files the other expects.
+    void extractAndRunEitherWay_data()
+    {
+        QTest::addColumn<QString>("appDir");
+        QTest::addColumn<bool>("variable");
+        QTest::addColumn<int>("onFuse");
+        QTest::addColumn<bool>("expected");
+        const QString extracted = QStringLiteral("/tmp/appimage_extracted_87043c310f5f8965bb3d9c698e2f03ae");
+        const QString mounted = QStringLiteral("/tmp/.mount_TavernAbC123");
+        QTest::newRow("mounted") << mounted << false << 1 << false;
+        QTest::newRow("the option") << extracted << false << 0 << true;
+        QTest::newRow("the variable") << extracted << true << 0 << true;
+        QTest::newRow("unpacked by hand, run with the variables") << QStringLiteral("/home/u/squashfs-root") << false << 0 << true;
+        QTest::newRow("no statfs, the option") << extracted << false << -1 << true;
+        QTest::newRow("no statfs, the variable") << QStringLiteral("/somewhere") << true << -1 << true;
+        QTest::newRow("no statfs, mounted") << mounted << false << -1 << false;
+    }
+    void extractAndRunEitherWay()
+    {
+        QFETCH(QString, appDir);
+        QFETCH(bool, variable);
+        QFETCH(int, onFuse);
+        QFETCH(bool, expected);
+        const std::optional<bool> fuse = onFuse < 0 ? std::nullopt : std::optional<bool>(onFuse == 1);
+        QCOMPARE(login::extractedAndRunFrom(QStringLiteral("/home/u/Tavern.AppImage"), appDir, variable, fuse), expected);
+        // No image: never.
+        QVERIFY(!login::extractedAndRunFrom(QString(), appDir, variable, fuse));
+    }
+
+    // The same with this process as the image's program: the stand-in
+    // image as APPIMAGE and the build directory, which holds this test, as
+    // APPDIR, a plain directory as the runtime's unpacked
+    // appimage_extracted_* is. No variable: the option's case.
+    void extractAndRunSeenFromTheProcess()
+    {
+        World world;
+        const QString image = world.image("A");
+        const auto restore = qScopeGuard([] {
+            qunsetenv("APPIMAGE");
+            qunsetenv("APPDIR");
+            qunsetenv("APPIMAGE_EXTRACT_AND_RUN");
+        });
+        qputenv("APPIMAGE", QFile::encodeName(image));
+        qputenv("APPDIR", TAVERN_BUILD_ROOT);
+        qunsetenv("APPIMAGE_EXTRACT_AND_RUN");
+        QCOMPARE(login::runningAppImage(), QFileInfo(image).canonicalFilePath());
+        QCOMPARE(login::onFuse(QStringLiteral(TAVERN_BUILD_ROOT)), std::optional<bool>(false));
+        QVERIFY(!login::onFuse(world.root + QStringLiteral("/not there")));
+        QVERIFY(login::runningExtractedAndRun());
+        si::Running running = si::Running::fromProcess();
+        QVERIFY(running.extractAndRun);
+        running.appDir = world.appDir;
+        QVERIFY2(si::install(world.places, running, quiet()).ok, "install");
+        QVERIFY(readFile(world.places.desktopPath()).contains("\nExec=env APPIMAGE_EXTRACT_AND_RUN=1 "));
+        QVERIFY(readFile(login::appImageDesktopPath(world.places.dataHome)).contains("\nExec=env APPIMAGE_EXTRACT_AND_RUN=1 "));
+        // What the login's button sees on the next start of the copy:
+        // its own files, current, nothing to repair.
+        const login::AppImageEntries entries
+            = login::inspectAppImageEntries(world.places.dataHome, world.places.copyPath(), login::runningExtractedAndRun());
+        QCOMPARE(entries.desktop, login::AppImageEntries::File::Current);
+        QCOMPARE(entries.service, login::AppImageEntries::File::Current);
+        QVERIFY(si::uninstall(world.places, running, quiet()).ok);
+
+        // The variable alone says it too.
+        qputenv("APPIMAGE_EXTRACT_AND_RUN", "1");
+        QVERIFY(login::runningExtractedAndRun());
+
+        // A FUSE mount, where this machine has one (the runtime's own
+        // mounts are FUSE; so are the desktop portal's): statfs says so.
+        QFile mounts(QStringLiteral("/proc/self/mounts"));
+        QVERIFY(mounts.open(QIODevice::ReadOnly));
+        for (const QByteArray &line : mounts.readAll().split('\n')) {
+            const QList<QByteArray> fields = line.split(' ');
+            if (fields.size() > 2 && (fields.at(2) == "fuse" || fields.at(2).startsWith("fuse."))) {
+                const QString where = QString::fromUtf8(fields.at(1)).replace(QStringLiteral("\\040"), QStringLiteral(" "));
+                if (login::onFuse(where) == std::optional<bool>(true)) {
+                    QVERIFY(!login::extractedAndRunFrom(image, where, false, login::onFuse(where)));
+                    return;
+                }
+            }
+        }
+        QSKIP("no FUSE mount on this machine to look at");
     }
 
     // No ~/.local/bin: no command, and the result says so.
@@ -648,12 +756,15 @@ private slots:
                                                                               : process.readAllStandardOutput())
                                                      .object()};
         };
+        // Run from its build directory: a build of the sources, which says
+        // so (not "installed by your system's packages").
         auto [code, json] = run({"self-status", "--json"}, environment);
         QCOMPARE(code, 0);
-        QCOMPARE(json.value("running").toObject().value("kind").toString(), QStringLiteral("package"));
+        QCOMPARE(json.value("running").toObject().value("kind").toString(), QStringLiteral("source"));
         std::tie(code, json) = run({"self-install", "--json"}, environment);
         QCOMPARE(code, 1);
         QCOMPARE(json.value("kind").toString(), QStringLiteral("not-appimage"));
+        QVERIFY2(json.value("error").toString().contains(QStringLiteral("built from the sources")), qPrintable(json.value("error").toString()));
         std::tie(code, json) = run({"self-uninstall", "--keep-game", "--remove-game", "--json"}, environment);
         QCOMPARE(json.value("kind").toString(), QStringLiteral("usage"));
 

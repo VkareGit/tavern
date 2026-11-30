@@ -685,6 +685,10 @@ void RealBackend::begin()
     if (m_started)
         return;
     m_started = true;
+    // The first run's first page depends on how this Tavern is installed
+    // (startSelfInstall, after the settings are read).
+    if (m_options.selfInstall)
+        thisTavern()->expectFacts(m_options.selfInstallWait);
     const QString path = m_settingsPath;
     const QStringList locales = game::knownLocales();
     const locations::Overrides given = overrides();
@@ -735,7 +739,8 @@ void RealBackend::startSelfInstall()
     const selfinstall::Running running = m_options.selfInstallRunning.value_or(selfinstall::Running::fromProcess());
     const auto facts = [](const selfinstall::Status &status) {
         ThisTavern::Facts facts;
-        facts.kind = status.kind == selfinstall::Status::Kind::NotAppImage    ? ThisTavern::Kind::Package
+        facts.kind = status.kind == selfinstall::Status::Kind::Package         ? ThisTavern::Kind::Package
+                   : status.kind == selfinstall::Status::Kind::Source        ? ThisTavern::Kind::Source
                    : status.kind == selfinstall::Status::Kind::InstalledCopy ? ThisTavern::Kind::InstalledCopy
                                                                               : ThisTavern::Kind::File;
         facts.version = status.runningVersion;

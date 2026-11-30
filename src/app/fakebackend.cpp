@@ -596,6 +596,10 @@ QString FakeBackend::checkThisTavern(const QJsonValue &field)
     static const QStringList texts{"version", "runningPath", "installedPath", "installedVersion", "failureDetail"};
     static const QStringList flags{"commandAvailable", "packageToo", "canRemove", "answered", "finish"};
     const QJsonObject fields = field.toObject();
+    if (fields.contains("expect"))
+        return fields.size() == 1 && fields.value("expect").isDouble() && fields.value("expect").toInt(-1) >= 0
+                   ? QString()
+                   : QString("\"expect\" in thisTavern takes milliseconds and stands alone");
     for (auto it = fields.begin(); it != fields.end(); ++it) {
         const QString &name = it.key();
         bool ok = true;
@@ -624,6 +628,13 @@ QString FakeBackend::checkThisTavern(const QJsonValue &field)
 void FakeBackend::applyThisTavern(const QJsonObject &fields)
 {
     ThisTavern *self = thisTavern();
+    // "expect": the facts are being looked for, as RealBackend's check
+    // does; the window waits at most that many milliseconds for a later
+    // step to give them.
+    if (fields.contains("expect")) {
+        self->expectFacts(std::chrono::milliseconds(fields.value("expect").toInt()));
+        return;
+    }
     QStringList leftAlone;
     for (const QJsonValue path : fields.value("leftAlone").toArray())
         leftAlone.append(path.toString());

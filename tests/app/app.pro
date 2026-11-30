@@ -15,8 +15,8 @@ DEFINES += TAVERN_SOURCE_ROOT=\\\"$$TAVERN_ROOT\\\" \
 
 # The login page's screenshots run on tests/login's fake login site.
 INCLUDEPATH += $$TAVERN_ROOT/tests/login
-HEADERS += $$TAVERN_ROOT/tests/login/fakesite.h
-SOURCES += tst_app.cpp $$TAVERN_ROOT/tests/login/fakesite.cpp $$TAVERN_ROOT/tests/login/webenginelsan.cpp
+HEADERS += $$TAVERN_ROOT/tests/login/fakesite.h callouts.h
+SOURCES += tst_app.cpp callouts.cpp $$TAVERN_ROOT/tests/login/fakesite.cpp $$TAVERN_ROOT/tests/login/webenginelsan.cpp
 
 # Under the sanitizers: the tests walk every item of the window, the login
 # page's Qt WebEngine items included, and Qt WebEngine is built without RTTI,

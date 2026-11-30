@@ -218,6 +218,33 @@ works then; `$APPIMAGE` still names the file, and `self-install` through it
 writes entries that start the copy with `APPIMAGE_EXTRACT_AND_RUN=1`
 (Tavern sees that the image's files are not on a FUSE mount).
 
+How Tavern tells the two ways apart (`runningExtractedAndRun` in
+`src/login/appimageentry.h`, which the self-install and the login's
+entries both ask): the pinned runtime (type2-runtime 20251108, commit
+dd6cebe, `src/runtime/runtime.c`) sets `APPIMAGE`, `APPDIR` and `ARGV0`
+either way, and `OWD` only when it mounts. Extracting, chosen by the
+variable `APPIMAGE_EXTRACT_AND_RUN` (any value) or by the option
+`--appimage-extract-and-run`, which it takes out of the arguments and
+which leaves no variable behind, it unpacks into
+`$TMPDIR/appimage_extracted_<MD5 of the image>` (`/tmp` without
+`TMPDIR`); mounting, `APPDIR` is a FUSE mount, `$TMPDIR/.mount_<name><random>`.
+So Tavern looks at where `APPDIR` is: not on FUSE means extracted.
+Measured on 2026-11-30 with a small image built by appimagetool on that
+runtime, whose `AppRun` printed its environment: the three ways gave
+the values above, `OWD` unset in both extracting ones (type2-runtime
+issue #23).
+
+That mode leaves its unpacked copy behind. The runtime's source removes
+`$TMPDIR/appimage_extracted_<MD5>` after the program ends (unless
+`NO_CLEANUP` is set), but the pinned binary did not: in the same
+measurement the directory was still there after each run, with status
+0 and nothing printed, by the variable and by the option alike. A later
+run of the same image reuses that directory (same name); every other
+image or version adds one of its own (for Tavern 0.1.0 the size of its
+AppDir, 401 MB by `du -sh`), until the temporary directory is cleared (at
+reboot, where `/tmp` is a tmpfs). Removing them by hand is safe while no image started
+that way is running.
+
 ## The image installs itself
 
 A downloaded AppImage installs nothing by being there. Tavern's image

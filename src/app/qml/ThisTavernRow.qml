@@ -9,7 +9,8 @@ import Tavern
 // Tavern on the computer, update the installed copy from a newer file, or
 // remove Tavern from the computer (which asks first,
 // RemoveTavernDialog.qml). A package is installed and removed by the
-// system's package manager, so it only says so (thistavern.h).
+// system's package manager, and a build of the sources is not installed at
+// all, so for those it only says so (thistavern.h).
 SettingRow {
     id: row
     objectName: "thisTavernRow"
@@ -24,10 +25,12 @@ SettingRow {
         if (self.stage === ThisTavern.Working)
             return self.work === ThisTavern.Updating ? qsTr("Updating the installed Tavern…") : qsTr("Installing Tavern on this computer…")
         if (self.stage === ThisTavern.Done && (self.work === ThisTavern.Installing || self.work === ThisTavern.Updating))
-            return qsTr("Tavern is installed in %1. You find it among your applications, and you can delete the file you downloaded.").arg(self.installedPath)
+            return qsTr("Tavern is installed in %1. You will find it among your applications, and you can delete the file you downloaded.").arg(self.installedPath)
         switch (self.kind) {
         case ThisTavern.Package:
             return qsTr("Installed by your system's packages. Your package manager updates and removes it.")
+        case ThisTavern.Source:
+            return qsTr("Built from source code. It is updated by building a newer version.")
         case ThisTavern.InstalledCopy:
             return qsTr("Installed on this computer, in %1.").arg(self.runningPath)
         }
@@ -41,7 +44,7 @@ SettingRow {
     ColumnLayout {
         width: parent.width
         spacing: 10
-        visible: row.self.kind !== ThisTavern.Package
+        visible: row.self.kind !== ThisTavern.Package && row.self.kind !== ThisTavern.Source
         Flow {
             Layout.fillWidth: true
             spacing: 10

@@ -27,7 +27,6 @@
 
 #include <fcntl.h>
 #include <sys/stat.h>
-#include <sys/statfs.h>
 #include <unistd.h>
 
 Q_LOGGING_CATEGORY(lcSelf, "tavern.selfinstall")
@@ -647,23 +646,27 @@ Running Running::fromProcess()
     Running running;
     running.image = login::runningAppImage();
     running.version = QString::fromLatin1(tavern::version);
+    running.program = QFileInfo(QStringLiteral("/proc/self/exe")).canonicalFilePath();
     if (!running.image.isEmpty()) {
         running.appDir = canonical(qEnvironmentVariable("APPDIR"));
-        // Started without FUSE: APPIMAGE_EXTRACT_AND_RUN=1, or
-        // --appimage-extract-and-run, which sets no variable; either way the
-        // image's files are then not on the FUSE mount the runtime makes
-        // otherwise (statfs(2): FUSE_SUPER_MAGIC, linux/magic.h).
-        struct statfs where{};
-        const bool mounted = ::statfs(QFile::encodeName(running.appDir).constData(), &where) == 0 && where.f_type == 0x65735546;
-        running.extractAndRun = qEnvironmentVariable("APPIMAGE_EXTRACT_AND_RUN") == QLatin1String("1") || !mounted;
+        running.extractAndRun = login::runningExtractedAndRun();
     }
     return running;
 }
 
-QString notFromAppImageSentence()
+bool fromSystemPackage(const QString &program)
 {
-    return QStringLiteral("this Tavern was installed by your system's packages (it does not run from an AppImage); "
-                          "your package manager installs and removes it");
+    return QDir::cleanPath(program).startsWith(QLatin1String("/usr/"));
+}
+
+QString notFromAppImageSentence(const Running &running)
+{
+    if (fromSystemPackage(running.program))
+        return QStringLiteral("this Tavern was installed by your system's packages (it does not run from an AppImage); "
+                              "your package manager installs and removes it");
+    return QStringLiteral("this Tavern was built from the sources and runs from %1 (not from an AppImage); "
+                          "it does not install or remove itself")
+        .arg(running.program.isEmpty() ? QStringLiteral("its build directory") : QFileInfo(running.program).absolutePath());
 }
 
 bool isVersion(const QString &text)
@@ -720,7 +723,7 @@ Status inspect(const Places &places, const Running &running)
     status.copyPath = places.copyPath();
     status.commandPath = places.commandPath();
     if (running.image.isEmpty())
-        status.kind = Status::Kind::NotAppImage;
+        status.kind = fromSystemPackage(running.program) ? Status::Kind::Package : Status::Kind::Source;
     else if (canonical(running.image) == canonical(places.copyPath()))
         status.kind = Status::Kind::InstalledCopy;
     else
@@ -795,7 +798,10 @@ Status inspect(const Places &places, const Running &running)
 
 QJsonObject Status::toJson() const
 {
-    const char *kindName = kind == Kind::NotAppImage ? "package" : kind == Kind::InstalledCopy ? "installed-copy" : "appimage";
+    const char *kindName = kind == Kind::Package         ? "package"
+                         : kind == Kind::Source        ? "source"
+                         : kind == Kind::InstalledCopy ? "installed-copy"
+                                                       : "appimage";
     const char *copyName = copy == Copy::None ? "none" : copy == Copy::Installed ? "installed" : copy == Copy::Unfinished ? "unfinished"
                          : copy == Copy::Changed ? "changed" : "foreign";
     const char *offerName = offer == Offer::Install ? "install" : offer == Offer::Update ? "update" : "none";
@@ -828,8 +834,11 @@ QString Status::toText() const
 {
     QStringList lines;
     switch (kind) {
-    case Kind::NotAppImage:
-        lines << QStringLiteral("this Tavern %1 does not run from an AppImage (a package, or a build of the sources)").arg(runningVersion);
+    case Kind::Package:
+        lines << QStringLiteral("this Tavern %1 was installed by your system's packages (it does not run from an AppImage)").arg(runningVersion);
+        break;
+    case Kind::Source:
+        lines << QStringLiteral("this Tavern %1 was built from the sources (it does not run from an AppImage)").arg(runningVersion);
         break;
     case Kind::InstalledCopy:
         lines << QStringLiteral("this Tavern %1 runs from the installed copy %2").arg(runningVersion, runningImage);
@@ -913,7 +922,7 @@ Outcome install(const Places &places, const Running &running, const Options &opt
         return outcome;
     };
     if (running.image.isEmpty())
-        return refuse(QStringLiteral("not-appimage"), notFromAppImageSentence());
+        return refuse(QStringLiteral("not-appimage"), notFromAppImageSentence(running));
     const QString copyPath = places.copyPath();
     const bool self = canonical(running.image) == canonical(copyPath);
     bool damaged = false;
@@ -1146,7 +1155,7 @@ Outcome uninstall(const Places &places, const Running &running, const Options &o
         return outcome;
     };
     if (running.image.isEmpty())
-        return refuse(QStringLiteral("not-appimage"), notFromAppImageSentence());
+        return refuse(QStringLiteral("not-appimage"), notFromAppImageSentence(running));
     std::optional<Manifest> manifest = readManifest(places);
     // The game first of all checks: while it runs or installs, nothing at
     // all is removed.

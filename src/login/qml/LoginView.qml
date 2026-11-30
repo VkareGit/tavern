@@ -177,7 +177,7 @@ Item {
             horizontalAlignment: Text.AlignLeft
             text: root.waiting
                   ? qsTr("Your browser shows the same Battle.net page. When you finish there, Tavern moves on by itself.")
-                  : qsTr("Battle.net's own page is on the right. Tavern never sees your password: it keeps only the login Battle.net hands back, in the game's folder.")
+                  : qsTr("Battle.net's own page is on the right. Tavern does not read what you type there: it keeps only the login Battle.net hands back, in your Tavern folder.")
             color: root.muted
             font.pixelSize: 15
             lineHeight: 1.15

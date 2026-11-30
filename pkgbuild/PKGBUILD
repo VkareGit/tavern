@@ -41,8 +41,9 @@
 #   /usr/share/licenses/tavern/LICENSE
 #
 # The package owns none of the user's data: settings, game, game home and
-# download store live under ~/.config, ~/.local/share and ~/.cache (README,
-# "Where Tavern keeps things") and stay when the package is removed.
+# download store live in the Tavern folder the person chose, and the
+# settings under ~/.config (docs/files.md); all stay when the package is
+# removed.
 
 pkgname=tavern
 # The version and the address are written once, in packaging/project.env.

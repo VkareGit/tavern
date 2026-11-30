@@ -64,6 +64,8 @@
 #include <QString>
 #include <QStringList>
 
+#include <optional>
+
 namespace tavern::login {
 
 // The first line of both files Tavern writes; a file without it is not
@@ -103,6 +105,35 @@ QString loginAppImageFrom(const QString &running, const QString &installed);
 // that starts like a type 2 AppImage. The image's canonical path, or empty
 // with `why` saying which check failed.
 QString appImageFrom(const QString &image, const QString &appDir, const QString &program, QString *why = nullptr);
+
+// Whether the AppImage this process runs from was started without FUSE
+// ("extract and run"), so that the entries Tavern writes must start it the
+// same way (`env APPIMAGE_EXTRACT_AND_RUN=1 <image>`). The self-install and
+// the login's entries both ask this one function.
+//
+// What the type 2 runtime does (its source, src/runtime/runtime.c of
+// https://github.com/AppImage/type2-runtime at commit dd6cebe, the runtime
+// pins.sh names; and own measurement with that runtime and a probe image
+// whose AppRun printed its environment):
+//  - mounted (the usual way): APPIMAGE, APPDIR (a FUSE mount,
+//    $TMPDIR/.mount_<name><random>), ARGV0 and OWD are set;
+//  - extract and run, chosen by the variable APPIMAGE_EXTRACT_AND_RUN (any
+//    value) or by the option --appimage-extract-and-run (which the runtime
+//    removes from the arguments and which leaves no variable): APPIMAGE,
+//    APPDIR ($TMPDIR/appimage_extracted_<MD5 of the image>, a plain
+//    directory) and ARGV0 are set, OWD is not (type2-runtime issue #23).
+// So the mode is told by where APPDIR is: not on a FUSE file system
+// (statfs(2) f_type, FUSE_SUPER_MAGIC 0x65735546 in linux/magic.h) means
+// extracted. When APPDIR cannot be looked at, the variable or an APPDIR
+// named appimage_extracted_* still say so. False when no image runs.
+bool runningExtractedAndRun();
+// The decision from its inputs: the running image (runningAppImage),
+// $APPDIR, whether APPIMAGE_EXTRACT_AND_RUN is set, and what statfs said of
+// APPDIR (nothing when it failed).
+bool extractedAndRunFrom(const QString &image, const QString &appDir, bool variableSet, std::optional<bool> appDirOnFuse);
+// statfs(2) of `path`: whether it is on a FUSE file system; nothing when
+// it cannot be looked at.
+std::optional<bool> onFuse(const QString &path);
 
 // $XDG_DATA_HOME, or ~/.local/share when it is unset or not absolute.
 QString userDataHome();

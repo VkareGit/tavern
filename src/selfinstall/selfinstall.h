@@ -106,19 +106,31 @@ struct Running {
     // was unpacked to); the icons are taken from there.
     QString appDir;
     QString version;
-    // Started without FUSE (APPIMAGE_EXTRACT_AND_RUN=1, or
-    // --appimage-extract-and-run, seen by $APPDIR not being on a FUSE
-    // mount): the entries start the copy with APPIMAGE_EXTRACT_AND_RUN=1.
+    // Started without FUSE (login::runningExtractedAndRun: the variable
+    // APPIMAGE_EXTRACT_AND_RUN or the option --appimage-extract-and-run):
+    // the entries start the copy with APPIMAGE_EXTRACT_AND_RUN=1.
     bool extractAndRun = false;
+    // The program's own file (/proc/self/exe, links resolved). Outside an
+    // AppImage it tells a system package (below /usr, where packages put
+    // programs: the Filesystem Hierarchy Standard 3.0, chapter 4,
+    // https://refspecs.linuxfoundation.org/FHS_3.0/fhs/ch04.html; Tavern's
+    // own package uses /usr/lib/tavern) from a build of the sources run
+    // where it was built, or from anywhere else.
+    QString program;
 
     static Running fromProcess();
 };
 
-// The plain refusal outside an AppImage.
-QString notFromAppImageSentence();
+// Whether `program` lies below /usr (Running::program).
+bool fromSystemPackage(const QString &program);
+
+// The plain refusal outside an AppImage: a package's, or a build's.
+QString notFromAppImageSentence(const Running &running);
 
 struct Status {
-    enum class Kind { NotAppImage, InstalledCopy, OtherImage };
+    // Package: a system package's program; Source: a program built from
+    // the sources and run from anywhere but /usr; neither installs itself.
+    enum class Kind { Package, Source, InstalledCopy, OtherImage };
     enum class Copy {
         // Nothing at the copy's place and no record.
         None,
@@ -135,7 +147,7 @@ struct Status {
     };
     enum class Offer { None, Install, Update };
 
-    Kind kind = Kind::NotAppImage;
+    Kind kind = Kind::Package;
     QString runningImage;
     QString runningVersion;
     Copy copy = Copy::None;
