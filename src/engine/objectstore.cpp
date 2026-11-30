@@ -17,6 +17,7 @@
 
 #include "archiveindex.h"
 #include "dirhandle.h"
+#include "fileindex.h"
 #include "tactconfig.h"
 
 namespace tavern {
@@ -215,8 +216,8 @@ bool isMarkerPartName(const QByteArray &name)
 
 // A part file a writeMarker killed in the middle left: a regular file of
 // this user under a part name, holding a beginning of the marker's bytes
-// (none of them, too). Second review R11: so an interrupted first marking
-// is taken up again, and nothing else under that name is.
+// (none of them, too). So an interrupted first marking is taken up again,
+// and nothing else under that name is.
 bool isOwnMarkerPart(int root, const QByteArray &name)
 {
     if (!isMarkerPartName(name))
@@ -253,8 +254,7 @@ bool isEarlierLock(int root)
 
 // A store from before the marker: only its own names at the top, each of
 // its type, and every entry below shaped like what the store writes there.
-// And positive evidence, not only the absence of strangers (second review
-// R11): the lock file and every area directory, which every open of the
+// And positive evidence, not only the absence of strangers: the lock file and every area directory, which every open of the
 // earlier store made (lock first, then the four areas, then tmp/), so a
 // directory with a file "lock" of digits alone is no store.
 bool looksLikeEarlierStore(int root, const QList<QByteArray> &names)
@@ -356,11 +356,11 @@ Result<Recognised> recognise(int root, const QString &path)
     names->removeIf([root](const QByteArray &name) { return isOwnMarkerPart(root, name); });
     if (names->isEmpty())
         return Recognised::Empty;
-    // Third review T24: the Tavern before the per-writer part names wrote
+    // The Tavern before the per-writer part names wrote
     // the lock first, then "tavern-store.json.part", the marker, the areas.
     // Killed in the part, it left exactly the lock (its process number)
     // and a beginning of the marker under that one name: its own first
-    // marking. A numeric lock without that part stays no evidence (R11).
+    // marking. A numeric lock without that part stays no evidence.
     if (earlierMarking && *names == QList<QByteArray>{QByteArray(lockName)} && isEarlierLock(root))
         return Recognised::Earlier;
     if (looksLikeEarlierStore(root, *names))
@@ -377,7 +377,7 @@ Result<Recognised> recognise(int root, const QString &path)
 // first (then it holds the same bytes). So the marker is never seen half
 // written, two first opens at once do not disturb each other, and a kill at
 // any moment leaves either the marker or a part file recognise() takes for
-// the store's own (second review R11).
+// the store's own.
 Status writeMarker(int root, const QString &path)
 {
     const QByteArray bytes = markerBytes();
@@ -685,7 +685,7 @@ Result<ObjectStore> ObjectStore::openWith(const QString &root, bool readOnly)
     // The marker first: until it is there, nothing in the directory is
     // created or changed (the lock file of an earlier store is rewritten
     // only after it), and a kill before it leaves at most a part file the
-    // next open takes up again (second review R11).
+    // next open takes up again.
     if (*recognised != Recognised::Marked)
         if (const Status marked = writeMarker(rootFd->get(), absolute); !marked)
             return marked.error();
@@ -817,6 +817,13 @@ Status proveObject(StoreArea area, const Md5 &key, QByteArrayView bytes)
         return {};
     }
     case StoreArea::Index: {
+        // An archive's index, or the loose-object index (no offset field).
+        if (indexOffsetBytes(bytes) == quint8(0)) {
+            const auto loose = parseFileIndex(bytes, key);
+            if (!loose)
+                return loose.error().within(QStringLiteral("store"));
+            return {};
+        }
         const auto index = parseArchiveIndex(bytes, key);
         if (!index)
             return index.error().within(QStringLiteral("store"));
@@ -1002,6 +1009,8 @@ Result<PruneReport> ObjectStore::prune(const StoreKeep &keep)
         keepConfig.insert(toHex(key));
         for (const Md5 &archive : config->archives)
             keepIndex.insert(toHex(archive));
+        if (config->fileIndex)
+            keepIndex.insert(toHex(*config->fileIndex));
     }
     const auto found = scan(m_rootFd);
     if (!found)

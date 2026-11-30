@@ -6,6 +6,7 @@
 #include <QSet>
 
 #include <algorithm>
+#include <limits>
 
 #include "cdnurl.h"
 
@@ -30,7 +31,12 @@ ContentFetcher::~ContentFetcher()
 
 FetchItem locateItem(const ObjectRequest &object, const ArchiveLocator &locator)
 {
-    return FetchItem{object, locator.find(object.encodingKey)};
+    FetchItem item{object, locator.find(object.encodingKey), std::nullopt, false};
+    if (!item.archive && locator.knowsLooseObjects()) {
+        item.looseSize = locator.looseSize(object.encodingKey);
+        item.unlisted = !item.looseSize;
+    }
+    return item;
 }
 
 void ContentFetcher::start(const QList<FetchItem> &items)
@@ -81,12 +87,24 @@ void ContentFetcher::start(const QList<FetchItem> &items)
     QHash<QString, QList<FetchItem>> byArchive;
     QList<QString> archiveOrder;
     for (const FetchItem &item : std::as_const(wanted)) {
+        // The CDN's indexes place it nowhere. It is still asked for once on
+        // a guess, as without the loose-object index: an index that lags
+        // behind the encoding table must not stop an install the CDN could
+        // serve. The body is proven by its keys either way.
+        if (item.unlisted)
+            ++m_report.unlisted;
         if (!item.archive) {
             const auto path = cdnPath(m_options.cdnPath, CdnArea::Data, item.object.encodingKey);
             net::Request request;
             request.path = path ? *path : QString();
+            // The size the plan gives (the encoding table's), else the
+            // loose-object index's; either way the body is proven by its
+            // keys as it streams, so a wrong size can only fail a request.
             if (item.object.encodedSize)
                 request.expectedSize = qint64(*item.object.encodedSize);
+            else if (item.looseSize && *item.looseSize <= quint64(std::numeric_limits<qint64>::max()))
+                request.expectedSize = qint64(*item.looseSize);
+            ++(item.looseSize ? m_report.looseListed : m_report.looseGuessed);
             auto sink = sinkFor(item);
             request.sink = sink;
             enqueue(std::move(request), {sink});

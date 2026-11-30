@@ -46,7 +46,7 @@ QByteArray hex(const Md5 &key)
     return toHex(key).toLatin1();
 }
 
-// The encoding table (doc-3, "EN"): one encoding key per content key, 4 KiB
+// The encoding table (EN, https://wowdev.wiki/TACT#Encoding_table): one encoding key per content key, 4 KiB
 // pages, the end record after the last encoded record.
 QByteArray encodingTable(const std::map<Md5, SyntheticObject> &byContent)
 {
@@ -121,7 +121,7 @@ QByteArray encodingTable(const std::map<Md5, SyntheticObject> &byContent)
     return out + "b:{*=n}";
 }
 
-// The install manifest (doc-3, "IN").
+// The install manifest (IN, https://wowdev.wiki/TACT#Install_manifest).
 QByteArray installManifest(const QList<SyntheticFile> &files)
 {
     QList<QByteArray> tags;
@@ -154,7 +154,7 @@ QByteArray installManifest(const QList<SyntheticFile> &files)
     return out;
 }
 
-// An archive index (doc-3, ".index"): 4 KiB blocks of 24-byte entries
+// An archive index (https://wowdev.wiki/TACT#Archive_Indexes_(.index)): 4 KiB blocks of 24-byte entries
 // sorted by key, the TOC and the 28-byte footer; the archive's name is the
 // MD5 of the footer.
 QByteArray archiveIndex(QList<SyntheticObject> members, Md5 &name)
@@ -203,6 +203,47 @@ QByteArray archiveIndex(QList<SyntheticObject> members, Md5 &name)
 
 } // namespace
 
+QByteArray looseObjectIndex(QList<SyntheticObject> objects, Md5 &name)
+{
+    // The same blocks, TOC and footer as an archive index, with entries of a
+    // key and a 4-byte size: 204 to a 4 KiB block, 16 bytes of padding, as
+    // in Blizzard's loose-object index (measured).
+    std::sort(objects.begin(), objects.end(), [](const SyntheticObject &a, const SyntheticObject &b) { return a.encodingKey < b.encodingKey; });
+    constexpr qsizetype blockSize = 4096;
+    constexpr qsizetype perBlock = blockSize / 20;
+    QList<QByteArray> blocks;
+    QList<Md5> lastKeys;
+    for (qsizetype i = 0; i < objects.size(); i += perBlock) {
+        QByteArray block;
+        for (qsizetype n = i; n < std::min(objects.size(), i + perBlock); ++n) {
+            appendKey(block, objects.at(n).encodingKey);
+            appendBe(block, objects.at(n).encodedSize, 4);
+        }
+        lastKeys.append(objects.at(std::min(objects.size(), i + perBlock) - 1).encodingKey);
+        blocks.append(block + QByteArray(blockSize - block.size(), '\0'));
+    }
+    QByteArray toc;
+    for (const Md5 &key : std::as_const(lastKeys))
+        appendKey(toc, key);
+    for (const QByteArray &block : std::as_const(blocks))
+        toc += QByteArray(reinterpret_cast<const char *>(md5Of(block).data()), 8);
+    QByteArray footer(reinterpret_cast<const char *>(md5Of(toc).data()), 8);
+    // Version 1, two reserved zeros, 4 KiB blocks, no offset, 4-byte sizes,
+    // 16-byte keys, 8-byte hashes, then the count (little-endian).
+    footer += QByteArray("\x01\x00\x00\x04\x00\x04\x10\x08", 8);
+    const quint32 count = quint32(objects.size());
+    for (int i = 0; i < 4; ++i)
+        footer.append(static_cast<char>((count >> (8 * i)) & 0xff));
+    const QByteArray checked = footer.sliced(8) + QByteArray(8, '\0');
+    footer += QByteArray(reinterpret_cast<const char *>(md5Of(checked).data()), 8);
+    QByteArray out;
+    for (const QByteArray &block : std::as_const(blocks))
+        out += block;
+    out += toc + footer;
+    name = md5Of(footer);
+    return out;
+}
+
 QByteArray blteOf(const QByteArray &content, qsizetype chunkSize)
 {
     QByteArray table, body;
@@ -250,7 +291,8 @@ QList<SyntheticObject> SyntheticBuild::newObjects(const SyntheticBuild &earlier)
     return list;
 }
 
-SyntheticBuild makeBuild(const QList<SyntheticFile> &files, const QString &versionsName, quint32 buildId, const SyntheticBuild *earlier)
+SyntheticBuild makeBuild(const QList<SyntheticFile> &files, const QString &versionsName, quint32 buildId, const SyntheticBuild *earlier,
+                         bool withFileIndex)
 {
     SyntheticBuild build;
     build.versionsName = versionsName;
@@ -291,9 +333,11 @@ SyntheticBuild makeBuild(const QList<SyntheticFile> &files, const QString &versi
 
     QList<Md5> archives;
     QByteArray cdnSizes;
+    // An earlier build's loose-object index is not an archive's.
+    const QByteArray earlierFileIndex = earlier && earlier->fileIndex ? dataPath(*earlier->fileIndex, u".index") : QByteArray();
     if (earlier) {
         for (auto it = earlier->whole.cbegin(); it != earlier->whole.cend(); ++it)
-            if (it.key().endsWith(".index"))
+            if (it.key().endsWith(".index") && it.key() != earlierFileIndex)
                 build.whole.insert(it.key(), it.value());
         build.archives = earlier->archives;
     }
@@ -314,10 +358,22 @@ SyntheticBuild makeBuild(const QList<SyntheticFile> &files, const QString &versi
         }
     std::sort(archives.begin(), archives.end());
 
+    QList<SyntheticObject> loose;
     for (auto &[key, object] : byContent) {
         build.objects.insert(toHex(key), object);
-        if (object.loose)
+        if (object.loose) {
             build.whole.insert(object.path, object.encoded);
+            loose.append(object);
+        }
+    }
+    // After the archive list is taken from the .index paths above.
+    QByteArray fileIndexLines;
+    if (withFileIndex && !loose.isEmpty()) {
+        Md5 name{};
+        const QByteArray index = looseObjectIndex(loose, name);
+        build.fileIndex = name;
+        build.whole.insert(dataPath(name, u".index"), index);
+        fileIndexLines = "file-index = " + hex(name) + "\nfile-index-size = " + QByteArray::number(index.size()) + "\n";
     }
 
     const QByteArray encoding = encodingTable(byContent);
@@ -338,7 +394,7 @@ SyntheticBuild makeBuild(const QList<SyntheticFile> &files, const QString &versi
         archiveList += (archiveList.isEmpty() ? "" : " ") + hex(archive);
         sizeList += (sizeList.isEmpty() ? "" : " ") + QByteArray::number(build.whole.value(dataPath(archive, u".index")).size());
     }
-    QByteArray cdnConfig = "# CDN Configuration\n\narchives = " + archiveList + "\narchives-index-size = " + sizeList + "\n";
+    QByteArray cdnConfig = "# CDN Configuration\n\narchives = " + archiveList + "\narchives-index-size = " + sizeList + "\n" + fileIndexLines;
     build.buildConfig = md5Of(buildConfig);
     build.cdnConfig = md5Of(cdnConfig);
     build.whole.insert(configPath(build.buildConfig), buildConfig);

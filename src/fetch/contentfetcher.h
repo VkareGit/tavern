@@ -3,11 +3,19 @@
 
 // Fetches the content of many files into the store, in parallel, each one
 // decoded and proven as it streams (objectsinks.h), with progress in bytes
-// and files and cancellation. Written for task 24 from behaviour card doc-3
-// ("Karta: BLTE, tabela kodowania, manifest instalacji, indeks archiwum":
-// an object out of an archive is the byte range its index gives, fetched
-// from the archive's URL without a suffix; a key in no index is a loose
-// object under its own encoding key) and doc-2 fact 4 (the URLs).
+// and files and cancellation. Written from https://wowdev.wiki/TACT (an
+// object out of an archive is the byte range its index gives, fetched from
+// the archive's URL without a suffix; a key in no index is a loose object
+// under its own encoding key; the URLs, cdnurl.h), checked against the
+// recorded build.
+//
+// Where an object is comes from the locator (archivelocator.h): a member of
+// an archive, a loose object the loose-object index lists (its size known
+// before the request), or, when that index was read, on no path of the CDN,
+// which fails at once without a request. Without the loose-object index a
+// key in no archive index is asked for as a loose object on a guess: the
+// request is the only way to learn whether it is there, and a missing one
+// costs a not-found answer from every mirror. The report counts both kinds.
 //
 // Each object is one request (an archive member is a range, a loose object
 // a whole body), run by the Downloader with its parallel limit, timeouts,
@@ -51,9 +59,23 @@ namespace tavern {
 class ObjectSink;
 
 struct FetchItem {
+    FetchItem() = default;
+    FetchItem(ObjectRequest object, std::optional<ArchiveLocation> archive, std::optional<quint64> looseSize = std::nullopt,
+              bool unlisted = false)
+        : object(std::move(object)), archive(std::move(archive)), looseSize(looseSize), unlisted(unlisted)
+    {
+    }
+
     ObjectRequest object;
     // Inside an archive, or nullopt for a loose object.
     std::optional<ArchiveLocation> archive;
+    // For a loose object the loose-object index lists: its encoded size
+    // there. nullopt for a loose object asked for on a guess (no such index
+    // was read).
+    std::optional<quint64> looseSize;
+    // Listed neither by an archive index nor by the loose-object index that
+    // was read: reported failed without a request.
+    bool unlisted = false;
 };
 
 struct FetchOptions {
@@ -68,7 +90,7 @@ struct FetchOptions {
     // Called once for every object this fetch stored, as soon as its
     // request ends (for a coalesced span, when the span ends), so an
     // installer can move it out of the store at once instead of letting
-    // the whole game pile up there (task 25). Runs from the Downloader's
+    // the whole game pile up there. Runs from the Downloader's
     // finished signal: it may call cancel() on the fetcher, and it may take
     // a little time (other requests wait meanwhile while their stall
     // timers keep counting, so seconds at most).
@@ -104,6 +126,13 @@ struct FetchReport {
     // HTTP requests sent for content (one per object, or per coalesced
     // span), not counting retries.
     qint64 requests = 0;
+    // Of those, loose objects the loose-object index listed, and loose
+    // objects asked for on a guess because no such index was read.
+    qint64 looseListed = 0;
+    qint64 looseGuessed = 0;
+    // Objects on no path of the CDN by its indexes: asked for on a guess
+    // all the same (they count in looseGuessed too).
+    qint64 unlisted = 0;
     qint64 elapsedMs = 0;
 
     bool ok() const { return failures.isEmpty() && !cancelled; }
@@ -154,8 +183,10 @@ FetchReport fetchContent(net::Downloader &downloader, ObjectStore &store, const 
                          const FetchOptions &options,
                          const std::function<void(const FetchProgress &, ContentFetcher &)> &onProgress = {});
 
-// The items for `encodingKeys`-style input: archive members where the
-// locator knows the key, loose objects otherwise.
+// The item for `object`: an archive member where an archive index lists
+// its key; otherwise a listed loose object, an unlisted one (when the
+// locator read the loose-object index) or a loose object on a guess (when
+// it did not).
 FetchItem locateItem(const ObjectRequest &object, const ArchiveLocator &locator);
 
 } // namespace tavern

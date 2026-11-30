@@ -32,6 +32,14 @@ void ArchiveLocatorBuilder::add(qsizetype position, const ArchiveIndex &index)
         m_locator.m_entries.append(ArchiveLocator::Entry{entry.encodingKey, quint32(position), entry.offset, entry.size});
 }
 
+void ArchiveLocatorBuilder::setLoose(const FileIndex &index)
+{
+    // In key order already: the parse checks that the keys rise.
+    m_locator.m_loose = index.entries();
+    m_locator.m_looseKnown = true;
+    m_locator.m_looseNote.clear();
+}
+
 ArchiveLocator ArchiveLocatorBuilder::finish()
 {
     using Entry = ArchiveLocator::Entry;
@@ -52,6 +60,15 @@ std::optional<ArchiveLocation> ArchiveLocator::find(const Md5 &encodingKey) cons
     if (it == m_entries.end() || it->key != encodingKey)
         return std::nullopt;
     return ArchiveLocation{m_archives.at(it->archive), it->offset, it->size};
+}
+
+std::optional<quint64> ArchiveLocator::looseSize(const Md5 &encodingKey) const
+{
+    const auto it = std::lower_bound(m_loose.begin(), m_loose.end(), encodingKey,
+                                     [](const FileIndexEntry &entry, const Md5 &key) { return entry.encodingKey < key; });
+    if (it == m_loose.end() || it->encodingKey != encodingKey)
+        return std::nullopt;
+    return it->size;
 }
 
 } // namespace tavern

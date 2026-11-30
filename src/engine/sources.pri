@@ -5,6 +5,7 @@
 # instrumentation. A new module is added here once.
 HEADERS += \
     $$PWD/archiveindex.h \
+    $$PWD/blockindex.h \
     $$PWD/blte.h \
     $$PWD/bltestream.h \
     $$PWD/bpsv.h \
@@ -15,6 +16,7 @@ HEADERS += \
     $$PWD/commandline.h \
     $$PWD/dirhandle.h \
     $$PWD/encodingtable.h \
+    $$PWD/fileindex.h \
     $$PWD/installlayout.h \
     $$PWD/installmanifest.h \
     $$PWD/installplan.h \
@@ -29,6 +31,7 @@ HEADERS += \
 
 SOURCES += \
     $$PWD/archiveindex.cpp \
+    $$PWD/blockindex.cpp \
     $$PWD/blte.cpp \
     $$PWD/bltestream.cpp \
     $$PWD/bpsv.cpp \
@@ -37,6 +40,7 @@ SOURCES += \
     $$PWD/cdnurl.cpp \
     $$PWD/commandline.cpp \
     $$PWD/encodingtable.cpp \
+    $$PWD/fileindex.cpp \
     $$PWD/installlayout.cpp \
     $$PWD/installmanifest.cpp \
     $$PWD/installplan.cpp \

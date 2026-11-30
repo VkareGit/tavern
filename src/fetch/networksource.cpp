@@ -9,6 +9,7 @@
 #include "cdnurl.h"
 #include "fetch.h"
 #include "objectsinks.h"
+#include "tactconfig.h"
 
 namespace tavern {
 
@@ -174,10 +175,19 @@ net::Request NetworkSource::provenRequest(const QString &path, StoreArea area, c
 Result<QByteArray> NetworkSource::object(TactObject object, const Md5 &key)
 {
     const Kind kind = kindOf(object);
+    // A CDN config names the build's loose-object index (locateArchives).
+    const auto remember = [this, object, &key](const QByteArray &body) {
+        if (object != TactObject::CdnConfig)
+            return;
+        if (const auto config = readCdnConfig(body, key))
+            if (!m_looseIndexOf.contains(std::pair{config->archives, config->fileIndex}))
+                m_looseIndexOf.append({config->archives, config->fileIndex});
+    };
     if (kind.cached && m_store && m_store->contains(kind.area, key)) {
         auto stored = m_store->read(kind.area, key, m_options.maxObjectBytes);
         if (stored) {
             ++m_storeHits;
+            remember(*stored);
             return stored;
         }
     }
@@ -205,6 +215,7 @@ Result<QByteArray> NetworkSource::object(TactObject object, const Md5 &key)
     if (m_store && m_store->writable())
         if (const Status stored = m_store->put(kind.area, key, sink->body()); !stored)
             return stored.error();
+    remember(sink->body());
     return sink->body();
 }
 
@@ -234,8 +245,7 @@ Result<QByteArray> NetworkSource::archiveRange(const Md5 &archive, quint64 offse
 
 namespace {
 
-// The bytes of all archive indexes of one locateArchives together (second
-// review R16), charged as they arrive: every write of every index in
+// The bytes of all archive indexes of one locateArchives together, charged as they arrive: every write of every index in
 // flight, and every index read from the store, before anything is kept.
 struct IndexBudget {
     qint64 limit = 0;
@@ -295,6 +305,67 @@ private:
 
 Result<ArchiveLocator> NetworkSource::locateArchives(const QList<Md5> &archives)
 {
+    // The latest such config, should two list the same archives.
+    for (auto it = m_looseIndexOf.crbegin(); it != m_looseIndexOf.crend(); ++it)
+        if (it->first == archives)
+            return locate(archives, it->second);
+    return locate(archives, std::nullopt);
+}
+
+Result<FileIndex> NetworkSource::looseIndex(const Md5 &name, qint64 &budgetUsed, qsizetype entriesUsed)
+{
+    const QString what = QStringLiteral("loose-object index %1").arg(toHex(name));
+    IndexBudget budget{m_options.maxIndexBytesTotal, budgetUsed};
+    QByteArray body;
+    bool fromStore = false;
+    if (m_store && m_store->contains(StoreArea::Index, name)) {
+        // No more than what is left of the budget is read; a larger stored
+        // copy would not fit fetched either.
+        const qint64 left = std::max<qint64>(0, budget.limit - budget.used);
+        auto stored = m_store->read(StoreArea::Index, name, std::min(m_options.maxObjectBytes, left));
+        if (!stored && stored.error().kind == ErrorKind::TooLarge && left < m_options.maxObjectBytes)
+            return makeError(ErrorKind::TooLarge, overBudget(budget.limit));
+        if (stored) {
+            ++m_storeHits;
+            body = std::move(*stored);
+            budget.used += body.size();
+            fromStore = true;
+        }
+    }
+    if (!fromStore) {
+        const auto path = tavern::cdnPath(m_cdnPath, CdnArea::Data, name, u".index");
+        if (!path)
+            return path.error();
+        net::Request request = provenRequest(*path, StoreArea::Index, name);
+        const auto sink = std::static_pointer_cast<ProvingMemorySink>(request.sink);
+        request.sink = std::make_shared<BudgetedSink>(std::move(request.sink), budget);
+        if (const auto stop = cancelled(what))
+            return *stop;
+        const net::Outcome outcome = net::fetch(*m_cdn, std::move(request));
+        ++m_networkRequests;
+        if (!outcome.ok())
+            return fromOutcome(outcome, what);
+        body = sink->body();
+    }
+    if (budget.used > budget.limit)
+        return makeError(ErrorKind::TooLarge, overBudget(budget.limit));
+    // The entries its proven footer counts, before the parse allocates.
+    if (quint64(entriesUsed) + archiveIndexEntryCount(body).value_or(0) > quint64(m_options.maxIndexEntriesTotal))
+        return makeError(ErrorKind::TooLarge, QStringLiteral("the archive indexes and the loose-object index list more than %1 "
+                                                             "entries together")
+                                                  .arg(m_options.maxIndexEntriesTotal));
+    auto index = parseFileIndex(body, name);
+    if (!index)
+        return index.error().within(what);
+    if (!fromStore && m_store && m_store->writable())
+        if (const Status stored = m_store->put(StoreArea::Index, name, body); !stored)
+            return stored.error();
+    budgetUsed = budget.used;
+    return index;
+}
+
+Result<ArchiveLocator> NetworkSource::locate(const QList<Md5> &archives, const std::optional<Md5> &fileIndex)
+{
     if (const Status ready = setUpCdn(); !ready)
         return ready.error();
     QSet<QString> seen;
@@ -303,7 +374,8 @@ Result<ArchiveLocator> NetworkSource::locateArchives(const QList<Md5> &archives)
             return makeError(ErrorKind::Ambiguous, QStringLiteral("archive %1 is listed twice").arg(toHex(archive)));
         seen.insert(toHex(archive));
     }
-    // In batches (task 67, review draft 50): a batch's bodies are fetched in
+    // In batches, so the whole build's indexes are never in memory at once:
+    // a batch's bodies are fetched in
     // parallel (or read from the store), each is parsed and its entries go
     // into the locator, and the bodies and the parsed index are dropped
     // before the next batch. The totals of bytes and entries are bounded;
@@ -320,8 +392,7 @@ Result<ArchiveLocator> NetworkSource::locateArchives(const QList<Md5> &archives)
         QList<qsizetype> fetched;
         for (qsizetype i = start; i < end; ++i) {
             if (m_store && m_store->contains(StoreArea::Index, archives.at(i))) {
-                // What is left of the budget is the most that is read
-                // (third review T23): a larger stored index is refused by
+                // What is left of the budget is the most that is read: a larger stored index is refused by
                 // its size, before its bytes are in memory.
                 const qint64 left = std::max<qint64>(0, budget.limit - budget.used);
                 auto stored = m_store->read(StoreArea::Index, archives.at(i), std::min(m_options.maxObjectBytes, left));
@@ -355,8 +426,7 @@ Result<ArchiveLocator> NetworkSource::locateArchives(const QList<Md5> &archives)
             if (!outcomes[n].ok())
                 return fromOutcome(outcomes[n], QStringLiteral("archive index %1").arg(toHex(archives.at(fetched.at(qsizetype(n))))));
         // And the entries the batch's footers count, before any of it is
-        // parsed (the parse allocates per entry) or stored (third review
-        // T23). A proven footer is the archive's name, so its count is the
+        // parsed (the parse allocates per entry) or stored. A proven footer is the archive's name, so its count is the
         // index's or the index does not parse.
         quint64 batchEntries = 0;
         for (qsizetype i = start; i < end; ++i) {
@@ -389,6 +459,24 @@ Result<ArchiveLocator> NetworkSource::locateArchives(const QList<Md5> &archives)
             builder.add(i, *index);
         }
     }
+    // The loose-object index, with what is left of both budgets. Without
+    // it the lookup works as it always did: a key in no archive index is
+    // asked for as a loose object.
+    const QString without = QStringLiteral("so objects in no archive are asked for as loose objects without knowing that they are there");
+    if (!fileIndex) {
+        builder.setLooseNote(QStringLiteral("No loose-object index is named for these archives, %1.").arg(without));
+        return builder.finish();
+    }
+    qint64 used = budget.used;
+    const auto loose = looseIndex(*fileIndex, used, builder.entries());
+    if (isCancelled(m_options.cancel))
+        return makeError(ErrorKind::Network, QStringLiteral("loose-object index %1: cancelled").arg(toHex(*fileIndex)));
+    if (!loose) {
+        builder.setLooseNote(QStringLiteral("The loose-object index %1 could not be used (%2), %3.")
+                                 .arg(toHex(*fileIndex), loose.error().message, without));
+        return builder.finish();
+    }
+    builder.setLoose(*loose);
     return builder.finish();
 }
 

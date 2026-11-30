@@ -20,7 +20,12 @@ page index entries, and a few entries of the install manifest with every tag
 and the masks recomputed for those entries. The cuts keep the format's
 rules: pages stay in their order, so keys still rise, and every mask is
 rebuilt at the new length. The archive
-index seeds are the recorded indexes as they are. bin/check runs this before
+index seeds are the recorded indexes as they are, plus loose-object indexes
+(the CDN config's file-index, which is not recorded): written by
+fake_patch_service.loose_object_index from the keys and sizes of a recorded
+archive index, in 1 KiB and 4 KiB blocks, and, when Blizzard's own was
+fetched into build/loose-index/ (the CDN config's file-index key, fetched from data/ as src/engine/cdnurl.h builds the URL), its first blocks'
+entries written out again as a small index of the same layout. bin/check runs this before
 the fuzz stage; the BLTE decoding is the independent one in
 verify_fixture_formats.py, not the engine's.
 """
@@ -28,6 +33,7 @@ import json
 import sys
 from pathlib import Path
 
+from fake_patch_service import loose_object_index
 from verify_fixture_formats import FIXTURE, config, decode_blte
 
 BUILD_CONFIG = "db9bf1be15b694c65a3d16cf89c85b75.buildconfig"
@@ -109,8 +115,34 @@ def manifest_seeds():
 
 def index_seeds():
     meta = json.loads((FIXTURE / "index.json").read_text())
-    return {record["file"]: (FIXTURE / record["file"]).read_bytes()
-            for record in meta["files"] if record["file"].endswith(".index")}
+    seeds = {record["file"]: (FIXTURE / record["file"]).read_bytes()
+             for record in meta["files"] if record["file"].endswith(".index")}
+    # Loose-object indexes: the entries (key, size) of a recorded archive
+    # index without their offsets.
+    first = seeds["01a1eb34da1545335a6de51713f60a47.index"]
+    entries = []
+    blocks = (len(first) - 28) // (4096 + 24)
+    for block in range(0, blocks * 4096, 4096):
+        for at in range(block, block + 4096 - 23, 24):
+            key = first[at:at + 16]
+            if key == bytes(16):
+                break
+            entries.append((key, int.from_bytes(first[at + 16:at + 20], "big")))
+    seeds["loose-1k.index"] = loose_object_index(entries[:120], block_kib=1)[0]
+    seeds["loose-4k.index"] = loose_object_index(entries[:205], block_kib=4)[0]
+    for fetched in sorted((ROOT / "build" / "loose-index").glob("*.index"))[:1]:
+        data = fetched.read_bytes()
+        block_size = data[-28 + 11] * 1024
+        if data[-28 + 12] != 0 or not block_size:
+            continue
+        cut = []
+        for block in range(0, min(2 * block_size, len(data) - 28), block_size):
+            for at in range(block, block + block_size - 19, 20):
+                if data[at:at + 16] == bytes(16):
+                    break
+                cut.append((data[at:at + 16], int.from_bytes(data[at + 16:at + 20], "big")))
+        seeds["loose-fetched.index"] = loose_object_index(cut, block_kib=4)[0]
+    return seeds
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -160,7 +192,7 @@ def content_range_seeds():
 
 
 def callback_seeds():
-    """Callback addresses with the field names of the recorded login (doc-7 fact 2)."""
+    """Callback addresses with the field names of the recorded login."""
     shape = Path.home() / ".local" / "state" / "tavern" / "login-callback-shape.json"
     fields = ["ST", "accountId", "flowTrackingId", "flow_type"]
     if shape.is_file():

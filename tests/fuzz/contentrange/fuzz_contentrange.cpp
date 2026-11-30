@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // libFuzzer harness for the response headers a ranged download trusts
 // (src/net/contentrange.h): Content-Length and Content-Range, and the two
-// validators a resumed download puts into If-Range (task 60): a strong
+// validators a resumed download puts into If-Range: a strong
 // ETag and an IMF-fixdate Last-Modified.
 //
 // The parsers are compared with a second implementation written here from

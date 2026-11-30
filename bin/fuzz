@@ -52,7 +52,7 @@ CRASHES = ROOT / "build" / "fuzz-crashes"
 # name, project (relative to tests/), binary (relative to the project's build
 # directory), what it reads, extra libFuzzer flags.
 HARNESSES = [
-    ("archiveindex", "fuzz", "archiveindex/fuzz_archiveindex", "CDN archive indexes (network)", []),
+    ("archiveindex", "fuzz", "archiveindex/fuzz_archiveindex", "CDN archive and loose-object indexes (network)", []),
     ("blte", "fuzz", "blte/fuzz_blte", "BLTE objects, whole and streamed (network)", []),
     ("bytereader", "fuzz", "bytereader/fuzz_bytereader", "the byte reader every binary parser uses", []),
     ("encodingtable", "fuzz", "encodingtable/fuzz_encodingtable", "the encoding table (network)", []),

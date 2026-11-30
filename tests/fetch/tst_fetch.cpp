@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Fetching a build's objects (src/fetch), task 24, against the scripted
+// Fetching a build's objects (src/fetch), against the scripted
 // local server of tests/net serving the recorded build
 // fixtures/ngdp/37.0.2.256589.255790-eu: the patch tables, both configs,
 // the encoding table, the install manifest, the three recorded archive
@@ -13,6 +13,13 @@
 // 404), each shown to keep a bad object out of the store while a retry or
 // the next mirror recovers; cancellation; the parallel limit; progress; and
 // coalesced ranges.
+//
+// The loose-object index against synthetic builds
+// (tests/install/syntheticbuild.h), whose CDN config names one as
+// Blizzard's do: proven, cached and used, so no loose object is asked for
+// on a guess and an object on no path is never asked for; each way it can
+// be missing or wrong falls back to the guess and never stores a wrong
+// object.
 
 #include <QDirIterator>
 #include <QJsonArray>
@@ -27,6 +34,7 @@
 #include <zlib.h>
 
 #include "archivelocator.h"
+#include "canceltoken.h"
 #include "cdnurl.h"
 #include "contentfetcher.h"
 #include "fetch.h"
@@ -35,6 +43,7 @@
 #include "networksource.h"
 #include "tactconfig.h"
 #include "objectstore.h"
+#include "syntheticbuild.h"
 #include "tactsource.h"
 #include "testserver.h"
 
@@ -116,6 +125,52 @@ NetworkSourceOptions optionsFor(const TestServer &server, int parallel = 4)
     options.cdnMirrors = {server.base()};
     options.settings = quick(parallel);
     return options;
+}
+
+// Two archived files and three loose ones, of 70 000, 5 000 and 1 bytes.
+QList<test::SyntheticFile> looseFiles()
+{
+    QList<test::SyntheticFile> files;
+    files.append(test::SyntheticFile{"Data/archived-1", QByteArray(3000, 'a')});
+    files.append(test::SyntheticFile{"Data/archived-2", QByteArray(4000, 'b')});
+    test::SyntheticFile large{"Data/loose-large", QByteArray(70000, 'c')};
+    large.loose = true;
+    test::SyntheticFile small{"Data/loose-small", QByteArray(5000, 'd')};
+    small.loose = true;
+    test::SyntheticFile tiny{"Data/loose-tiny", QByteArray(1, 'e')};
+    tiny.loose = true;
+    files += {large, small, tiny};
+    return files;
+}
+
+QList<ObjectRequest> requestsOf(const InstallPlan &plan)
+{
+    QList<ObjectRequest> objects;
+    for (const PlannedFile &file : plan.files)
+        objects.append(ObjectRequest{file.contentKey, file.encodingKey, file.size, file.encodedSize});
+    return objects;
+}
+
+QList<FetchItem> itemsOf(const QList<ObjectRequest> &objects, const ArchiveLocator &locator)
+{
+    QList<FetchItem> items;
+    for (const ObjectRequest &object : objects)
+        items.append(locateItem(object, locator));
+    return items;
+}
+
+int looseHits(const TestServer &server, const test::SyntheticBuild &build)
+{
+    int hits = 0;
+    for (const test::SyntheticObject &object : build.objects)
+        if (object.loose)
+            hits += server.hitCount(object.path);
+    return hits;
+}
+
+QByteArray indexPath(const Md5 &name)
+{
+    return "/" + cdnPath(QStringLiteral("tpr/hs"), CdnArea::Data, name, u".index")->toLatin1();
 }
 
 qsizetype filesUnder(const QString &directory)
@@ -271,17 +326,25 @@ private slots:
     void storedObjectsAreNotFetched();
     void coalescedRanges();
     void sinkAndDestinationAreExclusive();
-    // Task 67 (review drafts 38 and 50).
+    // Limits on what the network may make Tavern hold, and where trust starts.
     void indexesHaveATotalBudget();
     void theIndexBudgetIsChargedWhileTheBytesArrive();
     void theIndexBudgetsHoldBeforeAnythingIsReadOrKept();
     void theVersionTablesComeOverHttps();
-    // Task 60: a broken body resumes into the same sink.
+    // A broken body resumes into the same sink.
     void brokenLooseObjectResumes_data();
     void brokenLooseObjectResumes();
     void brokenSpanResumesInAMemberAndInAGap_data();
     void brokenSpanResumesInAMemberAndInAGap();
     void brokenIndexResumesWithinItsBudget();
+
+    void looseObjectsComeFromTheirIndex();
+    void withoutALooseIndexLooseObjectsAreGuessed();
+    void anUnusableLooseIndexFallsBack_data();
+    void anUnusableLooseIndexFallsBack();
+    void anUnlistedObjectIsAskedForOnAGuess();
+    void aWrongLooseSizeNeverStoresAnything();
+    void aCancelStopsTheLooseIndex();
 
 private:
     std::unique_ptr<QTemporaryDir> m_dir;
@@ -356,7 +419,7 @@ void TestFetch::indexesAreFetchedProvenAndCached()
     const auto locator = network.locateArchives(archives);
     VERIFY_OK(locator);
     QCOMPARE(locator->archiveCount(), 3);
-    // doc-3: 1 056 entries in the first index; the other two are recorded
+    // 1 056 entries in the first index (tools/verify_fixture_formats.py); the other two are recorded
     // for the two sample files.
     QVERIFY(locator->entryCount() > 1056);
     const auto first = locator->find(*md5FromHex(u"0034e0ff2f918568f7ca8fe32732939d"));
@@ -710,7 +773,7 @@ void TestFetch::indexesHaveATotalBudget()
 
 void TestFetch::theIndexBudgetIsChargedWhileTheBytesArrive()
 {
-    // Second review R16: the total budget of the archive indexes is charged
+    // The total budget of the archive indexes is charged
     // as bytes arrive, across every index of a batch in flight, and a batch
     // that goes over it writes nothing to the store. One index of the batch
     // is answered with 4 MiB (more than the whole budget): the download is
@@ -766,7 +829,7 @@ void TestFetch::theVersionTablesComeOverHttps()
 
 void TestFetch::theIndexBudgetsHoldBeforeAnythingIsReadOrKept()
 {
-    // Third review T23. The entry budget: a batch whose indexes list more
+    // The entry budget: a batch whose indexes list more
     // entries than are left is refused before any of it is parsed or put
     // into the store. The byte budget: an index in the store larger than
     // what is left is refused before it is read into memory (a 512 MiB one
@@ -938,6 +1001,237 @@ void TestFetch::brokenIndexResumesWithinItsBudget()
     QCOMPARE(resumed[0].range, QByteArray("bytes=20000-45347"));
     QCOMPARE(resumed[0].ifRange, QByteArray("Thu, 21 May 2026 15:25:54 GMT"));
     QCOMPARE(*m_store->read(StoreArea::Index, archive), index);
+}
+
+void TestFetch::looseObjectsComeFromTheirIndex()
+{
+    const test::SyntheticBuild build = test::makeBuild(looseFiles(), QStringLiteral("1.0.0.1"), 1);
+    QVERIFY(build.fileIndex.has_value());
+    test::serveBuild(*m_server, build);
+    NetworkSource network(optionsFor(*m_server), &*m_store);
+    const auto plan = planInstall(network, PlanRequest{QStringLiteral("eu"), QStringLiteral("enUS")});
+    VERIFY_OK(plan);
+    QCOMPARE(plan->cdnConfig.fileIndex, build.fileIndex);
+    // The CDN config this source returned names the loose-object index.
+    const auto locator = network.locateArchives(plan->cdnConfig.archives);
+    VERIFY_OK(locator);
+    QVERIFY(locator->knowsLooseObjects());
+    QVERIFY2(locator->looseNote().isEmpty(), qPrintable(locator->looseNote()));
+    QCOMPARE(locator->looseCount(), 3);
+    for (const test::SyntheticObject &object : build.objects) {
+        QCOMPARE(locator->looseSize(object.encodingKey).has_value(), object.loose);
+        if (object.loose)
+            QCOMPARE(*locator->looseSize(object.encodingKey), object.encodedSize);
+    }
+    // Proven into the store with the archive indexes.
+    QCOMPARE(m_store->usage()->index.objects, plan->cdnConfig.archives.size() + 1);
+    QCOMPARE(m_server->hitCount(indexPath(*build.fileIndex)), 1);
+
+    const QList<FetchItem> items = itemsOf(requestsOf(*plan), *locator);
+    net::Downloader downloader({m_server->base()}, quick());
+    const FetchReport report = fetchContent(downloader, *m_store, items, fetchOptions());
+    QVERIFY(report.ok());
+    QCOMPARE(report.looseListed, 3);
+    QCOMPARE(report.looseGuessed, 0);
+    QCOMPARE(report.unlisted, 0);
+    QCOMPARE(looseHits(*m_server, build), 3);
+    for (const test::SyntheticObject &object : build.objects)
+        QVERIFY(m_store->contains(StoreArea::Content, object.contentKey));
+
+    // Next time from the store, proven again by its parse.
+    NetworkSource again(optionsFor(*m_server), &*m_store);
+    VERIFY_OK(planInstall(again, PlanRequest{QStringLiteral("eu"), QStringLiteral("enUS")}));
+    const auto stored = again.locateArchives(plan->cdnConfig.archives);
+    VERIFY_OK(stored);
+    QVERIFY(stored->knowsLooseObjects());
+    QCOMPARE(m_server->hitCount(indexPath(*build.fileIndex)), 1);
+    // A prune that keeps the build's CDN config keeps its loose index too.
+    StoreKeep keep;
+    keep.cdnConfigs = {build.cdnConfig};
+    keep.buildConfigs = {build.buildConfig};
+    VERIFY_OK(m_store->prune(keep));
+    QVERIFY(m_store->contains(StoreArea::Index, *build.fileIndex));
+}
+
+void TestFetch::withoutALooseIndexLooseObjectsAreGuessed()
+{
+    const test::SyntheticBuild build = test::makeBuild(looseFiles(), QStringLiteral("1.0.0.1"), 1, nullptr, false);
+    QVERIFY(!build.fileIndex);
+    test::serveBuild(*m_server, build);
+    NetworkSource network(optionsFor(*m_server), &*m_store);
+    const auto plan = planInstall(network, PlanRequest{QStringLiteral("eu"), QStringLiteral("enUS")});
+    VERIFY_OK(plan);
+    const auto locator = network.locateArchives(plan->cdnConfig.archives);
+    VERIFY_OK(locator);
+    QVERIFY(!locator->knowsLooseObjects());
+    QVERIFY2(locator->looseNote().contains(QLatin1String("No loose-object index")), qPrintable(locator->looseNote()));
+    net::Downloader downloader({m_server->base()}, quick());
+    const FetchReport report = fetchContent(downloader, *m_store, itemsOf(requestsOf(*plan), *locator), fetchOptions());
+    QVERIFY(report.ok());
+    QCOMPARE(report.looseListed, 0);
+    QCOMPARE(report.looseGuessed, 3);
+    QCOMPARE(m_store->usage()->index.objects, plan->cdnConfig.archives.size());
+}
+
+void TestFetch::anUnusableLooseIndexFallsBack_data()
+{
+    QTest::addColumn<QString>("how");
+    QTest::addColumn<QString>("said");
+    QTest::newRow("not found") << QStringLiteral("404") << QStringLiteral("not-found");
+    QTest::newRow("a wrong byte") << QStringLiteral("corrupt") << QStringLiteral("does not match");
+    QTest::newRow("cut short") << QStringLiteral("short") << QStringLiteral("loose-object index");
+    QTest::newRow("over the byte budget") << QStringLiteral("bytes") << QStringLiteral("larger than");
+    QTest::newRow("over the entry budget") << QStringLiteral("entries") << QStringLiteral("entries together");
+}
+
+void TestFetch::anUnusableLooseIndexFallsBack()
+{
+    QFETCH(QString, how);
+    QFETCH(QString, said);
+    const test::SyntheticBuild build = test::makeBuild(looseFiles(), QStringLiteral("1.0.0.1"), 1);
+    test::serveBuild(*m_server, build);
+    const QByteArray path = indexPath(*build.fileIndex);
+    QByteArray body = build.whole.value(path);
+    NetworkSourceOptions options = optionsFor(*m_server);
+    if (how == u"404") {
+        m_server->route(path, Script{.status = 404});
+    } else if (how == u"corrupt") {
+        body[100] = static_cast<char>(body.at(100) ^ 1);
+        m_server->route(path, Script{.body = body});
+    } else if (how == u"short") {
+        m_server->route(path, Script{.body = body.left(body.size() - 1)});
+    } else if (how == u"bytes") {
+        qint64 archives = 0;
+        for (auto it = build.whole.cbegin(); it != build.whole.cend(); ++it)
+            if (it.key().endsWith(".index") && it.key() != path)
+                archives += it.value().size();
+        options.maxIndexBytesTotal = archives + body.size() - 1;
+    } else {
+        options.maxIndexEntriesTotal = 3;
+    }
+    NetworkSource network(options, &*m_store);
+    const auto plan = planInstall(network, PlanRequest{QStringLiteral("eu"), QStringLiteral("enUS")});
+    VERIFY_OK(plan);
+    const auto locator = network.locateArchives(plan->cdnConfig.archives);
+    VERIFY_OK(locator);
+    QVERIFY(!locator->knowsLooseObjects());
+    QVERIFY2(locator->looseNote().contains(QLatin1String("could not be used")) && locator->looseNote().contains(said),
+             qPrintable(locator->looseNote()));
+    // Nothing of it was kept, and the loose objects are still fetched (on a
+    // guess), each proven by its keys.
+    QVERIFY(!m_store->contains(StoreArea::Index, *build.fileIndex));
+    net::Downloader downloader({m_server->base()}, quick());
+    const FetchReport report = fetchContent(downloader, *m_store, itemsOf(requestsOf(*plan), *locator), fetchOptions());
+    QVERIFY(report.ok());
+    QCOMPARE(report.looseGuessed, 3);
+}
+
+void TestFetch::anUnlistedObjectIsAskedForOnAGuess()
+{
+    // An object that the encoding table names but the CDN does not have:
+    // no archive index and no loose-object index lists it.
+    const test::SyntheticBuild build = test::makeBuild(looseFiles(), QStringLiteral("1.0.0.1"), 1);
+    test::serveBuild(*m_server, build);
+    const QByteArray missingContent(2000, 'm');
+    const QByteArray missingEncoded = test::blteOf(missingContent);
+    const ObjectRequest missing{md5Of(missingContent), test::blteKey(missingEncoded), quint64(missingContent.size()),
+                                quint64(missingEncoded.size())};
+    const QByteArray missingPath = "/" + cdnPath(QStringLiteral("tpr/hs"), CdnArea::Data, missing.encodingKey)->toLatin1();
+
+    QList<Md5> archives;
+    for (auto it = build.whole.cbegin(); it != build.whole.cend(); ++it)
+        if (it.key().endsWith(".index") && it.key() != indexPath(*build.fileIndex))
+            archives.append(*md5FromHex(QString::fromLatin1(it.key().mid(it.key().lastIndexOf('/') + 1).chopped(6))));
+    NetworkSource network(optionsFor(*m_server), &*m_store);
+    const auto known = network.locate(archives, build.fileIndex);
+    VERIFY_OK(known);
+    const FetchItem item = locateItem(missing, *known);
+    QVERIFY(item.unlisted);
+    net::Downloader downloader({m_server->base(), m_server->base()}, quick());
+    const FetchReport report = fetchContent(downloader, *m_store, {item}, fetchOptions());
+    QVERIFY(!report.ok());
+    QCOMPARE(report.unlisted, 1);
+    QCOMPARE(report.looseGuessed, 1);
+    QCOMPARE(report.requests, 1);
+    QCOMPARE(report.failures.size(), 1);
+    QCOMPARE(report.failures.first().kind, net::NetError::NotFound);
+    QCOMPARE(m_server->hitCount(missingPath), 2);
+
+    // Without the index the same object is asked for on a guess: a
+    // not-found answer from every mirror (two here).
+    const auto guessing = network.locate(archives, std::nullopt);
+    VERIFY_OK(guessing);
+    const FetchReport guessed = fetchContent(downloader, *m_store, {locateItem(missing, *guessing)}, fetchOptions());
+    QVERIFY(!guessed.ok());
+    QCOMPARE(guessed.looseGuessed, 1);
+    QCOMPARE(m_server->hitCount(missingPath), 4);
+
+    // An index that lags behind: the CDN has the object although no index
+    // lists it. The guess finds it, and its keys prove it.
+    {
+        TestServer late;
+        QVERIFY(late.listen());
+        late.route(missingPath, Script{.body = missingEncoded});
+        net::Downloader lateDownloader({late.base()}, quick());
+        const FetchReport found = fetchContent(lateDownloader, *m_store, {item}, fetchOptions());
+        QVERIFY2(found.ok(), qPrintable(found.failures.isEmpty() ? QString() : found.failures.first().message));
+        QCOMPARE(found.unlisted, 1);
+        QCOMPARE(*m_store->read(StoreArea::Content, missing.contentKey), missingContent);
+    }
+}
+
+void TestFetch::aWrongLooseSizeNeverStoresAnything()
+{
+    // A loose-object index that is whole and named right but gives a wrong
+    // size: where the plan has no size of its own the index's is used and
+    // the object fails; it never enters the store. Where the plan has one,
+    // the plan's wins.
+    const test::SyntheticBuild build = test::makeBuild(looseFiles(), QStringLiteral("1.0.0.1"), 1);
+    test::serveBuild(*m_server, build);
+    QList<test::SyntheticObject> loose;
+    for (const test::SyntheticObject &object : build.objects)
+        if (object.loose) {
+            loose.append(object);
+            loose.last().encodedSize += 1;
+        }
+    Md5 wrongName{};
+    const QByteArray wrong = test::looseObjectIndex(loose, wrongName);
+    m_server->route(indexPath(wrongName), Script{.body = wrong});
+    NetworkSource network(optionsFor(*m_server), &*m_store);
+    const auto locator = network.locate({}, wrongName);
+    VERIFY_OK(locator);
+    QVERIFY(locator->knowsLooseObjects());
+    net::Downloader downloader({m_server->base()}, quick());
+    for (const test::SyntheticObject &object : loose) {
+        const ObjectRequest withoutSize{object.contentKey, object.encodingKey, object.contentSize, std::nullopt};
+        const FetchReport failed = fetchContent(downloader, *m_store, {locateItem(withoutSize, *locator)}, fetchOptions());
+        QVERIFY(!failed.ok());
+        QCOMPARE(failed.looseListed, 1);
+        QVERIFY(!m_store->contains(StoreArea::Content, object.contentKey));
+        const ObjectRequest withSize{object.contentKey, object.encodingKey, object.contentSize, object.encodedSize - 1};
+        const FetchReport fetched = fetchContent(downloader, *m_store, {locateItem(withSize, *locator)}, fetchOptions());
+        QVERIFY(fetched.ok());
+        QVERIFY(m_store->contains(StoreArea::Content, object.contentKey));
+    }
+}
+
+void TestFetch::aCancelStopsTheLooseIndex()
+{
+    const test::SyntheticBuild build = test::makeBuild(looseFiles(), QStringLiteral("1.0.0.1"), 1);
+    test::serveBuild(*m_server, build);
+    m_server->route(indexPath(*build.fileIndex), Script{.body = build.whole.value(indexPath(*build.fileIndex)), .headerDelayMs = 2000});
+    CancelToken cancel;
+    NetworkSourceOptions options = optionsFor(*m_server);
+    options.cancel = &cancel;
+    NetworkSource network(options, &*m_store);
+    QTimer::singleShot(100, [&cancel] { cancel.cancel(); });
+    QElapsedTimer clock;
+    clock.start();
+    const auto locator = network.locate({}, build.fileIndex);
+    QVERIFY(!locator);
+    QVERIFY2(locator.error().message.contains(QLatin1String("cancel")), qPrintable(locator.error().message));
+    QVERIFY(clock.elapsed() < 1500);
+    QVERIFY(!m_store->contains(StoreArea::Index, *build.fileIndex));
 }
 
 QTEST_GUILESS_MAIN(TestFetch)

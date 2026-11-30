@@ -21,8 +21,8 @@
 //  - the address as logged never shows the query: it does not change when
 //    only the ST value does.
 //
-// The seeds are the callback shape recorded from a real login (task 70, its
-// field names in order, with made-up values) and the card's examples.
+// The seeds are the callback shape recorded from a real login (its field
+// names in order, with made-up values) and the shapes src/game expects.
 
 #include <QByteArray>
 #include <QJsonDocument>

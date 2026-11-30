@@ -5,8 +5,8 @@
 // exactly as Blizzard's patch service and CDN serve a real one: the versions
 // and cdns tables, both configs, the encoding table and the install manifest
 // as BLTE objects, archive indexes, archives answered by byte range, and
-// loose objects. Written from the layouts in cards doc-2 and doc-3 (the
-// formats the engine's parsers read), not from the parsers, so a parser bug
+// loose objects. Written from the layouts of https://wowdev.wiki/TACT and
+// https://wowdev.wiki/BLTE (the formats the engine's parsers read), not from the parsers, so a parser bug
 // does not hide behind a matching generator bug; the recorded build's own
 // tests cover the real bytes.
 //
@@ -29,7 +29,7 @@
 namespace tavern::test {
 
 struct SyntheticFile {
-    // The path in the install manifest (before the doc-4 mapping).
+    // The path in the install manifest (before the mapping of src/engine/installlayout.h).
     QByteArray path;
     QByteArray content;
     // Default: OSX, enUS, Production.
@@ -64,6 +64,10 @@ struct SyntheticBuild {
     // Content key (hex) -> where it is.
     QHash<QString, SyntheticObject> objects;
     QList<SyntheticFile> files;
+    // The loose-object index the CDN config names (`file-index`), listing
+    // every loose object of the build; nullopt when it has none or the
+    // build was made without one.
+    std::optional<Md5> fileIndex;
 
     // Every object of `files` whose content key is not in `earlier`.
     QList<SyntheticObject> newObjects(const SyntheticBuild &earlier) const;
@@ -72,16 +76,23 @@ struct SyntheticBuild {
 inline constexpr char syntheticCdnPath[] = "tpr/hs";
 
 // `earlier`: the build this one updates (its archives stay listed and
-// unchanged content keeps its place).
+// unchanged content keeps its place). `withFileIndex`: the CDN config names
+// a loose-object index of the build's loose objects (as Blizzard's CDN
+// configs do) when there is at least one.
 SyntheticBuild makeBuild(const QList<SyntheticFile> &files, const QString &versionsName, quint32 buildId,
-                         const SyntheticBuild *earlier = nullptr);
+                         const SyntheticBuild *earlier = nullptr, bool withFileIndex = true);
+
+// A loose-object index (fileindex.h) of `objects`: 4 KiB blocks of 20-byte
+// entries (key, 4-byte big-endian size, no offset field), the TOC and the
+// footer with a zero offset width; `name` is set to the MD5 of the footer.
+QByteArray looseObjectIndex(QList<SyntheticObject> objects, Md5 &name);
 
 // Routes every path of `build` (replacing the tables an earlier build had).
 void serveBuild(TestServer &server, const SyntheticBuild &build);
 
 // A BLTE object of `content`: chunks of `chunkSize`, every other one zlib.
 QByteArray blteOf(const QByteArray &content, qsizetype chunkSize = 4096);
-// Its encoding key: the MD5 of the BLTE header (doc-3).
+// Its encoding key: the MD5 of the BLTE header.
 Md5 blteKey(const QByteArray &encoded);
 
 // Bytes served for content (archive ranges and loose objects) according to

@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// libFuzzer harness for the archive index parser (src/engine/archiveindex.h).
+// libFuzzer harness for the two parsers of the CDN's block indexes
+// (src/engine/blockindex.h): an archive's index (archiveindex.h) and the
+// loose-object index (fileindex.h), which differ only in the footer's offset
+// width (zero for the loose one). Every input goes to both; at most one
+// accepts it.
 //
 // Every input is parsed twice, each time under the name it would have (the
 // MD5 of its last 28 bytes), so the name check never stops it:
@@ -16,7 +20,12 @@
 // counts adding up to the footer's count, and every entry found again by
 // its key. A broken promise traps like a crash does.
 //
-// The seeds are the three recorded indexes (bin/check copies them). By hand:
+// A loose-object index that parses must keep the same promises without the
+// offset: keys rising strictly, every size above zero, the block counts
+// adding up to the footer's count, every entry found again by its key.
+//
+// The seeds are the three recorded indexes and small loose-object indexes
+// written by tools/make_fuzz_seeds.py (bin/check copies them). By hand:
 //   build/check/fuzz/tests/fuzz/archiveindex/fuzz_archiveindex -max_total_time=60 \
 //       build/fuzz-corpus/archiveindex build/check/fuzz-seeds/archiveindex
 
@@ -27,6 +36,7 @@
 #include <limits>
 
 #include "archiveindex.h"
+#include "fileindex.h"
 #include "md5.h"
 
 using namespace tavern;
@@ -63,10 +73,41 @@ void checkIndex(const Result<ArchiveIndex> &index)
     CHECK(quint64(total) == index->footer().entryCount);
 }
 
-Result<ArchiveIndex> parseUnderOwnName(const QByteArray &data)
+void checkLooseIndex(const Result<FileIndex> &index)
 {
-    const Md5 name = data.size() >= archiveIndexFooterSize ? md5Of(QByteArrayView(data).last(archiveIndexFooterSize)) : Md5{};
-    return parseArchiveIndex(data, name);
+    if (!index)
+        return;
+    CHECK(index->footer().offsetBytes == 0);
+    std::optional<Md5> previous;
+    for (const FileIndexEntry &entry : index->entries()) {
+        CHECK(!previous || *previous < entry.encodingKey);
+        previous = entry.encodingKey;
+        CHECK(entry.size > 0);
+        const auto found = index->find(entry.encodingKey);
+        CHECK(found && found->size == entry.size);
+    }
+    qsizetype total = 0;
+    for (const qsizetype count : index->blockEntryCounts()) {
+        CHECK(count > 0);
+        total += count;
+    }
+    CHECK(total == index->entries().size());
+    CHECK(quint64(total) == index->footer().entryCount);
+}
+
+Md5 ownName(const QByteArray &data)
+{
+    return data.size() >= archiveIndexFooterSize ? md5Of(QByteArrayView(data).last(archiveIndexFooterSize)) : Md5{};
+}
+
+// Both kinds; never both accepted.
+void parseUnderOwnName(const QByteArray &data)
+{
+    const auto archive = parseArchiveIndex(data, ownName(data));
+    const auto loose = parseFileIndex(data, ownName(data));
+    CHECK(!(archive.ok() && loose.ok()));
+    checkIndex(archive);
+    checkLooseIndex(loose);
 }
 
 void writeShortHash(QByteArray &data, qsizetype at, QByteArrayView of)
@@ -106,10 +147,8 @@ bool rechecksum(QByteArray &data)
 extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t *data, std::size_t size)
 {
     QByteArray input(reinterpret_cast<const char *>(data), qsizetype(size));
-    checkIndex(parseUnderOwnName(input));
-    if (rechecksum(input)) {
-        const auto index = parseUnderOwnName(input);
-        checkIndex(index);
-    }
+    parseUnderOwnName(input);
+    if (rechecksum(input))
+        parseUnderOwnName(input);
     return 0;
 }

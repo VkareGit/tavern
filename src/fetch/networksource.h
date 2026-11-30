@@ -3,12 +3,9 @@
 
 // TactSource over the network: the patch service's two tables and every
 // object a build's CDN serves, through the download layer (src/net), each
-// proven before it is returned. Written from behaviour card doc-2 ("Karta:
-// usługa wersji, CDN i pliki konfiguracyjne": facts 1 to 5, the version
-// service, the cdns row, the URL shape, a config's MD5) and doc-3 ("Karta:
-// BLTE, tabela kodowania, manifest instalacji, indeks archiwum": an object's
-// encoding key, an index's footer, a range out of an archive); public
-// sources: https://wowdev.wiki/TACT#HTTP_URLs and
+// proven before it is returned (the version service, the cdns row, the URL
+// shape, a config's MD5, an object's encoding key, an index's footer, a
+// range out of an archive). Public sources: https://wowdev.wiki/TACT#HTTP_URLs and
 // https://cascette-rs.readthedocs.io/en/latest/protocols/cdn.html.
 //
 // What is proven before a response counts (a failed proof is a Mismatch, so
@@ -19,10 +16,12 @@
 //   manifest                (header MD5, every chunk's MD5, modes, zlib)
 //   archive index           footer, TOC and every block against the archive
 //                           name; never by archives-index-size, which does
-//                           not match the real lengths (doc-2 fact 8)
+//                           not match the real lengths (measured on all 97
+//                           indexes of the recorded build)
+//   loose-object index      the same, against the CDN config's file-index
 //   loose object, range     only the length; the caller decodes them
 //
-// Where trust starts (task 67, review draft 38). The versions table names
+// Where trust starts. The versions table names
 // the build config and CDN config by their MD5; from there every byte is
 // proven by a hash chain (configs by their MD5, the encoding table and
 // install manifest by their encoding keys, every file by its content key).
@@ -30,7 +29,7 @@
 // with the certificate checked (Qt's default; no error is ignored) from
 // Blizzard's version service, https://{region}.version.battle.net/v2/products
 // /hsb/{versions,cdns}, which serves the same bytes as the plain-HTTP patch
-// service (measured 2026-11-29, recorded in card doc-2). There is no silent
+// service (measured 2026-11-29 for us, eu, kr and tw). There is no silent
 // fallback to http for them: the default list holds only https hosts, and
 // patchServiceAuthenticated() says false when a caller (a test, a mirror
 // given on the command line) names a plain-http one. Bulk data (configs,
@@ -46,7 +45,7 @@
 //
 // The calls block: each spins a local event loop (net/fetch.h) until its
 // requests end, so this needs a QCoreApplication and must be used from one
-// thread. With a cancel token (second review R17) a cancel ends every
+// thread. With a cancel token a cancel ends every
 // request of the source at once, in flight, queued or waiting for a retry,
 // and every call after it fails without asking the network: closing the
 // window does not wait out a metadata request's timeouts. Large objects never go through here into memory; contentfetcher.h
@@ -58,10 +57,12 @@
 
 #include <memory>
 #include <optional>
+#include <utility>
 
 #include "archivelocator.h"
 #include "canceltoken.h"
 #include "downloader.h"
+#include "fileindex.h"
 #include "objectstore.h"
 #include "request.h"
 #include "tactsource.h"
@@ -87,15 +88,14 @@ struct NetworkSourceOptions {
     // The cdns row to use.
     QString region;
     // Empty: "http://{host}" for each host of the region's cdns row, in its
-    // order (doc-2 fact 3). Tests point this at a local server.
+    // order. Tests point this at a local server.
     QList<QUrl> cdnMirrors;
     // Empty: the row's Path.
     QString cdnPath;
     net::Settings settings;
     // The most bytes any one response kept in memory may have.
     qint64 maxObjectBytes = qint64(64) << 20;
-    // All archive indexes of a build together (task 67, review draft 50):
-    // their bytes and their entries. The recorded build has 97 indexes of
+    // All archive indexes of a build together: their bytes and their entries. The recorded build has 97 indexes of
     // 2.6 MB with 84 871 distinct entries; these limits are about 60 and 47
     // times that. The indexes are read in batches of indexBatch, so at most
     // one batch of raw bytes and one parsed index are held at once: for the
@@ -121,6 +121,16 @@ public:
 
     // The indexes of `archives`, fetched in parallel (or read from the
     // store), each proven, as one lookup. Fails if any index cannot be had.
+    // Then the loose-object index `fileIndex` (fileindex.h), within what is
+    // left of the same budgets, so the lookup also knows which objects are
+    // loose. That one is optional: when it is not given, cannot be fetched,
+    // fails its checks or does not fit the budgets, the lookup works as
+    // without it and its looseNote() says so in one sentence. Only a cancel
+    // fails the call.
+    Result<ArchiveLocator> locate(const QList<Md5> &archives, const std::optional<Md5> &fileIndex);
+    // locate() with the loose-object index of the CDN config this source
+    // returned last (object(), from the network or the store) whose archive
+    // list is `archives`; without one when it returned no such config.
     Result<ArchiveLocator> locateArchives(const QList<Md5> &archives);
 
     // The CDN downloader and data path, set up from the cdns table (fetched
@@ -143,6 +153,11 @@ private:
     // A whole body into memory, proven for `key` in `area` by the sink
     // before the response counts.
     net::Request provenRequest(const QString &path, StoreArea area, const Md5 &key) const;
+    // The loose-object index `name`, from the store or the network, proven
+    // and parsed, its bytes charged to `budgetUsed` against
+    // maxIndexBytesTotal and its entries, with `entriesUsed` already held,
+    // against maxIndexEntriesTotal.
+    Result<FileIndex> looseIndex(const Md5 &name, qint64 &budgetUsed, qsizetype entriesUsed);
 
     NetworkSourceOptions m_options;
     ObjectStore *m_store = nullptr;
@@ -151,6 +166,9 @@ private:
     std::unique_ptr<CancelSubscription> m_cancelSubscription;
     QString m_cdnPath;
     std::optional<QByteArray> m_cdnsTable;
+    // For every CDN config object() returned: its archive list and its
+    // loose-object index (locateArchives).
+    QList<std::pair<QList<Md5>, std::optional<Md5>>> m_looseIndexOf;
     qint64 m_networkRequests = 0;
     qint64 m_storeHits = 0;
 };

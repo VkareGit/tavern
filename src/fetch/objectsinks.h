@@ -17,17 +17,16 @@
 // - ProvingMemorySink: a small whole body kept in memory and handed to a
 //   proof (a config's MD5, an index's footer) before it counts.
 //
-// All three can go on after a broken connection (net::BodySink::resume,
-// task 60): the decoder, the span's position and the memory are kept as
+// All three can go on after a broken connection (net::BodySink::resume):
+// the decoder, the span's position and the memory are kept as
 // they were, and the next bytes continue them. Each proves the whole body
 // (the encoding and content keys, every member, the proof), so a resumed
 // body that is not the object fails like any wrong body. One that failed
 // for its own reason (a wrong byte, a full disk) does not resume.
 //
-// Written from behaviour card doc-3 ("Karta: BLTE, tabela kodowania,
-// manifest instalacji, indeks archiwum": BLTE, the archive index and its
-// footer) and card doc-2 (a config is named by its MD5), for task 24
-// ("Pobieranie plików luzem i z archiwów"); checked against the recorded
+// Written from https://wowdev.wiki/TACT and https://wowdev.wiki/BLTE (BLTE,
+// the archive index and its footer, a config named by its MD5); checked
+// against the recorded
 // objects under fixtures/ngdp/37.0.2.256589.255790-eu/ (*.range, *.loose,
 // *.index) by tests/fetch.
 

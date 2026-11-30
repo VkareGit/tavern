@@ -1,12 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The archive index parser, checked against the three recorded indexes and
-// the numbers of behaviour card doc-3 (its "Jak sprawdzić" table;
-// tools/verify_fixture_formats.py prints "INDEX blocks=7 entries=1056
+// the numbers an independent reader gives (tools/verify_fixture_formats.py
+// prints "INDEX blocks=7 entries=1056
 // TOC=137c8973f5d6528c footer=fac976710efe7907"), against small indexes
 // built here to reach each refusal, and end to end, offline: from a path in
 // the install manifest to its content key, its encoding key, the archive
 // index entry or the loose object, the recorded bytes, the BLTE decoder and
 // the MD5 of the result, which must be the content key again.
+//
+// The loose-object index (fileindex.h, the CDN config's file-index) shares
+// the layout with a zero-byte offset field; it is built here the same way
+// and refused at each check. Its real bytes are not in the repository: with
+// TAVERN_LOOSE_INDEX naming the fetched file (the CDN config's file-index
+// key, fetched from data/ as src/engine/cdnurl.h builds the URL), the
+// test also reads Blizzard's and checks it against its measured numbers and
+// against the recording (its loose object listed with its size, no
+// recorded archive member listed).
 
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -20,6 +29,7 @@
 #include "blte.h"
 #include "cdnurl.h"
 #include "encodingtable.h"
+#include "fileindex.h"
 #include "fixtures.h"
 #include "installmanifest.h"
 #include "md5.h"
@@ -188,6 +198,31 @@ Result<ArchiveIndex> parseBuilt(const IndexSpec &spec)
     return parseArchiveIndex(built.bytes, built.name);
 }
 
+IndexSpec looseSpec()
+{
+    IndexSpec spec;
+    spec.offsetBytes = 0;
+    // 1 KiB blocks hold 51 entries of 20 bytes and 4 bytes of padding;
+    // three blocks, the last one part full.
+    QList<Entry> first;
+    QList<Entry> second;
+    QList<Entry> third;
+    for (int n = 1; n <= 51; ++n)
+        first.append(Entry{numbered(n), quint64(n) * 70000, 0});
+    for (int n = 52; n <= 102; ++n)
+        second.append(Entry{numbered(n), quint64(n) * 70000, 0});
+    for (int n = 103; n <= 110; ++n)
+        third.append(Entry{numbered(n), quint64(n) * 70000, 0});
+    spec.blocks = {first, second, third};
+    return spec;
+}
+
+Result<FileIndex> parseLoose(const IndexSpec &spec)
+{
+    const BuiltIndex built = buildIndex(spec);
+    return parseFileIndex(built.bytes, built.name);
+}
+
 Result<ArchiveIndex> recordedIndex(const char *name)
 {
     return parseArchiveIndex(recordedFile(QString::fromLatin1(name) + QStringLiteral(".index")), key(name));
@@ -238,7 +273,7 @@ class TestArchiveIndex : public QObject {
     Q_OBJECT
 
 private slots:
-    // The card's numbers for the first archive of the CDN config.
+    // The measured numbers for the first archive of the CDN config.
     void recordedFirstIndex()
     {
         const QByteArray data = recordedFile(QStringLiteral("01a1eb34da1545335a6de51713f60a47.index"));
@@ -258,7 +293,7 @@ private slots:
         QCOMPARE(footer.entryCount, 1056u);
         QCOMPARE(hex8(footer.tocHash), QStringLiteral("137c8973f5d6528c"));
         QCOMPARE(hex8(footer.footerHash), QStringLiteral("fac976710efe7907"));
-        // The layout the card gives: 7 blocks, the TOC from 28 672, the
+        // The measured layout: 7 blocks, the TOC from 28 672, the
         // footer from 28 840; the block checksums it names.
         QCOMPARE(7 * 4096 + 7 * 24 + 28, data.size());
         QCOMPARE(toHex(md5Of(QByteArrayView(data).first(4096))).left(16), QStringLiteral("fcf70e9d34c9e891"));
@@ -286,7 +321,7 @@ private slots:
         QVERIFY(!index->find(key("ffffffffffffffffffffffffffffffff")).has_value());
         QVERIFY(!index->find(key("0034e0ff2f918568f7ca8fe32732939e")).has_value());
 
-        // As the card notes, none of its keys belongs to this build.
+        // As measured, none of its keys belongs to this build.
         const Build tables = recordedBuildTables();
         const auto encoding = parseEncodingTable(tables.encodingBytes);
         VERIFY_OK(encoding);
@@ -583,6 +618,156 @@ private slots:
         IndexSpec count = sampleSpec();
         count.count = 89;
         VERIFY_ERROR(parseBuilt(count), ErrorKind::Mismatch, "holds 90 entries, its footer counts 89");
+    }
+
+    void looseIndex()
+    {
+        const auto index = parseLoose(looseSpec());
+        VERIFY_OK(index);
+        QCOMPARE(index->blockEntryCounts(), (QList<qsizetype>{51, 51, 8}));
+        QCOMPARE(index->entries().size(), 110);
+        QCOMPARE(index->footer().offsetBytes, quint8(0));
+        for (int n = 1; n <= 110; ++n) {
+            const auto found = index->find(numbered(n));
+            QVERIFY(found.has_value());
+            QCOMPARE(found->size, quint64(n) * 70000);
+        }
+        QVERIFY(!index->find(numbered(0)).has_value());
+        QVERIFY(!index->find(numbered(111)).has_value());
+
+        // Blizzard's profile: 4 KiB blocks of 204 entries and 16 bytes of
+        // padding; 205 entries make a full block and one of a single entry.
+        IndexSpec real;
+        real.offsetBytes = 0;
+        real.blockKiB = 4;
+        QList<Entry> full;
+        for (int n = 1; n <= 204; ++n)
+            full.append(Entry{numbered(n), 64654, 0});
+        real.blocks = {full, {Entry{numbered(205), 473276833, 0}}};
+        const auto realIndex = parseLoose(real);
+        VERIFY_OK(realIndex);
+        QCOMPARE(realIndex->blockEntryCounts(), (QList<qsizetype>{204, 1}));
+        QCOMPARE(realIndex->find(numbered(205))->size, quint64(473276833));
+        IndexSpec realTail = real;
+        realTail.editBlocks = [](QList<QByteArray> &blocks) { blocks[0][4095] = 1; };
+        VERIFY_ERROR(parseLoose(realTail), ErrorKind::Malformed, "block 0 has non-zero bytes");
+
+        // Every size width from 1 to 8 bytes.
+        for (quint8 width = 1; width <= 8; ++width) {
+            IndexSpec sized = looseSpec();
+            sized.sizeBytes = width;
+            const quint64 largest = width == 8 ? ~quint64(0) : (quint64(1) << (8 * width)) - 1;
+            sized.blocks = {{Entry{numbered(1), 1, 0}, Entry{numbered(2), largest, 0}}};
+            const auto parsed = parseLoose(sized);
+            VERIFY_OK(parsed);
+            QCOMPARE(parsed->entries().last().size, largest);
+        }
+    }
+
+    // Each check of the shared layout, reached in a loose-object index, and
+    // the two kinds refusing each other.
+    void looseIndexRefusals()
+    {
+        const BuiltIndex good = buildIndex(looseSpec());
+        VERIFY_OK(parseFileIndex(good.bytes, good.name));
+        VERIFY_ERROR(parseFileIndex(QByteArray(27, '\0'), Md5{}), ErrorKind::Malformed, "loose-object index: the index is 27 bytes");
+        VERIFY_ERROR(parseFileIndex(good.bytes, numbered(7)), ErrorKind::Mismatch, "is not the index's name");
+        VERIFY_ERROR(parseArchiveIndex(good.bytes, good.name), ErrorKind::Unsupported, "without offsets");
+        const BuiltIndex archive = buildIndex(sampleSpec());
+        VERIFY_ERROR(parseFileIndex(archive.bytes, archive.name), ErrorKind::Unsupported, "4-byte offsets is not a loose-object index");
+
+        IndexSpec footerHash = looseSpec();
+        footerHash.breakFooterHash = true;
+        VERIFY_ERROR(parseLoose(footerHash), ErrorKind::Mismatch, "footer's checksum");
+        IndexSpec version = looseSpec();
+        version.version = 2;
+        VERIFY_ERROR(parseLoose(version), ErrorKind::Unsupported, "version 2");
+        IndexSpec keys = looseSpec();
+        keys.keyBytes = 9;
+        VERIFY_ERROR(parseLoose(keys), ErrorKind::Unsupported, "9-byte keys");
+        IndexSpec sizes = looseSpec();
+        sizes.sizeBytes = 0;
+        VERIFY_ERROR(parseLoose(sizes), ErrorKind::Unsupported, "0-byte sizes");
+        sizes.sizeBytes = 9;
+        VERIFY_ERROR(parseLoose(sizes), ErrorKind::Unsupported, "9-byte sizes");
+        IndexSpec toc = looseSpec();
+        toc.breakTocHash = true;
+        VERIFY_ERROR(parseLoose(toc), ErrorKind::Mismatch, "TOC's checksum");
+        IndexSpec block = looseSpec();
+        block.editToc = [](QByteArray &bytes) { bytes[3 * 16 + 16] = static_cast<char>(bytes.at(3 * 16 + 16) ^ 1); };
+        VERIFY_ERROR(parseLoose(block), ErrorKind::Mismatch, "block 2 does not match its checksum");
+        IndexSpec lastKey = looseSpec();
+        lastKey.editToc = [](QByteArray &bytes) { bytes[15] = 0; };
+        VERIFY_ERROR(parseLoose(lastKey), ErrorKind::Mismatch, "block 0 ends with");
+        IndexSpec order = looseSpec();
+        std::swap(order.blocks[1][3], order.blocks[1][4]);
+        VERIFY_ERROR(parseLoose(order), ErrorKind::Malformed, "block 1: key");
+        IndexSpec zeroSize = looseSpec();
+        zeroSize.blocks[2][1].size = 0;
+        VERIFY_ERROR(parseLoose(zeroSize), ErrorKind::Malformed, "has size zero");
+        IndexSpec padding = looseSpec();
+        padding.editBlocks = [](QList<QByteArray> &blocks) { blocks[0][1023] = 1; };
+        VERIFY_ERROR(parseLoose(padding), ErrorKind::Malformed, "block 0 has non-zero bytes");
+        IndexSpec empty = looseSpec();
+        empty.blocks[1] = {};
+        VERIFY_ERROR(parseLoose(empty), ErrorKind::Malformed, "block 1 holds no entry");
+        IndexSpec count = looseSpec();
+        count.count = 111;
+        VERIFY_ERROR(parseLoose(count), ErrorKind::Mismatch, "holds 110 entries, its footer counts 111");
+
+        for (qsizetype length = 0; length < good.bytes.size(); length += 7)
+            QVERIFY(!parseFileIndex(QByteArrayView(good.bytes).first(length), good.name).ok());
+        for (qsizetype i = 0; i < good.bytes.size(); i += 13) {
+            QByteArray copy = good.bytes;
+            copy[i] = static_cast<char>(copy.at(i) ^ 0x10);
+            QVERIFY(!parseFileIndex(copy, good.name).ok());
+        }
+    }
+
+    // Blizzard's loose-object index of the recorded build, when it was
+    // fetched (not in the repository): its measured numbers, the recorded
+    // loose object listed at its length, the recorded archive members not.
+    void recordedBuildLooseIndex()
+    {
+        const QString path = qEnvironmentVariable("TAVERN_LOOSE_INDEX");
+        if (path.isEmpty())
+            QSKIP("TAVERN_LOOSE_INDEX is not set (the index is fetched, not recorded)");
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const QByteArray bytes = file.readAll();
+        const auto cdn = parseCdnConfig(recordedFile(QStringLiteral("dfe3d976961f045f3b057ee3b984b565.cdnconfig")));
+        VERIFY_OK(cdn);
+        QVERIFY(cdn->fileIndex.has_value());
+        QCOMPARE(toHex(*cdn->fileIndex), QStringLiteral("9530fc99df2d8ee12b032562f62a9098"));
+        QCOMPARE(quint64(bytes.size()), cdn->fileIndexSize.value_or(0));
+        const auto index = parseFileIndex(bytes, *cdn->fileIndex);
+        VERIFY_OK(index);
+        const ArchiveIndexFooter &footer = index->footer();
+        QCOMPARE(footer.blockSizeKiB, quint8(4));
+        QCOMPARE(footer.offsetBytes, quint8(0));
+        QCOMPARE(footer.sizeBytes, quint8(4));
+        QCOMPARE(footer.keyBytes, quint8(16));
+        QCOMPARE(footer.hashBytes, quint8(8));
+        QCOMPARE(footer.entryCount, quint32(76543));
+        QCOMPARE(index->blockCount(), 376);
+        QCOMPARE(index->entries().size(), 76543);
+        QCOMPARE(index->blockEntryCounts().first(), 204);
+        QCOMPARE(index->blockEntryCounts().last(), 43);
+
+        const auto loose = index->find(key("40563c9104d6e73f4fb15e288213aba7"));
+        QVERIFY(loose.has_value());
+        QCOMPARE(loose->size, quint64(recordedFile(QStringLiteral("40563c9104d6e73f4fb15e288213aba7.loose")).size()));
+        int archived = 0;
+        for (const char *name : {"01a1eb34da1545335a6de51713f60a47", "76ac32f6a96482834d4b2e5e55a117cd", "839fbe893e28e1e82cd1b8f22b45821c"}) {
+            const auto archiveIndex = recordedIndex(name);
+            VERIFY_OK(archiveIndex);
+            for (const ArchiveIndexEntry &entry : archiveIndex->entries()) {
+                QVERIFY2(!index->find(entry.encodingKey), qPrintable(toHex(entry.encodingKey)));
+                ++archived;
+            }
+        }
+        qInfo("loose-object index: %lld entries, %lld blocks; none of the %d entries of the three recorded archive indexes listed",
+              qlonglong(index->entries().size()), qlonglong(index->blockCount()), archived);
     }
 
     // Every prefix of the sample and a spread of single-byte changes of the
