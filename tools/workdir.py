@@ -318,6 +318,13 @@ def claim(path, by, within, allow_root=False, dry_run=False, root=ROOT, adopt=Fa
         # The allowed place itself (bin/build's default, build/), accepted
         # only with allow_root: never marked, never emptied or removed.
         own.is_place = True
+        if not physical.exists():
+            # A fresh checkout has no build/ yet: it is made here, as a
+            # work directory under it would be (a dry run only says so).
+            if dry_run:
+                own._say(f"would use {physical}: created")
+                return own
+            os.makedirs(physical, exist_ok=True)
         own._open()
         return own
     if os.path.lexists(physical) and not physical.is_dir():
