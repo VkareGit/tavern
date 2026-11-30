@@ -592,8 +592,12 @@ ApplicationWindow {
                     Layout.topMargin: 18
                     spacing: 8
                     // At the narrowest window the notice of a waiting move
-                    // takes the chips' place (its buttons wrap there).
-                    visible: !win.folderMissing && !(backend.folder.pendingMove && content.width < 420)
+                    // takes the chips' place (its buttons wrap there), and so
+                    // does an error: in a wide font (DejaVu Sans, Debian's and
+                    // Ubuntu's default) the panel with its details open and
+                    // the buttons below it otherwise reach the version line.
+                    visible: !win.folderMissing
+                             && !((backend.folder.pendingMove || backend.errorKind !== Backend.NoError) && content.width < 420)
                     StatusChip {
                         objectName: "gameStatus"
                         text: win.gameChip()
@@ -699,6 +703,11 @@ ApplicationWindow {
                     PrimaryButton {
                         id: findFolderButton
                         objectName: "findFolderButton"
+                        // A little narrower at the narrowest window, so
+                        // "Start over…" stays beside it in a wide font
+                        // (DejaVu Sans) instead of dropping below the window.
+                        leftPadding: content.width < 420 ? 20 : 26
+                        rightPadding: content.width < 420 ? 22 : 30
                         text: qsTr("Find it…")
                         iconName: "folder"
                         enabled: !backend.folder.moving

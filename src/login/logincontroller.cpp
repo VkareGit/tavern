@@ -79,6 +79,12 @@ LoginController::LoginController(Options options, QObject *parent) : QObject(par
             return finishWithCallback(url, QStringLiteral("system-browser"));
         },
         this);
+    // An image moved or deleted since its entry was written: noticed on
+    // start; the view offers the repair when a login waits for the browser.
+    const AppImageEntries entries = inspectAppImageEntries(m_options.dataHome, m_options.appImage, m_options.appImageExtractAndRun);
+    if (entries.stale())
+        qCInfo(lcLogin).noquote() << "the login entry written for an AppImage names" << entries.namedImage
+                                  << (m_options.appImage.isEmpty() ? QStringLiteral("(no image runs now)") : QStringLiteral("instead of ") + m_options.appImage);
 }
 
 LoginController::~LoginController()
@@ -377,17 +383,9 @@ void LoginController::refreshSystemHandler()
     connect(process, &QProcess::finished, this, [this, process](int code, QProcess::ExitStatus status) {
         const QString id = QString::fromUtf8(process->readAllStandardOutput()).trimmed();
         process->deleteLater();
-        HandlerStatus result = HandlerStatus::Unknown;
-        if (status == QProcess::NormalExit && code == 0)
-            result = id.isEmpty()                              ? HandlerStatus::Missing
-                   : id == m_options.handlerDesktopId             ? HandlerStatus::Tavern
-                   : id == QLatin1String(earlierLoginDesktopId)   ? HandlerStatus::Outdated
-                                                                  : HandlerStatus::Other;
-        if (result != m_handlerStatus || id != m_handler) {
-            m_handlerStatus = result;
-            m_handler = result == HandlerStatus::Unknown ? QString() : id;
-            emit systemHandlerChanged();
-        }
+        QString detail;
+        const HandlerStatus result = status == QProcess::NormalExit && code == 0 ? handlerStatusOf(id, &detail) : HandlerStatus::Unknown;
+        setHandler(result, result == HandlerStatus::Unknown ? QString() : id, detail);
     });
     connect(process, &QProcess::errorOccurred, this, [process](QProcess::ProcessError error) {
         if (error == QProcess::FailedToStart)
@@ -397,8 +395,61 @@ void LoginController::refreshSystemHandler()
                    {QStringLiteral("query"), QStringLiteral("default"), QStringLiteral("x-scheme-handler/") + callbackScheme});
 }
 
+LoginController::HandlerStatus LoginController::handlerStatusOf(const QString &id, QString *detail) const
+{
+    if (id.isEmpty())
+        return HandlerStatus::Missing;
+    if (id == QLatin1String(earlierLoginDesktopId))
+        return HandlerStatus::Outdated;
+    if (id != m_options.handlerDesktopId)
+        return HandlerStatus::Other;
+    const AppImageEntries entries = inspectAppImageEntries(m_options.dataHome, m_options.appImage, m_options.appImageExtractAndRun);
+    if (entries.stale()) {
+        *detail = entries.namedImage;
+        return HandlerStatus::Moved;
+    }
+    // An AppImage before its button was pressed: the entry is named, but
+    // only an installed package could provide it.
+    if (!m_options.appImage.isEmpty() && !entries.working() && !desktopEntryExists(m_options.dataHome, m_options.dataDirs, id))
+        return HandlerStatus::Missing;
+    return HandlerStatus::Tavern;
+}
+
+void LoginController::setHandler(HandlerStatus status, const QString &id, const QString &detail)
+{
+    if (status == m_handlerStatus && id == m_handler && detail == m_handlerDetail)
+        return;
+    m_handlerStatus = status;
+    m_handler = id;
+    m_handlerDetail = detail;
+    emit systemHandlerChanged();
+}
+
 void LoginController::makeTavernSystemHandler()
 {
+    // The entry's files first: the handler is named only once there is an
+    // entry that brings the login here.
+    EntryChange change;
+    if (!m_options.appImage.isEmpty()) {
+        change = writeAppImageEntries(m_options.dataHome, m_options.appImage, m_options.appImageExtractAndRun);
+    } else if (inspectAppImageEntries(m_options.dataHome, {}, false).anyOurs()) {
+        change = removeAppImageEntries(m_options.dataHome);
+        // A file of someone else's at the name stays and does not stop the
+        // package's entry from being named.
+        change.foreignPath.clear();
+    } else {
+        change.ok = true;
+    }
+    if (!change.ok) {
+        qCWarning(lcLogin).noquote() << "the login entry for the browser was not written:"
+                                     << (change.foreignPath.isEmpty() ? change.error : QStringLiteral("not Tavern's: ") + change.foreignPath);
+        setHandler(change.foreignPath.isEmpty() ? HandlerStatus::Unwritable : HandlerStatus::Blocked, m_handler,
+                   change.foreignPath.isEmpty() ? change.error : change.foreignPath);
+        return;
+    }
+    if (!change.changed.isEmpty())
+        reloadBusServices(m_options.busAddress);
+
     auto *process = new QProcess(this);
     connect(process, &QProcess::finished, this, [this, process] {
         process->deleteLater();

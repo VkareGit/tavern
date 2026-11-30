@@ -11,6 +11,7 @@ Button {
     property string toolTipText
     property bool isActionButton: true
     property color tone: Ink.text
+    readonly property bool toned: !Qt.colorEqual(tone, Ink.text)
 
     implicitHeight: 40
     leftPadding: iconName === "" ? 18 : 14
@@ -67,7 +68,10 @@ Button {
         Rectangle {
             anchors.fill: parent
             radius: height / 2
-            color: control.down ? Ink.raised : control.hovered ? Ink.glassHover : Ink.glass
+            // A coloured word (an accent tone) keeps its plain ground under
+            // the pointer: on the lighter hover ground it fell below 4.5:1
+            // (measured 4.22 for the accent ink on the error panel).
+            color: control.down ? Ink.raised : control.hovered && !control.toned ? Ink.glassHover : Ink.glass
             border.width: 1
             border.color: control.hovered ? Ink.lineStrong : Ink.line
         }

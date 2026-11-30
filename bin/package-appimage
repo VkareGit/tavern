@@ -7,16 +7,20 @@
 #   bin/package-appimage            build build/packaging/Tavern-<version>-x86_64.AppImage
 #   bin/package-appimage --check    build it, then check it on Debian 13, Ubuntu 24.04,
 #                                   Ubuntu 26.04 and Fedora 45 (packaging/appimage/check)
+#   bin/package-appimage --base debian-13|ubuntu-26.04
+#                                   the system it is built in (default APPIMAGE_BASE in
+#                                   packaging/pins.sh: debian-13, the oldest that builds it;
+#                                   packaging/README.md, "Which base")
 #   bin/package-appimage --clean    start from a freshly unpacked build system
 #   bin/package-appimage --commit REV
 #                                   build what the commit REV holds (git archive)
 #                                   instead of the working tree as it is now
 #   bin/package-appimage --archive URL
 #                                   take the build system's packages from URL instead of
-#                                   UBUNTU_ARCHIVE in packaging/pins.sh (e.g. a snapshot)
+#                                   the base's archive in packaging/pins.sh (e.g. a snapshot)
 #
-# No root and nothing installed on this machine: the build runs inside
-# Ubuntu 26.04 LTS unpacked under build/packaging/systems (bubblewrap in a user
+# No root and nothing installed on this machine: the build runs inside the
+# base unpacked under build/packaging/systems (bubblewrap in a user
 # namespace, packaging/lib/common.sh), and every tool is a pinned download
 # in build/packaging/downloads (packaging/pins.sh). Needs bwrap, unshare
 # with --map-auto (entries for you in /etc/subuid and /etc/subgid), curl,
@@ -30,14 +34,16 @@ PKG_BY=bin/package-appimage
 CHECK=0
 CLEAN=0
 COMMIT=""
-ARCHIVE="$UBUNTU_ARCHIVE"
+ARCHIVE=""
+BASE="$APPIMAGE_BASE"
 while [ $# -gt 0 ]; do
     case "$1" in
         --check) CHECK=1; shift ;;
         --clean) CLEAN=1; shift ;;
         --commit) [ $# -ge 2 ] || fail "--commit needs a revision"; COMMIT="$2"; shift 2 ;;
         --archive) [ $# -ge 2 ] || fail "--archive needs a URL"; ARCHIVE="$2"; shift 2 ;;
-        -h|--help) sed -n '2,24p' "$0"; exit 0 ;;
+        --base) [ $# -ge 2 ] || fail "--base needs debian-13 or ubuntu-26.04"; BASE="$2"; shift 2 ;;
+        -h|--help) sed -n '2,28p' "$0"; exit 0 ;;
         *) echo "$PKG_BY: unknown argument $1" >&2; exit 2 ;;
     esac
 done
@@ -79,15 +85,9 @@ fetch "$APPIMAGETOOL_URL" "$APPIMAGETOOL_SHA256" appimagetool-1.9.1-x86_64.AppIm
 APPIMAGETOOL="$FETCHED"
 fetch "$APPIMAGE_RUNTIME_URL" "$APPIMAGE_RUNTIME_SHA256" type2-runtime-20251108-x86_64
 RUNTIME="$FETCHED"
-fetch "$UBUNTU_2604_URL" "$UBUNTU_2604_SHA256" "$(basename "$UBUNTU_2604_URL")"
-BUILD_ROOTFS="$FETCHED"
 echo "all downloads match their pinned SHA-256"
 
-BUILD_SYSTEM=ubuntu-26.04-build
-if [ "$CLEAN" = 1 ] || [ ! -e "$SYSTEMS/$BUILD_SYSTEM/bin" ]; then
-    step "unpack the build system ($(basename "$BUILD_ROOTFS"))"
-    system_unpack "$BUILD_SYSTEM" tar "$BUILD_ROOTFS"
-fi
+build_system_prepare "$BASE" 0 "$CLEAN" "$ARCHIVE"
 
 # Read-only in the build system; packaging/ (these scripts) always from the
 # working tree.
@@ -96,7 +96,7 @@ for entry in $SOURCE_ENTRIES; do
     [ -e "$SOURCE/$entry" ] || fail "$SOURCE lacks $entry"
     src_binds="$src_binds --ro-bind $SOURCE/$entry /src/$entry"
 done
-step "build inside Ubuntu 26.04 (packaging/appimage/build-inside.sh)"
+step "build inside $BUILD_SYSTEM (packaging/appimage/build-inside.sh)"
 # shellcheck disable=SC2086 # one bwrap argument per word; the paths hold no spaces
 system_root "$BUILD_SYSTEM" \
     --dir /src $src_binds \
@@ -105,7 +105,7 @@ system_root "$BUILD_SYSTEM" \
     --ro-bind "$LINUXDEPLOY_QT" /tools/linuxdeploy-plugin-qt \
     --ro-bind "$APPIMAGETOOL" /tools/appimagetool \
     --ro-bind "$RUNTIME" /tools/runtime \
-    --setenv ARCHIVE "$ARCHIVE" --setenv TAVERN_VERSION "$VERSION" \
+    --setenv TAVERN_VERSION "$VERSION" \
     -- /bin/sh /src/packaging/appimage/build-inside.sh
 
 NAME="Tavern-$VERSION-x86_64.AppImage"
@@ -116,10 +116,16 @@ mv "$PKG_DIR/$NAME.part" "$PKG_DIR/$NAME"
 cp "$WORK/out/build-packages.txt" "$PKG_DIR/$NAME.build-packages.txt"
 cp "$WORK/out/host-libraries.txt" "$PKG_DIR/$NAME.host-libraries.txt"
 cp "$WORK/out/glibc-needed" "$PKG_DIR/$NAME.glibc-needed"
+cp "$WORK/out/build-base" "$PKG_DIR/$NAME.build-base"
+# The synthetic build the check plans from (none from an older tree).
+workdir_claim --by "$PKG_BY" --within "$PKG_DIR" "$PKG_DIR/$NAME.synthetic"
+workdir_clean --by "$PKG_BY" --within "$PKG_DIR" "$WORKDIR"
+[ ! -d "$WORK/out/synthetic" ] || cp -a "$WORK/out/synthetic/." "$PKG_DIR/$NAME.synthetic/"
 step "made build/packaging/$NAME"
 echo "size $(du -h "$PKG_DIR/$NAME" | cut -f1), SHA-256 $(sha256_of "$PKG_DIR/$NAME")"
 echo "needs of the system: glibc with $(cat "$WORK/out/glibc-needed"), and $(wc -l <"$WORK/out/host-libraries.txt") libraries every desktop has ($NAME.host-libraries.txt)"
 echo "the build system's packages: build/packaging/$NAME.build-packages.txt"
+echo "built on $(head -n 1 "$WORK/out/build-base"); the login page runs on $(sed -n 2p "$WORK/out/build-base")"
 
 if [ "$CHECK" = 1 ]; then
     PKG_BY="$PKG_BY" "$ROOT/packaging/appimage/check" "$PKG_DIR/$NAME"

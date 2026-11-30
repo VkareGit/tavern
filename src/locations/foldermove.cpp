@@ -16,6 +16,7 @@
 #include <memory>
 
 #include <fcntl.h>
+#include <grp.h>
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -36,6 +37,17 @@ QByteArray native(const QString &path)
 QString systemText(int error)
 {
     return QString::fromLocal8Bit(std::strerror(error));
+}
+
+// A group's name (getgrgid_r(3)), or its number when it has none here.
+QString groupName(gid_t gid)
+{
+    struct group entry{};
+    struct group *found = nullptr;
+    char buffer[4096];
+    if (::getgrgid_r(gid, &entry, buffer, sizeof buffer, &found) == 0 && found && found->gr_name)
+        return QString::fromLocal8Bit(found->gr_name);
+    return QString::number(gid);
 }
 
 QString gameDirectoryOf(const QString &folder)
@@ -1669,9 +1681,17 @@ struct Mover {
         // The new folder as the old one was: its group, access lists and
         // user attributes, permission bits and times (the entries that went
         // changed the old one's).
-        if (::fchown(staging.get(), uid_t(-1), root.st_gid) != 0) {
-            // The new folder keeps the group it was made with (a group this
-            // user is not in cannot be given); nothing else depends on it.
+        // A group this user is not in cannot be given (chown(2), EPERM): the
+        // move goes on, since nothing of Tavern's depends on the group, but
+        // the person hears that the new folder's group differs, as people
+        // who reached the old folder through its group may not reach it.
+        QString groupNote;
+        if (struct stat made{}; ::fstat(staging.get(), &made) == 0 && made.st_gid != root.st_gid) {
+            const int changed = testing::failGroupChange ? (errno = EPERM, -1) : ::fchown(staging.get(), uid_t(-1), root.st_gid);
+            if (changed != 0) {
+                const QString why = systemText(errno);
+                groupNote = QStringLiteral("%1 has the group %2, not %3 as the old folder had: %4").arg(record.to, groupName(made.st_gid), groupName(root.st_gid), why);
+            }
         }
         if (const tree::Outcome carried = tree::copyAttributes(fromFd.get(), staging.get(), stagingShown); !carried.ok())
             return rollBack(QStringLiteral("io"), carried.error);
@@ -1735,6 +1755,8 @@ struct Mover {
                 outcome.error = QStringLiteral("%1 is the Tavern folder now, but the settings saying so may not be on the disk yet (%2); the next "
                                                "start of Tavern finishes the move")
                                     .arg(record.to, switched.error);
+                if (!groupNote.isEmpty())
+                    outcome.error = groupNote + QStringLiteral("; ") + outcome.error;
                 return outcome;
             }
         }
@@ -1742,9 +1764,10 @@ struct Mover {
         login.release();
         held.lock.reset();
         progress(MoveProgress::Stage::Removing, 0, 0);
-        QString note;
+        QString note = groupNote;
         if (const fs::Fd placed = tree::openFolder(record.to); placed.valid() && tree::identityOf(placed.get()) == stagingId) {
-            note = finishEntries(parent.get(), fromFd.get(), placed.get(), record);
+            const QString left = finishEntries(parent.get(), fromFd.get(), placed.get(), record);
+            note = note.isEmpty() || left.isEmpty() ? note + left : note + QStringLiteral("; ") + left;
             tidyMovedLock(record.to);
             // The side directory, when the lock was all it held.
             ::unlinkat(placed.get(), native(sideName()).constData(), AT_REMOVEDIR);

@@ -1,4 +1,5 @@
 {
+  "A file Tavern did not make is where Tavern's login entry belongs, so Tavern left it as it is and this login cannot come back here. Move that file away, then try again.": "W miejscu wpisu logowania Tavern leży plik, którego Tavern nie utworzył, więc Tavern go nie ruszył i to logowanie tu nie wróci. Przenieś ten plik gdzie indziej i spróbuj ponownie.",
   "Back": "Wróć",
   "Back to the login": "Wróć do logowania",
   "Battle.net came back in a form Tavern does not know, so nothing was saved. Try again.": "Battle.net wrócił w postaci, której Tavern nie zna, więc nic nie zapisano. Spróbuj ponownie.",
@@ -12,6 +13,8 @@
   "Finish the login in your browser. Tavern is waiting for it to come back.": "Dokończ logowanie w przeglądarce. Tavern czeka, aż wróci.",
   "Go back": "Wróć",
   "Google, Apple and other accounts": "Google, Apple i inne konta",
+  "Logins from the browser still go to Tavern where it was before it was moved or deleted, so this login cannot come back here. Send them to this Tavern.": "Logowania z przeglądarki nadal trafiają do Tavern w miejscu, w którym był przed przeniesieniem albo usunięciem, więc to logowanie tu nie wróci. Skieruj je do tego Tavern.",
+  "Tavern could not write its login entry in your data folder, so this login cannot come back here.": "Tavern nie mógł zapisać swojego wpisu logowania w Twoim folderze danych, więc to logowanie tu nie wróci.",
   "Tavern does not know where to save the login yet: choose the folder for the game first.": "Tavern nie wie jeszcze, gdzie zapisać logowanie: najpierw wybierz folder na grę.",
   "Link it once at account.battle.net in your browser, then log in here with your Battle.net e-mail and password. Or log in with the system browser, where the whole flow works.": "Powiąż je raz na account.battle.net w przeglądarce, a potem zaloguj się tutaj e-mailem i hasłem Battle.net. Albo zaloguj się przez przeglądarkę systemową, w której działa całe logowanie.",
   "Log in": "Zaloguj się",

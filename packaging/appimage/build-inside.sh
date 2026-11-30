@@ -1,9 +1,10 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Builds Tavern's AppImage inside the Ubuntu 26.04 build system (bin/package-appimage
-# runs this as root of that system, with the checkout read-only at /src, the
-# work directory at /work and the pinned tools at /tools). Nothing outside
-# /work is written but the system's own package database.
+# Builds Tavern's AppImage inside the build system, Debian 13 or Ubuntu 26.04
+# (bin/package-appimage --base; it runs this as root of that system, with
+# the checkout read-only at /src, the work directory at /work and the pinned
+# tools at /tools, after packaging/lib/build-system.sh installed the
+# packages). Nothing outside /work is written.
 #
 # Sources of the facts used here:
 #   - AppImage layout (AppDir, AppRun, the .desktop file and icon at the top):
@@ -20,56 +21,22 @@
 #     /proc/self/exe)
 set -eu
 
-: "${ARCHIVE:?}" "${TAVERN_VERSION:?}"
+: "${TAVERN_VERSION:?}"
 SRC=/src
 WORK=/work
 export DEBIAN_FRONTEND=noninteractive
 
 step() { printf '\n== %s\n' "$*"; }
 
-# Everything the build needs, from the release and its updates
-# (packaging/pins.sh, UBUNTU_ARCHIVE). The exact version of every package
-# installed is written next to the AppImage (build-packages.txt).
-PACKAGES="
-    g++ make pkgconf python3 file desktop-file-utils ca-certificates
-    qmake6 qt6-base-dev qt6-base-dev-tools qt6-declarative-dev qt6-declarative-dev-tools
-    qt6-webengine-dev qt6-webengine-dev-tools libssl-dev zlib1g-dev libgl-dev libopengl-dev
-    qt6-qpa-plugins qt6-wayland qt6-svg-plugins qt6-image-formats-plugins
-    qml6-module-qtquick qml6-module-qtquick-controls qml6-module-qtquick-templates
-    qml6-module-qtquick-layouts qml6-module-qtquick-shapes qml6-module-qtquick-dialogs
-    qml6-module-qtquick-window qml6-module-qtqml-workerscript qml6-module-qtwebengine
-    qml6-module-qtwebchannel qml6-module-qtqml qml6-module-qtqml-models
-"
-stamp="$(printf '%s %s\n' "$ARCHIVE" "$PACKAGES" | sha256sum | cut -d' ' -f1)"
-if [ "$(cat /var/lib/tavern-packages 2>/dev/null || true)" != "$stamp" ]; then
-    step "build system: packages from $ARCHIVE"
-    . /etc/os-release
-    rm -f /etc/apt/sources.list.d/ubuntu.sources /etc/apt/sources.list.d/snapshot.sources /etc/apt/apt.conf.d/90tavern-snapshot
-    # Plain HTTP is enough: apt checks every index and package against the
-    # archive's signature (ubuntu-archive-keyring), and the base image has no
-    # CA certificates. A snapshot URL (https://snapshot.ubuntu.com) also
-    # needs them, and Acquire::Check-Valid-Until false for its old indexes.
-    cat >/etc/apt/apt.conf.d/90tavern <<EOF
-Acquire::Check-Valid-Until "false";
-Acquire::Retries "5";
-EOF
-    cat >/etc/apt/sources.list.d/tavern.sources <<EOF
-Types: deb
-URIs: $ARCHIVE
-Suites: $VERSION_CODENAME $VERSION_CODENAME-updates $VERSION_CODENAME-security
-Components: main universe
-Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
-EOF
-    apt-get update
-    # shellcheck disable=SC2086 # one word per package
-    apt-get install -y --no-install-recommends $PACKAGES
-    apt-get clean
-    echo "$stamp" >/var/lib/tavern-packages
-fi
+# The build's packages are installed before this runs
+# (packaging/lib/build-system.sh, from the base's own archive); the exact
+# version of every package installed is written next to the AppImage
+# (build-packages.txt).
 # The tools run unpacked (no FUSE here) and keep their scratch in /work.
 export TMPDIR="$WORK/tmp" APPIMAGE_EXTRACT_AND_RUN=1 NO_CLEANUP=1
 mkdir -p "$TMPDIR"
-echo "Qt: $(qmake6 -query QT_VERSION), glibc: $(ldd --version | head -n 1 | sed 's/.* //'), compiler: $(g++ -dumpfullversion)"
+. /etc/os-release
+echo "build system: $PRETTY_NAME; Qt: $(qmake6 -query QT_VERSION), glibc: $(ldd --version | head -n 1 | sed 's/.* //'), compiler: $(g++ -dumpfullversion)"
 mkdir -p "$WORK/out"
 dpkg-query -W -f '${Package} ${Version}\n' | sort >"$WORK/out/build-packages.txt"
 
@@ -78,16 +45,46 @@ rm -rf "$WORK/build" "$WORK/AppDir" "$TMPDIR/stubs"
 mkdir -p "$WORK/build"
 cd "$WORK/build"
 # The program, the libraries it links and the login library it loads; no
-# tests (as pkgbuild/PKGBUILD).
-# Ubuntu's compiler defines _FORTIFY_SOURCE by default, which marks fchown()
-# and similar calls warn_unused_result; GCC still warns when such a result is
-# cast to void (https://gcc.gnu.org/bugzilla/show_bug.cgi?id=66425), and the
-# project builds with -Werror. The warning stays visible in the log; it only
-# does not stop this build.
-qmake6 "$SRC/tavern.pro" "QMAKE_CXXFLAGS+=-Wno-error=unused-result"
+# tests (as pkgbuild/PKGBUILD). Warnings are errors here too (common.pri),
+# with each base's own compiler defaults (Ubuntu's defines _FORTIFY_SOURCE,
+# which marks fchown() and similar calls warn_unused_result).
+qmake6 "$SRC/tavern.pro"
 make -j"$(nproc)" sub-src-cli-make_first
 built="$(./tavern version)"
 [ "$built" = "tavern $TAVERN_VERSION" ] || { echo "the program says '$built', expected tavern $TAVERN_VERSION" >&2; exit 1; }
+
+# A synthetic build for the check's `tavern plan` (tests/synthetictool,
+# the same bytes on every machine), so the check needs no recording of
+# Blizzard's servers. Older trees without the generator have none; the check
+# then uses a recording if one is there.
+rm -rf "$WORK/out/synthetic"
+if [ -f "$SRC/tests/synthetictool/synthetictool.pro" ]; then
+    step "build the synthetic build generator"
+    mkdir -p tests/synthetic tests/synthetictool
+    if (cd tests/synthetic && qmake6 "$SRC/tests/synthetic/synthetic.pro" && make -j"$(nproc)") >"$WORK/out/synthetic.log" 2>&1 &&
+        (cd tests/synthetictool && qmake6 "$SRC/tests/synthetictool/synthetictool.pro" && make -j"$(nproc)") >>"$WORK/out/synthetic.log" 2>&1 &&
+        ./tests/synthetictool/tavern-synthetic-build --out "$WORK/out/synthetic" --base-only; then
+        echo "synthetic build for the check: $(ls "$WORK/out/synthetic")"
+    else
+        # Not part of the image: the check then plans from a recording, or
+        # says it could not.
+        tail -n 20 "$WORK/out/synthetic.log"
+        echo "the synthetic build generator did not build or run; the image is made without it"
+        rm -rf "$WORK/out/synthetic"
+    fi
+fi
+
+# Which Chromium the bundled Qt WebEngine is (qtwebenginecoreglobal.h,
+# qWebEngineChromiumVersion and qWebEngineChromiumSecurityPatchVersion,
+# Qt 6.3 and later): the login page runs on it.
+cat >"$TMPDIR/chromium.cpp" <<'EOF'
+#include <QtWebEngineCore/qtwebenginecoreglobal.h>
+#include <cstdio>
+int main() { std::printf("Chromium %s, security fixes up to %s\n", qWebEngineChromiumVersion(), qWebEngineChromiumSecurityPatchVersion()); }
+EOF
+g++ -std=c++17 -fPIC -o "$TMPDIR/chromium" "$TMPDIR/chromium.cpp" $(pkgconf --cflags --libs Qt6WebEngineCore)
+WEBENGINE="Qt WebEngine $(qmake6 -query QT_VERSION): $("$TMPDIR/chromium")"
+echo "$WEBENGINE"
 
 step "build the stand-ins"
 # stubs/build writes only under build/, pkgbuild/src or $TMPDIR (/work/tmp here).
@@ -100,16 +97,13 @@ install -m755 tavern "$APPDIR/usr/bin/tavern"
 install -m755 libtavern-login.so "$APPDIR/usr/bin/libtavern-login.so"
 install -m644 "$SRC/LICENSE" "$APPDIR/usr/share/licenses/tavern/LICENSE"
 install -m644 "$SRC/pkgbuild/tavern.desktop" "$APPDIR/usr/share/applications/tavern.desktop"
-# The login's own entry and its D-Bus service file (src/login), as the Arch
-# package installs them. Inside an AppImage they only document what an
-# integration tool or the program would have to write into the user's data
-# directory: their Exec names `tavern` and /usr/bin/tavern, not the image.
-for entry in "$SRC"/src/login/*.desktop; do
-    install -m644 "$entry" "$APPDIR/usr/share/applications/$(basename "$entry")"
-done
-for service in "$SRC"/src/login/*.service; do
-    [ -e "$service" ] && install -Dm644 "$service" "$APPDIR/usr/share/dbus-1/services/$(basename "$service")"
-done
+# The login's own entry and D-Bus service file (src/login) are not put in
+# the image: the host never reads the image's usr/share, their Exec lines
+# name `tavern` and /usr/bin/tavern, which an image does not provide, and an
+# integration tool that copied them out would install a login entry that
+# fails. Tavern writes both itself, with the image's path, into the
+# person's data directory when its "Send browser logins to Tavern" button
+# is pressed (src/login/appimageentry.h).
 icons="$SRC/design/icon"
 install -Dm644 "$icons/tavern.svg" "$APPDIR/usr/share/icons/hicolor/scalable/apps/tavern.svg"
 for size in 16 24 32 48 64 128 256 512; do
@@ -181,6 +175,7 @@ else
     echo "newest libstdc++ symbol asked of the system: $(newest GLIBCXX)"
 fi
 echo "$GLIBC_NEEDED" >"$WORK/out/glibc-needed"
+printf '%s\n%s\n' "$PRETTY_NAME" "$WEBENGINE" >"$WORK/out/build-base"
 # The libraries the system must provide: every NEEDED entry of every file
 # inside that no file inside provides (readelf -d).
 for elf in $elves; do readelf -d "$elf" 2>/dev/null | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p'; done | sort -u >"$TMPDIR/needed"

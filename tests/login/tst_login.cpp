@@ -21,6 +21,7 @@
 // (dbusactivation.h). The session bus of whoever runs the tests is never
 // used: main() removes its address before anything starts.
 
+#include "appimageentry.h"
 #include "callbackchannel.h"
 #include "callbackshape.h"
 #include "dbusactivation.h"
@@ -65,6 +66,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <functional>
 #include <iostream>
 #include <memory>
 #include <span>
@@ -170,9 +172,13 @@ public:
             std::cerr << "[private bus] " << rest.toStdString() << std::endl;
     }
 
-    bool start(const QString &directory, const QString &exec, QString *error)
+    // `serviceDir`: the bus looks for services there and nothing is written
+    // into it (the test writes, or lets Tavern write, the file); otherwise
+    // DIRECTORY/services with a service file that runs `exec`.
+    bool start(const QString &directory, const QString &exec, QString *error, const QString &serviceDir = {})
     {
-        const QString services = directory + QStringLiteral("/services");
+        const QString services = serviceDir.isEmpty() ? directory + QStringLiteral("/services") : serviceDir;
+        QDir().mkpath(directory);
         QDir().mkpath(services);
         const QString socket = directory + QStringLiteral("/bus");
         QFile::remove(socket);
@@ -185,8 +191,9 @@ public:
             return file.open(QIODevice::WriteOnly | QIODevice::Truncate) && file.write(bytes) == bytes.size();
         };
         const QString config = directory + QStringLiteral("/bus.conf");
-        if (!write(services + QStringLiteral("/") + QLatin1String(login::loginServiceName) + QStringLiteral(".service"),
-                   "[D-BUS Service]\nName=" + QByteArray(login::loginServiceName) + "\nExec=" + exec.toUtf8() + "\n")
+        if ((serviceDir.isEmpty()
+             && !write(services + QStringLiteral("/") + QLatin1String(login::loginServiceName) + QStringLiteral(".service"),
+                       "[D-BUS Service]\nName=" + QByteArray(login::loginServiceName) + "\nExec=" + exec.toUtf8() + "\n"))
             || !write(config, "<!DOCTYPE busconfig PUBLIC \"-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN\"\n"
                               " \"http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd\">\n"
                               "<busconfig>\n  <type>session</type>\n  <listen>unix:path=" + QFile::encodeName(socket) + "</listen>\n"
@@ -306,10 +313,12 @@ class TestLogin : public QObject {
         }
     };
 
-    std::unique_ptr<Harness> makeHarness(const QString &variant, bool withView = true)
+    std::unique_ptr<Harness> makeHarness(const QString &variant, bool withView = true, const std::function<void(LC::Options &)> &adjust = {})
     {
         auto harness = std::make_unique<Harness>();
-        const LC::Options options = optionsFor(variant);
+        LC::Options options = optionsFor(variant);
+        if (adjust)
+            adjust(options);
         harness->shapeRecord = options.shapeRecordPath;
         harness->controller = std::make_unique<LC>(options);
         harness->gameDirectory = newGameDirectory();
@@ -415,6 +424,65 @@ class TestLogin : public QObject {
         result.exitCode = helper.exitCode();
         result.output = helper.readAllStandardOutput() + helper.readAllStandardError();
         return result;
+    }
+
+    // `gio open URI` as a browser's launcher runs it: the throwaway data and
+    // configuration directories under `xdg`, the private bus, nothing of the
+    // session. Its exit status and output.
+    QPair<bool, QByteArray> runGio(const QString &xdg, const QString &busAddress, const QByteArray &uri)
+    {
+        QProcess open;
+        QProcessEnvironment environment;
+        environment.insert(QStringLiteral("PATH"), QStringLiteral("/usr/bin:/bin"));
+        environment.insert(QStringLiteral("HOME"), m_root + QStringLiteral("/home"));
+        environment.insert(QStringLiteral("XDG_DATA_HOME"), xdg + QStringLiteral("/data"));
+        environment.insert(QStringLiteral("XDG_DATA_DIRS"), xdg + QStringLiteral("/data"));
+        environment.insert(QStringLiteral("XDG_CONFIG_HOME"), xdg + QStringLiteral("/config"));
+        environment.insert(QStringLiteral("XDG_CONFIG_DIRS"), xdg + QStringLiteral("/config"));
+        environment.insert(QStringLiteral("XDG_CACHE_HOME"), xdg + QStringLiteral("/cache"));
+        environment.insert(QStringLiteral("XDG_RUNTIME_DIR"), m_root + QStringLiteral("/run"));
+        environment.insert(QStringLiteral("DBUS_SESSION_BUS_ADDRESS"), busAddress);
+        environment.insert(QStringLiteral("GIO_USE_VFS"), QStringLiteral("local"));
+        environment.insert(QStringLiteral("GIO_USE_VOLUME_MONITOR"), QStringLiteral("unix"));
+        open.setProcessEnvironment(environment);
+        open.setProcessChannelMode(QProcess::MergedChannels);
+        open.start(QStandardPaths::findExecutable(QStringLiteral("gio")), {QStringLiteral("open"), QString::fromLatin1(uri)});
+        if (!open.waitForStarted(5000))
+            return {false, "gio did not start"};
+        for (int waited = 0; open.state() != QProcess::NotRunning && waited < 30000; waited += 20)
+            QTest::qWait(20);
+        // gio names the address when it fails: never the token in a message.
+        QByteArray said = open.readAll();
+        for (const QByteArray &spelling : m_site.allTokenSpellings())
+            said.replace(spelling, "<token>");
+        return {open.exitStatus() == QProcess::NormalExit && open.exitCode() == 0, said};
+    }
+
+    static bool writeFile(const QString &path, const QByteArray &bytes)
+    {
+        QDir().mkpath(QFileInfo(path).absolutePath());
+        QFile file(path);
+        return file.open(QIODevice::WriteOnly | QIODevice::Truncate) && file.write(bytes) == bytes.size();
+    }
+
+    static QByteArray readFileBytes(const QString &path)
+    {
+        QFile file(path);
+        return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+    }
+
+    // The keys of a desktop entry's or service file's group (comments and
+    // the group line left out).
+    static QMap<QByteArray, QByteArray> keysOf(const QByteArray &file)
+    {
+        QMap<QByteArray, QByteArray> keys;
+        for (const QByteArray &line : file.split('\n')) {
+            const qsizetype equals = line.indexOf('=');
+            if (line.startsWith('#') || line.startsWith('[') || equals <= 0)
+                continue;
+            keys.insert(line.left(equals), line.mid(equals + 1));
+        }
+        return keys;
     }
 
 private slots:
@@ -1416,6 +1484,276 @@ private slots:
         QFile cmdline(QStringLiteral("/proc/%1/cmdline").arg(pid));
         QVERIFY(cmdline.open(QIODevice::ReadOnly));
         QCOMPARE(cmdline.readAll(), QFile::encodeName(program) + QByteArray("\0login\0--dbus-activated\0", 24));
+    }
+
+    // --- a Tavern that runs from an AppImage (appimageentry.h) -------------
+
+    // The two Exec rules: the Desktop Entry Specification's quoting with the
+    // file's string escapes on top, and dbus-daemon's (values unescaped,
+    // then split like a shell's words).
+    void appImageExecArguments()
+    {
+        QCOMPARE(login::desktopExecArgument(QStringLiteral("/opt/Tavern.AppImage")), QStringLiteral("/opt/Tavern.AppImage"));
+        QCOMPARE(login::desktopExecArgument(QStringLiteral("/my apps/Tavern.AppImage")), QStringLiteral("\"/my apps/Tavern.AppImage\""));
+        QCOMPARE(login::desktopExecArgument(QStringLiteral("/a\"b$c`d\\e;f'g")), QStringLiteral("\"/a\\\\\"b\\\\$c\\\\`d\\\\\\\\e;f'g\""));
+        QCOMPARE(login::serviceExecArgument(QStringLiteral("/opt/Tavern.AppImage")), QStringLiteral("'/opt/Tavern.AppImage'"));
+        QCOMPARE(login::serviceExecArgument(QStringLiteral("/a'b\\c d\"e$f")), QStringLiteral("'/a'\\\\''b\\\\c d\"e$f'"));
+        for (const QString &bad : {QString(), QStringLiteral("/a\nb"), QStringLiteral("/a\rb"), QStringLiteral("/a\tb"), QStringLiteral("/a%b")}) {
+            QVERIFY(login::desktopExecArgument(bad).isEmpty());
+            QVERIFY(login::serviceExecArgument(bad).isEmpty());
+        }
+        QVERIFY(login::appImageDesktopEntry(QStringLiteral("/a\nb"), false).isEmpty());
+        QCOMPARE(login::writeAppImageEntries(m_root + QStringLiteral("/testtools/never"), QStringLiteral("/a\nb"), false).ok, false);
+        const login::EntryChange percent = login::writeAppImageEntries(m_root + QStringLiteral("/testtools/never"), QStringLiteral("/100% apps/T.AppImage"), false);
+        QVERIFY(!percent.ok && percent.foreignPath.isEmpty());
+        QVERIFY2(percent.error.contains(QStringLiteral("rename or move the image")), qPrintable(percent.error));
+        QVERIFY(!QFileInfo::exists(m_root + QStringLiteral("/testtools/never")));
+        // Started without FUSE: the entry starts it the same way.
+        QVERIFY(login::appImageDesktopEntry(QStringLiteral("/a b"), true).contains("\nExec=env APPIMAGE_EXTRACT_AND_RUN=1 \"/a b\" login --callback %u\n"));
+        QVERIFY(login::appImageServiceFile(QStringLiteral("/a b"), true).contains("\nExec='env' 'APPIMAGE_EXTRACT_AND_RUN=1' '/a b' login --dbus-activated\n"));
+    }
+
+    // The entry Tavern writes for an image says what the package's entry
+    // says, but for Exec (and the key naming the image).
+    void appImageEntryIsThePackagesWithItsPath()
+    {
+        const QByteArray installed = readFileBytes(QStringLiteral(TAVERN_SOURCE_ROOT "/src/login/local.tavern.Login.desktop"));
+        const QByteArray written = login::appImageDesktopEntry(QStringLiteral("/opt/Tavern.AppImage"), false);
+        QVERIFY(!installed.isEmpty() && written.startsWith("[Desktop Entry]\n"));
+        auto expected = keysOf(installed);
+        auto got = keysOf(written);
+        QCOMPARE(got.take("Exec"), QByteArray("/opt/Tavern.AppImage login --callback %u"));
+        QCOMPARE(got.take(login::appImageKey), QByteArray("/opt/Tavern.AppImage"));
+        expected.remove("Exec");
+        QCOMPARE(got, expected);
+        const auto service = keysOf(login::appImageServiceFile(QStringLiteral("/opt/Tavern.AppImage"), false));
+        QCOMPARE(service.value("Name"), QByteArray(login::loginServiceName));
+        QCOMPARE(service.value("Exec"), QByteArray("'/opt/Tavern.AppImage' login --dbus-activated"));
+        QVERIFY(written.split('\n').contains(QByteArray(login::appImageEntryMarker)));
+    }
+
+    // $APPIMAGE and $APPDIR count only when they describe this process.
+    void appImageVariablesAreCheckedAgainstTheProgram()
+    {
+        const QString base = m_root + QStringLiteral("/testtools/appimage-trust");
+        const QString mount = base + QStringLiteral("/mount");
+        const QString program = mount + QStringLiteral("/usr/bin/tavern");
+        const QString image = base + QStringLiteral("/Tavern.AppImage");
+        QVERIFY(writeFile(program, "#!/bin/sh\n"));
+        QByteArray header("\x7f" "ELF\x02\x01\x01\x00" "AI\x02", 11);
+        header += QByteArray(64, '\0');
+        QVERIFY(writeFile(image, header));
+        QVERIFY(writeFile(base + QStringLiteral("/other.AppImage"), QByteArray("\x7f" "ELF\x02\x01\x01\x00\x00\x00\x00", 11) + QByteArray(64, '\0')));
+        QString why;
+        QCOMPARE(login::appImageFrom(image, mount, program, &why), QFileInfo(image).canonicalFilePath());
+        QVERIFY(why.isEmpty());
+        // A terminal or editor shipped as an AppImage passes its own
+        // variables on to what it starts.
+        QVERIFY(login::appImageFrom(image, mount, QCoreApplication::applicationFilePath(), &why).isEmpty());
+        QVERIFY2(why.contains(QStringLiteral("another AppImage")), qPrintable(why));
+        QVERIFY(login::appImageFrom(base + QStringLiteral("/other.AppImage"), mount, program, &why).isEmpty());
+        QVERIFY2(why.contains(QStringLiteral("not a type 2 AppImage")), qPrintable(why));
+        QVERIFY(login::appImageFrom(base + QStringLiteral("/missing.AppImage"), mount, program, &why).isEmpty());
+        QVERIFY(login::appImageFrom(QStringLiteral("Tavern.AppImage"), mount, program, &why).isEmpty());
+        QVERIFY(login::appImageFrom({}, {}, program, &why).isEmpty());
+        // This test does not run from an image.
+        QVERIFY(login::runningAppImage().isEmpty());
+    }
+
+    // The whole way, as on a desktop: the button of a Tavern that runs from
+    // an image at an awkward path writes the two files, a real `gio open`
+    // and a real dbus-daemon bring the login back through them (by D-Bus and
+    // by the Exec line), the image is moved and the next start repairs the
+    // files, an installed Tavern removes files that name a deleted image,
+    // and files Tavern did not write are never touched.
+    void appImageEntryReachesTheLogin()
+    {
+        if (QStandardPaths::findExecutable(QStringLiteral("gio")).isEmpty()
+            || QStandardPaths::findExecutable(QStringLiteral("dbus-daemon")).isEmpty())
+            QSKIP("gio or dbus-daemon is not installed");
+        const QString xdg = m_root + QStringLiteral("/testtools/appimage");
+        const QString data = xdg + QStringLiteral("/data");
+        for (const char *sub : {"/data/applications", "/config", "/cache"})
+            QDir().mkpath(xdg + QLatin1String(sub));
+        const QString desktopPath = login::appImageDesktopPath(data);
+        const QString servicePath = login::appImageServicePath(data);
+        PrivateBus bus;
+        QString error;
+        QVERIFY2(bus.start(m_root + QStringLiteral("/testtools/dbus-ai"), {}, &error, data + QStringLiteral("/dbus-1/services")), qPrintable(error));
+        QVERIFY(!bus.connection.interface()->activatableServiceNames().value().contains(QLatin1String(login::loginServiceName)));
+
+        // A stand-in for the image: a script that notes how it was started
+        // and runs this test program, as the image runs Tavern. Its folder
+        // has every character either Exec rule treats specially.
+        const QString starts = m_root + QStringLiteral("/testtools/appimage-starts");
+        const auto makeImage = [&](const QString &folder) {
+            const QString image = folder + QStringLiteral("/Tavern 0.1.AppImage");
+            // What the helper says (never the address) goes to a log the
+            // test shows when the login does not arrive. Not to gio's own
+            // output: gio has exited by then and its pipe is closed, so the
+            // first line the helper writes (Qt's warning about a C locale,
+            // as in Debian's build system) ended it with SIGPIPE before it
+            // handed the login over (measured; a desktop gives a launched
+            // program the session's log instead).
+            const QByteArray script = "#!/bin/sh\nprintf '%s|%s|%s\\n' \"$0\" \"$1\" \"$2\" >>'" + QFile::encodeName(starts)
+                                      + "'\ncase \"$2\" in --callback) TAVERN_LOGIN_HELPER=1; export TAVERN_LOGIN_HELPER; exec >>'"
+                                      + QFile::encodeName(starts) + ".out' 2>&1 ;; esac\nexec '"
+                                      + QFile::encodeName(QCoreApplication::applicationFilePath()) + "' \"$@\"\n";
+            if (!writeFile(image, script))
+                return QString();
+            QFile::setPermissions(image, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+            return image;
+        };
+        const auto lastStart = [&] { return readFileBytes(starts).trimmed().split('\n').constLast(); };
+        const QString place = m_root + QStringLiteral("/testtools/my apps 'quoted' \"double\" $HOME \\back;semi");
+        const QString image = makeImage(place);
+        QVERIFY(!image.isEmpty());
+        const auto fromImage = [&](const QString &path) {
+            return [&, path](LC::Options &options) {
+                options.appImage = path;
+                options.appImageExtractAndRun = false;
+                options.dataHome = data;
+                options.dataDirs = {xdg + QStringLiteral("/system")};
+                options.busAddress = bus.address;
+            };
+        };
+        const auto setMime = [&](const QByteArray &id) {
+            QVERIFY(writeFile(m_mimeFile, id + '\n'));
+            QVERIFY(writeFile(xdg + QStringLiteral("/config/mimeapps.list"),
+                              "[Default Applications]\nx-scheme-handler/blizzard-hearthstone=" + id + "\n"));
+        };
+
+        // 1. Started from the image, before the button: the handler names
+        //    Tavern's entry, but there is none anywhere.
+        setMime(login::loginDesktopId);
+        {
+            auto harness = makeHarness(QStringLiteral("form"), true, fromImage(image));
+            harness->controller->openInSystemBrowser();
+            m_browser.urls.clear();
+            QTRY_COMPARE(harness->controller->systemHandlerStatus(), LC::HandlerStatus::Missing);
+            QTRY_VERIFY(item(*harness, "handlerWarning")->isVisible());
+            shot(*harness, QStringLiteral("waiting-appimage-no-entry"));
+
+            // 2. The button: both files, 0644, Tavern's marker, the image's path.
+            harness->controller->makeTavernSystemHandler();
+            QTRY_COMPARE(harness->controller->systemHandlerStatus(), LC::HandlerStatus::Tavern);
+            QVERIFY(!item(*harness, "handlerWarning")->isVisible());
+            for (const QString &path : {desktopPath, servicePath}) {
+                struct stat info{};
+                QCOMPARE(::lstat(QFile::encodeName(path).constData(), &info), 0);
+                QVERIFY(S_ISREG(info.st_mode));
+                QCOMPARE(info.st_mode & 07777, mode_t(0644));
+                QVERIFY(readFileBytes(path).split('\n').contains(QByteArray(login::appImageEntryMarker)));
+            }
+            QCOMPARE(readFileBytes(desktopPath), login::appImageDesktopEntry(image, false));
+            QVERIFY(readFileBytes(desktopPath).contains(
+                QByteArray("Exec=\"/") + QFile::encodeName(m_root).mid(1)
+                + "/testtools/my apps 'quoted' \\\\\"double\\\\\" \\\\$HOME \\\\\\\\back;semi/Tavern 0.1.AppImage\" login --callback %u"));
+            QCOMPARE(readFileBytes(m_mimeFile + QStringLiteral(".args")).split('\n').value(1), QByteArray(login::loginDesktopId));
+            QVERIFY(bus.connection.interface()->activatableServiceNames().value().contains(QLatin1String(login::loginServiceName)));
+
+            // 3. The browser's way back by D-Bus: the bus starts the image
+            //    with the service file's arguments.
+            const auto [opened, said] = runGio(xdg, bus.address, m_site.callbackFor("gio"));
+            QVERIFY2(opened, said.constData());
+            QTRY_COMPARE_WITH_TIMEOUT(harness->controller->state(), LC::State::LoggedIn, 20000);
+            QCOMPARE(decryptTokenFile(harness->gameDirectory), m_site.tokenFor("gio"));
+            QCOMPARE(lastStart(), QFile::encodeName(image) + "|login|--dbus-activated");
+
+            // 4. A launcher that runs Exec instead (the same entry without
+            //    DBusActivatable, under another ID).
+            harness->controller->acknowledge();
+            harness->controller->openInSystemBrowser();
+            m_browser.urls.clear();
+            QByteArray execOnly = readFileBytes(desktopPath);
+            QVERIFY(execOnly.contains("\nDBusActivatable=true\n"));
+            execOnly.replace("\nDBusActivatable=true\n", "\n");
+            QVERIFY(writeFile(data + QStringLiteral("/applications/tavern-exec-check.desktop"), execOnly));
+            setMime("tavern-exec-check.desktop");
+            const auto [ran, ranSaid] = runGio(xdg, bus.address, m_site.callbackFor("browser"));
+            QVERIFY2(ran, ranSaid.constData());
+            QTRY_VERIFY2_WITH_TIMEOUT(harness->controller->state() == LC::State::LoggedIn,
+                                      ("the helper said: " + readFileBytes(starts + QStringLiteral(".out"))).constData(), 20000);
+            QCOMPARE(decryptTokenFile(harness->gameDirectory), m_site.tokenFor("browser"));
+            QCOMPARE(lastStart(), QFile::encodeName(image) + "|login|--callback");
+            QVERIFY(QFile::remove(data + QStringLiteral("/applications/tavern-exec-check.desktop")));
+            setMime(login::loginDesktopId);
+        }
+
+        // 5. The image is moved: the next start from the new place sees the
+        //    files name the old one and offers the same button.
+        const QString movedPlace = m_root + QStringLiteral("/testtools/moved apps");
+        QVERIFY(QDir().rename(place, movedPlace));
+        const QString moved = movedPlace + QStringLiteral("/Tavern 0.1.AppImage");
+        // The service started for the old place has ended (it does once
+        // idle), so the bus starts the new one.
+        QTRY_VERIFY_WITH_TIMEOUT(!bus.connection.interface()->isServiceRegistered(QLatin1String(login::loginServiceName)).value(), 20000);
+        {
+            auto harness = makeHarness(QStringLiteral("form"), true, fromImage(moved));
+            harness->controller->openInSystemBrowser();
+            m_browser.urls.clear();
+            QTRY_COMPARE(harness->controller->systemHandlerStatus(), LC::HandlerStatus::Moved);
+            QCOMPARE(harness->controller->systemHandlerDetail(), image);
+            QTRY_VERIFY(item(*harness, "handlerWarning")->isVisible());
+            QVERIFY(item(*harness, "makeHandlerButton")->isVisible());
+            QVERIFY(item(*harness, "handlerDetail")->isVisible());
+            shot(*harness, QStringLiteral("waiting-appimage-moved"));
+            harness->controller->makeTavernSystemHandler();
+            QTRY_COMPARE(harness->controller->systemHandlerStatus(), LC::HandlerStatus::Tavern);
+            QCOMPARE(readFileBytes(desktopPath), login::appImageDesktopEntry(moved, false));
+            QCOMPARE(readFileBytes(servicePath), login::appImageServiceFile(moved, false));
+            const auto [opened, said] = runGio(xdg, bus.address, m_site.callbackFor("accountb"));
+            QVERIFY2(opened, said.constData());
+            QTRY_COMPARE_WITH_TIMEOUT(harness->controller->state(), LC::State::LoggedIn, 20000);
+            QCOMPARE(decryptTokenFile(harness->gameDirectory), m_site.tokenFor("accountb"));
+            QCOMPARE(lastStart(), QFile::encodeName(moved) + "|login|--dbus-activated");
+        }
+
+        // 6. The image is deleted, and an installed Tavern (no image) runs:
+        //    the files point nowhere, so it offers the button, which removes
+        //    them and lets the package's own entry serve.
+        QVERIFY(QFile::remove(moved));
+        {
+            auto harness = makeHarness(QStringLiteral("form"), true, fromImage(QString()));
+            harness->controller->openInSystemBrowser();
+            m_browser.urls.clear();
+            QTRY_COMPARE(harness->controller->systemHandlerStatus(), LC::HandlerStatus::Moved);
+            QCOMPARE(harness->controller->systemHandlerDetail(), moved);
+            harness->controller->makeTavernSystemHandler();
+            QTRY_COMPARE(harness->controller->systemHandlerStatus(), LC::HandlerStatus::Tavern);
+            QVERIFY(!QFileInfo::exists(desktopPath));
+            QVERIFY(!QFileInfo::exists(servicePath));
+            harness->controller->cancel();
+        }
+
+        // 7. Files Tavern did not write, at either name: the button stops,
+        //    says which file, changes nothing; removing leaves them too.
+        const QString again = makeImage(movedPlace);
+        QVERIFY(!again.isEmpty());
+        for (const QString &foreignPath : {desktopPath, servicePath}) {
+            const QByteArray theirs = foreignPath == desktopPath ? QByteArray("[Desktop Entry]\nType=Application\nName=Someone's login\nExec=/usr/bin/someone %u\n")
+                                                                   : QByteArray("[D-BUS Service]\nName=local.tavern.Login\nExec=/usr/bin/someone\n");
+            QVERIFY(writeFile(foreignPath, theirs));
+            auto harness = makeHarness(QStringLiteral("form"), true, fromImage(again));
+            harness->controller->openInSystemBrowser();
+            m_browser.urls.clear();
+            QTRY_VERIFY(harness->controller->systemHandlerStatus() != LC::HandlerStatus::Unknown);
+            harness->controller->makeTavernSystemHandler();
+            QCOMPARE(harness->controller->systemHandlerStatus(), LC::HandlerStatus::Blocked);
+            QCOMPARE(harness->controller->systemHandlerDetail(), foreignPath);
+            QTRY_VERIFY(item(*harness, "handlerWarning")->isVisible());
+            if (foreignPath == desktopPath)
+                shot(*harness, QStringLiteral("waiting-appimage-foreign-file"));
+            QCOMPARE(readFileBytes(foreignPath), theirs);
+            QVERIFY(!QFileInfo::exists(foreignPath == desktopPath ? servicePath : desktopPath));
+            const login::EntryChange removed = login::removeAppImageEntries(data);
+            QVERIFY(removed.ok);
+            QCOMPARE(removed.foreignPath, foreignPath);
+            QVERIFY(removed.changed.isEmpty());
+            QCOMPARE(readFileBytes(foreignPath), theirs);
+            harness->controller->cancel();
+            QVERIFY(QFile::remove(foreignPath));
+        }
     }
 
     // --- strings ----------------------------------------------------------

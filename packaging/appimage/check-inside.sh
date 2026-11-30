@@ -1,8 +1,8 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Runs inside a clean system as an ordinary user (packaging/appimage/check
-# starts it): the AppImage is /opt/Tavern.AppImage, a recorded build is
-# /opt/fixtures, the libraries it expects of the system are listed in
+# starts it): the AppImage is /opt/Tavern.AppImage, a synthetic or recorded
+# build is /opt/fixtures (empty when there is none), the libraries it expects of the system are listed in
 # /opt/host-libraries.txt, HOME is an empty directory of this run. Prints what it
 # shows and exits non-zero on the first thing that does not hold.
 #
@@ -73,8 +73,24 @@ listed="$(grep -c '"file": "lib' "$stand_ins/manifest.json")"
 [ "$libraries" -gt 0 ] && [ "$libraries" = "$listed" ] || fail "$stand_ins has $libraries libraries, its manifest lists $listed"
 ok "tavern folder --json works with an empty HOME; stand-ins found beside the program: $libraries libraries, as the manifest lists"
 
-plan="$(tavern plan --region eu --locale enUS --fixtures "$FIXTURES" --json)" || fail "tavern plan failed"
-ok "tavern plan from the recorded build: $(printf '%s' "$plan" | head -c 160)..."
+if [ -n "$(ls -A "$FIXTURES" 2>/dev/null)" ]; then
+    plan="$(tavern plan --region eu --locale enUS --fixtures "$FIXTURES" --json)" || fail "tavern plan failed"
+    ok "tavern plan from the synthetic or recorded build: $(printf '%s' "$plan" | head -c 160)..."
+else
+    echo "SKIP: tavern plan: no synthetic or recorded build was given"
+fi
+
+# The login's way back: the image carries no system-directory copy of the
+# login entry or its D-Bus service file (they would name /usr/bin/tavern);
+# Tavern writes both with the image's path when its button is pressed
+# (src/login/appimageentry.h, tested in tests/login). Removing them works
+# from the image, and with nothing written there is nothing to remove.
+for leftover in usr/share/applications/local.tavern.Login.desktop usr/share/dbus-1/services/local.tavern.Login.service; do
+    [ ! -e "$HOME/squashfs-root/$leftover" ] || fail "the image carries $leftover"
+done
+removed="$(tavern login --remove-appimage-entry --json)" || fail "tavern login --remove-appimage-entry failed"
+printf '%s' "$removed" | grep -q '"removed":\[\]' || fail "it removed something from an empty data folder: $removed"
+ok "no login entry inside the image; tavern login --remove-appimage-entry runs: $removed"
 
 status="$(tavern status --game-dir "$HOME/game" --json)" || fail "tavern status (asks Blizzard) failed"
 echo "$status" | head -c 400

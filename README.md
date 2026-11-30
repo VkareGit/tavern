@@ -102,23 +102,27 @@ keeps them too.
 
 ### Other distributions
 
-For other x86-64 distributions with glibc 2.43 or newer (checked on Ubuntu
-26.04 and Fedora 45) there is an AppImage, a single file that carries
-Tavern with its Qt and uses the machine's own C library, drivers and sound:
+For other x86-64 distributions with glibc 2.39 or newer (checked on Debian
+13, Ubuntu 24.04 and 26.04, and Fedora 45) there is an AppImage, a single
+file that carries Tavern with its Qt and uses the machine's own C library,
+drivers and sound:
 
 ```sh
 bin/package-appimage           # build build/packaging/Tavern-<version>-x86_64.AppImage
 bin/package-appimage --check   # and check it on clean Debian 13, Ubuntu 24.04 and 26.04, Fedora 45
 ```
 
-It needs no root: the build runs inside an Ubuntu 26.04 base image unpacked
-under `build/packaging` and every tool is a pinned, checksummed download.
+It needs no root: the build runs inside a Debian 13 base image unpacked
+under `build/packaging` (`--base ubuntu-26.04` for a newer Qt WebEngine on
+glibc 2.43 or newer) and every tool is a pinned, checksummed download.
 Run the file itself (`./Tavern-0.1.0-x86_64.AppImage`, or with a command:
-`./Tavern-0.1.0-x86_64.AppImage status`). It installs no launcher entry and
-no `blizzard-hearthstone://` handler by itself, so logging in through the
-system browser needs the entry described in `packaging/README.md`; logging
-in inside the window does not. `packaging/README.md` has how it is built,
-which systems it runs on and what the check cannot show.
+`./Tavern-0.1.0-x86_64.AppImage status`). It installs no launcher entry by
+itself. For logging in through the system browser, the login view's "Send
+browser logins to Tavern" button writes the login's entry and D-Bus service
+file with the image's path into your data folder, and offers to again when
+the image has moved; `tavern login --remove-appimage-entry` removes them.
+Logging in inside the window needs none of it. `packaging/README.md` has
+how it is built, which systems it runs on and what the check cannot show.
 
 ## Where Tavern keeps things
 
@@ -296,13 +300,12 @@ xdg-mime default local.tavern.Login.desktop x-scheme-handler/blizzard-hearthston
 | `src/cli/` | `main.cpp` of the `tavern` command, which only calls the libraries |
 | `stubs/` | the generator and tests of the stand-in libraries (`stubs/README.md`) |
 | `tests/<area>/` | Qt Test binaries, `tst_<area>`, linked against the libraries they test |
+| `tests/synthetic/` | the synthetic builds of a made-up game the tests stand on, a static library; `tests/synthetictool/` writes them to disk (`tavern-synthetic-build`), `tests/generator/` tests them |
 | `tests/fuzz/` | libFuzzer harnesses, built with clang by `bin/check` |
 | `tests/workdir/` | `run`: every script and test program refuses to empty a directory that is not its own |
 | `tools/` | helpers of the scripts: `workdir.py` and `workdir.sh` (the work-directory check), the referee, the fake patch service |
-| `fixtures/ngdp/` | recorded server responses of Blizzard's patch service and CDN, one directory per game build, for the offline tests (Blizzard's data, see "Licence") |
-| `fixtures/reference-manifest.tsv` | every file of the reference install: MD5, size, path |
 | `reference/` | copy of a working install and the Unity player (not in git) |
-| `build/` | everything the build writes (not in git) |
+| `build/` | everything the build writes (not in git), and the recordings of Blizzard's servers in `build/recordings/` |
 
 The code departs from the flat `src/` of the Omarchy app layout in one way:
 each area is a static library (the engine in `src/engine/`, the others beside
@@ -338,6 +341,39 @@ libFuzzer) is shown as `SKIP` with the reason. Full logs are in `build/check/log
 `build/fuzz-corpus/`, and inputs that crashed the fuzzer land in
 `build/fuzz-crashes/`.
 
+### Synthetic builds and recordings
+
+The tests of the network formats (the patch service's tables, the configs,
+BLTE, the encoding table, the install manifest, archive indexes, the plan
+and the download layer) run on synthetic builds: a made-up game written by
+`tests/synthetic` from the public format descriptions
+(<https://wowdev.wiki/TACT>, <https://wowdev.wiki/BLTE>), the same bytes on
+every machine for a given seed. It has what the real data exercises: BLTE
+objects of one to a dozen chunks, stored and zlib mixed; encoding table
+pages with several ESpecs; install manifest tags that select by platform,
+region, locale and channel as the real one does; several archives whose
+members are fetched by byte range; loose objects and their index; and an
+update that changes, removes and adds files. Two separate readers check
+what the generator writes (`tests/generator`): `tools/verify_fixture_formats.py`
+measures every number the generator declares in a build's `expected.json`,
+and `bin/record-fixtures`, recording the synthetic build from a local
+server, writes the same files byte for byte. `tools/referee` compares the
+engine with cascette-py on it.
+
+```sh
+build/tests/synthetictool/tavern-synthetic-build --out DIR   # write the builds as recordings
+tools/fake_patch_service.py --fixture DIR/0.1.0.1001.1-eu    # and serve one like the patch service and CDN
+```
+
+Recordings of Blizzard's servers are not part of the repository. `bin/record-fixtures`
+writes one into `build/recordings/<version>-<region>/` (`TAVERN_RECORDINGS`
+names another place), and `bin/reference-manifest` writes the reference
+install's file list beside them. With a recording present, every test that
+holds for any build runs on it too, and the checks that hold the
+hand-checked numbers of the recorded build `37.0.2.256589.255790-eu` run;
+without one they skip with one line that says what they need, and
+`bin/check` lists every skip under its summary.
+
 ### Stand-ins
 
 The replacements for the Mac-only libraries live in `stubs/`
@@ -357,14 +393,14 @@ game version (`--game-test` runs it every time).
 ## Scripts
 
 ```sh
-bin/record-fixtures        # record what Blizzard's servers send for the current build
+bin/record-fixtures        # record what Blizzard's servers send for the current build, into build/recordings
 bin/watch-game-version     # ask Blizzard for the current version; record a new one and run every parser and the plan on it
-bin/reference-manifest     # list the reference install with sizes and MD5 sums
+bin/reference-manifest     # list the reference install with sizes and MD5 sums, beside the recordings
 ```
 
 `tools/systemd/` holds a user service and timer that run
 `bin/watch-game-version` once a day (templates; nothing installs them), and
-`tools/fake_patch_service.py` serves a recorded build locally, optionally
+`tools/fake_patch_service.py` serves a recorded or synthetic build locally, optionally
 under a new version name, to rehearse a game update without Blizzard
 (`--file-index` also serves a loose-object index of the recorded loose
 objects, written by the script, since Blizzard's is not recorded).
@@ -387,13 +423,11 @@ What Tavern is built on, all compatible with GPL-3.0:
 
 None of these is copied into this repository; the package depends on the
 system's libraries. The game itself is downloaded from Blizzard's servers to
-your computer, and the program ships none of it. The repository does hold
-data for the offline tests that is not Tavern's: `fixtures/ngdp/` keeps
-recorded responses of Blizzard's patch service and CDN for one game build
-(the version tables, the configs, the encoding table, the install manifest,
-archive indexes and a few objects; Blizzard's data),
-`fixtures/reference-manifest.tsv` lists the names, sizes and checksums of a
-working install, and `tests/unity/data/` keeps an answer of Unity's release
-API and the first bytes and the table of contents of Unity's Linux player
-package.
+your computer, and the program ships none of it, nor does the repository:
+the offline tests run on synthetic builds of a made-up game
+(`tests/synthetic`), and recordings of Blizzard's servers stay on the
+machine that made them (`build/recordings`). The repository does hold data
+for the offline tests that is not Tavern's: `tests/unity/data/` keeps an
+answer of Unity's release API and the first bytes and the table of contents
+of Unity's Linux player package.
 

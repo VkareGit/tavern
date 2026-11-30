@@ -140,3 +140,66 @@ system_user() {
     # shellcheck disable=SC2046
     bwrap --unshare-user --uid "$(id -u)" --gid "$(id -g)" $(system_base_args "$name") "$@"
 }
+
+# The systems a build can run in (bin/package-appimage --base,
+# packaging/test-build): a distribution's base image with the build's
+# packages from its own archive (packaging/lib/build-system.sh).
+BUILD_BASES="debian-13 ubuntu-26.04"
+
+# build_system_prepare BASE WITH_TESTS CLEAN [ARCHIVE]: SYSTEMS/BASE-build
+# unpacked once (again when CLEAN is 1) and with the packages installed;
+# sets BUILD_SYSTEM to its name. ARCHIVE replaces the base's default
+# archive (a snapshot, for example).
+build_system_prepare() {
+    base="$1" with_tests="$2" clean="$3" archive="${4:-}"
+    case "$base" in
+        debian-13)
+            fetch_debian_layer
+            archive="${archive:-$DEBIAN_ARCHIVE}" security="$DEBIAN_SECURITY_ARCHIVE" ;;
+        ubuntu-26.04)
+            fetch "$UBUNTU_2604_URL" "$UBUNTU_2604_SHA256" "$(basename "$UBUNTU_2604_URL")"
+            archive="${archive:-$UBUNTU_ARCHIVE}" security="$archive" ;;
+        *) fail "unknown build base $base (known: $BUILD_BASES)" ;;
+    esac
+    BUILD_SYSTEM="$base-build"
+    if [ "$clean" = 1 ] || [ ! -e "$SYSTEMS/$BUILD_SYSTEM/usr/bin" ]; then
+        step "unpack the build system $BUILD_SYSTEM ($(basename "$FETCHED"))"
+        system_unpack "$BUILD_SYSTEM" tar "$FETCHED"
+    fi
+    step "packages of the build system $BUILD_SYSTEM"
+    system_root "$BUILD_SYSTEM" \
+        --ro-bind "$ROOT/packaging/lib/build-system.sh" /opt/build-system.sh \
+        --setenv ARCHIVE "$archive" --setenv SECURITY_ARCHIVE "$security" --setenv WITH_TESTS "$with_tests" \
+        -- /bin/sh /opt/build-system.sh || fail "could not install the build packages in $BUILD_SYSTEM"
+}
+
+# source_copy DIR [REVISION]: the sources a build is made of, copied into
+# DIR (a work directory, emptied first): the working tree as it is now (or
+# SOURCE_TREE, another checkout's), or the commit REVISION (git archive).
+# Never build/, reference/, userdata/ or .git.
+COPY_ENTRIES=".qmake.conf common.pri tavern.pro LICENSE mkspecs src stubs tests design pkgbuild tools bin fixtures packaging README.md"
+source_copy() {
+    dir="$1" revision="${2:-}"
+    workdir_claim --by "$PKG_BY" --within "$PKG_DIR" "$dir"
+    workdir_clean --by "$PKG_BY" --within "$PKG_DIR" "$WORKDIR"
+    dir="$WORKDIR"
+    if [ -n "$revision" ]; then
+        command -v git >/dev/null 2>&1 || fail "git is missing"
+        commit="$(git -C "$ROOT" rev-parse --verify --quiet "$revision^{commit}")" || fail "$revision is not a commit"
+        present=""
+        for entry in $COPY_ENTRIES; do
+            git -C "$ROOT" cat-file -e "$commit:$entry" 2>/dev/null && present="$present $entry"
+        done
+        # shellcheck disable=SC2086 # one path per word
+        git -C "$ROOT" archive --format=tar "$commit" -- $present | tar -xf - -C "$dir"
+        SOURCE_REVISION="$commit"
+    else
+        tree="${SOURCE_TREE:-$ROOT}"
+        for entry in $COPY_ENTRIES; do
+            [ -e "$tree/$entry" ] || continue
+            cp -a "$tree/$entry" "$dir/"
+        done
+        SOURCE_REVISION="working tree $tree"
+    fi
+    SOURCE_DIR="$dir"
+}

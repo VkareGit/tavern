@@ -30,8 +30,23 @@ HOST_LIBRARIES="$APPIMAGE.host-libraries.txt"
 [ -f "$APPIMAGE.glibc-needed" ] || fail "no $APPIMAGE.glibc-needed (bin/package-appimage writes it next to the AppImage)"
 GLIBC_NEEDED="$(cat "$APPIMAGE.glibc-needed")"
 SYSTEM_NAMES="${*:-debian-13 ubuntu-24.04 ubuntu-26.04 fedora-45}"
-FIXTURES="$(find "$ROOT/fixtures/ngdp" -mindepth 1 -maxdepth 1 -type d | sort | tail -n 1)"
-[ -n "$FIXTURES" ] || fail "no recorded build in fixtures/ngdp"
+# The build `tavern plan` reads: the synthetic one bin/package-appimage
+# wrote next to the image (tests/synthetictool, in every checkout), else a
+# recording of Blizzard's servers (build/recordings, bin/record-fixtures;
+# fixtures/ngdp in older checkouts). Without either, the plan is not
+# checked; status and install --dry-run still ask Blizzard's servers.
+FIXTURES=""
+for place in "$APPIMAGE.synthetic" "$ROOT/build/recordings" "$ROOT/fixtures/ngdp"; do
+    [ -d "$place" ] || continue
+    FIXTURES="$(find "$place" -mindepth 1 -maxdepth 1 -type d | sort | head -n 1)"
+    [ -z "$FIXTURES" ] || break
+done
+if [ -n "$FIXTURES" ]; then
+    echo "tavern plan reads $FIXTURES"
+else
+    echo "no synthetic or recorded build: tavern plan is not checked"
+    FIXTURES="$(mktemp -d "${TMPDIR:-/tmp}/tavern-no-build.XXXXXX")"
+fi
 
 packaging_claim
 

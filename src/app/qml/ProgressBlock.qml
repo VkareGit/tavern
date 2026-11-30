@@ -90,10 +90,17 @@ Rectangle {
             }
         }
 
-        RowLayout {
+        // Side by side where both fit (as they do in most fonts and
+        // languages); otherwise the second goes under the first, so neither
+        // is cut short (Polish in DejaVu Sans at the narrowest window).
+        GridLayout {
+            id: lines
             Layout.fillWidth: true
-            spacing: 12
+            columnSpacing: 12
+            rowSpacing: 4
+            columns: !secondLine.visible || firstLine.implicitWidth + columnSpacing + secondLine.implicitWidth <= width ? 2 : 1
             Label {
+                id: firstLine
                 objectName: "progressFirstLine"
                 Layout.fillWidth: true
                 horizontalAlignment: Text.AlignLeft
@@ -101,9 +108,10 @@ Rectangle {
                 color: Ink.muted
                 font.pixelSize: 13
                 font.features: { "tnum": 1 }
-                elide: Text.ElideRight
+                wrapMode: Text.Wrap
             }
             Label {
+                id: secondLine
                 objectName: "progressSecondLine"
                 visible: text !== ""
                 text: block.secondLine

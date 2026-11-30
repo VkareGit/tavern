@@ -110,7 +110,7 @@ Result<QByteArray> NetworkSource::patchTable(QStringView name)
     if (const auto stop = cancelled(QStringLiteral("patch service %1").arg(name)))
         return *stop;
     net::Request request;
-    request.path = m_options.product + u'/' + name;
+    request.path = m_options.product + u'/' + name.toString();
     request.maxBytes = m_options.maxObjectBytes;
     const net::Outcome outcome = net::fetch(*m_patch, request);
     ++m_networkRequests;

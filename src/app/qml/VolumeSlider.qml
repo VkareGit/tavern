@@ -42,10 +42,19 @@ Row {
         onMoved: if (!pressed) commit()
         onPressedChanged: if (!pressed) commit()
     }
+    // The words take what "Game decides" needs in the font the system
+    // gives (wider in DejaVu Sans, the default of Debian and Ubuntu, than
+    // in Liberation Sans), never less than "100%" did.
+    TextMetrics {
+        id: widest
+        font: valueLabel.font
+        text: translator.language, qsTr("Game decides")
+    }
     Label {
+        id: valueLabel
         objectName: volume.objectName === "" ? "" : volume.objectName + "Value"
         anchors.verticalCenter: parent.verticalCenter
-        width: 92
+        width: Math.max(92, Math.ceil(widest.advanceWidth) + 2)
         horizontalAlignment: Text.AlignRight
         // Reading translator.language re-runs the binding on a language change.
         text: translator.language, volume.value < 0 && !slider.pressed

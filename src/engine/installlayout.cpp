@@ -54,7 +54,7 @@ Result<InstallTarget> installTarget(QStringView source)
     // The rest after the Data/ prefix is non-empty: a safe path cannot end
     // in '/', so a path that starts with the prefix is longer than it.
     if (source.startsWith(gameData))
-        return InstallTarget{InstallRule::GameData, dataTarget.toString() + source.sliced(gameData.size())};
+        return InstallTarget{InstallRule::GameData, dataTarget.toString().append(source.sliced(gameData.size()))};
     if (source == playerIcon)
         return InstallTarget{InstallRule::PlayerIcon, playerIconTarget.toString()};
     if (source.startsWith(appShell))

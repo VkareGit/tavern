@@ -1,0 +1,104 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Builds Tavern with warnings as errors and runs its unit tests inside the
+# build system of another distribution, to find what its compiler or its Qt
+# does differently: Debian 13 (Qt 6.8.2, GCC 14) or Ubuntu 26.04 LTS (Qt
+# 6.10.2, GCC 15, _FORTIFY_SOURCE on by default).
+#
+#   packaging/test-build SYSTEM [--commit REV] [--no-tests] [--only "tst_a tst_b"]
+#                        [--env NAME=VALUE]... [--fonts FAMILY] [--tree DIR]
+#       SYSTEM: debian-13 or ubuntu-26.04
+#       --fonts: fontconfig sees only the fonts of FAMILY (dejavu or
+#                liberation), to tell a font's width from a change of Qt
+#       --tree:  the sources of another checkout or copy instead of this one
+#
+# The system is the one bin/package-appimage builds in
+# (build/packaging/systems/SYSTEM-build, packaging/lib/common.sh), with the
+# tests' extra packages (packaging/lib/build-system.sh WITH_TESTS=1). The
+# sources are copied into build/packaging/test-SYSTEM/source (the working
+# tree, or the commit REV), and the build and the tests run there as an
+# ordinary user with an empty home: bin/test --clean, which is bin/build
+# (qmake, make with -Werror from common.pri, the stand-ins) and every Qt Test
+# binary offscreen. The whole log is build/packaging/test-SYSTEM/test.log.
+set -eu
+
+ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
+PKG_BY=packaging/test-build
+. "$ROOT/packaging/lib/common.sh"
+
+[ $# -ge 1 ] || { sed -n '2,25p' "$0"; exit 2; }
+BASE="$1"
+shift
+COMMIT=""
+TESTS=1
+ONLY=""
+EXTRA_ENV=""
+FONTS=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --commit) [ $# -ge 2 ] || fail "--commit needs a revision"; COMMIT="$2"; shift 2 ;;
+        --no-tests) TESTS=0; shift ;;
+        --only) [ $# -ge 2 ] || fail "--only needs test binary names"; ONLY="$2"; shift 2 ;;
+        --env) [ $# -ge 2 ] || fail "--env needs NAME=VALUE"; EXTRA_ENV="$EXTRA_ENV --setenv ${2%%=*} ${2#*=}"; shift 2 ;;
+        --fonts) [ $# -ge 2 ] || fail "--fonts needs dejavu or liberation"; FONTS="$2"; shift 2 ;;
+        --tree) [ $# -ge 2 ] || fail "--tree needs a directory"; SOURCE_TREE="$(realpath "$2")"; shift 2 ;;
+        *) echo "$PKG_BY: unknown argument $1" >&2; exit 2 ;;
+    esac
+done
+[ "$(id -u)" != 0 ] || fail "run this as yourself, not as root"
+
+packaging_claim
+build_system_prepare "$BASE" 1 0
+# The user the tests run as, as on a real system: dbus-daemon and others
+# look the user up.
+system_root "$BUILD_SYSTEM" --setenv TEST_UID "$(id -u)" --setenv TEST_GID "$(id -g)" -- /bin/sh -c '
+    grep -q "^tester:" /etc/passwd || echo "tester:x:$TEST_UID:$TEST_GID:tester:/work/home:/bin/sh" >>/etc/passwd
+    grep -q "^tester:" /etc/group || echo "tester:x:$TEST_GID:" >>/etc/group' || fail "cannot add the test user"
+workdir_claim --by "$PKG_BY" --within "$PKG_DIR" "$PKG_DIR/test-$BASE"
+WORK="$WORKDIR"
+source_copy "$WORK/source" "$COMMIT"
+workdir_claim --by "$PKG_BY" --within "$PKG_DIR" "$WORK/home"
+workdir_clean --by "$PKG_BY" --within "$PKG_DIR" "$WORKDIR"
+HOME_DIR="$WORKDIR"
+echo "sources: $SOURCE_REVISION"
+
+if [ "$TESTS" = 1 ]; then
+    command="bin/test --clean --dir build/test"
+else
+    command="bin/build --clean --dir build/test"
+fi
+if [ -n "$FONTS" ]; then
+    case "$FONTS" in
+        dejavu) font_dir=/usr/share/fonts/truetype/dejavu ;;
+        liberation) font_dir=/usr/share/fonts/truetype/liberation ;;
+        *) fail "--fonts: dejavu or liberation" ;;
+    esac
+    # Only that family's directory, and the distribution's rules for it.
+    cat >"$HOME_DIR/fonts.conf" <<EOF
+<?xml version="1.0"?>
+<!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
+<fontconfig>
+  <dir>$font_dir</dir>
+  <cachedir>/work/home/fontcache</cachedir>
+  <include ignore_missing="yes">/etc/fonts/conf.d</include>
+</fontconfig>
+EOF
+    EXTRA_ENV="$EXTRA_ENV --setenv FONTCONFIG_FILE /work/home/fonts.conf"
+fi
+step "inside $BUILD_SYSTEM: $command"
+status=0
+system_user "$BUILD_SYSTEM" \
+    --bind "$SOURCE_DIR" /work/source \
+    --bind "$HOME_DIR" /work/home \
+    --setenv HOME /work/home --setenv USER tester \
+    --setenv TAVERN_TEST_ONLY "$ONLY" $EXTRA_ENV \
+    --chdir /work/source \
+    -- /bin/sh -c 'echo "Qt $(qmake6 -query QT_VERSION), $(g++ --version | head -n 1), glibc $(getconf GNU_LIBC_VERSION)";
+                   fc-match sans-serif; fc-match monospace
+                   [ -n "$TAVERN_TEST_ONLY" ] || unset TAVERN_TEST_ONLY
+                   exec '"$command" >"$WORK/test.log" 2>&1 || status=$?
+grep -E '^(Qt |[A-Za-z].*\.(ttf|otf): )|^(FAIL|Totals|bin/test|Built|PASS   : tavern)|error:|Error [0-9]' "$WORK/test.log" | tail -n 80
+step "result"
+echo "the whole log: $WORK/test.log"
+[ "$status" = 0 ] || fail "$command failed inside $BUILD_SYSTEM (status $status)"
+echo "$command passed inside $BUILD_SYSTEM"

@@ -249,6 +249,12 @@ struct MoveOutcome {
 
 MoveOutcome moveFolder(const MoveRequest &request);
 
+namespace testing {
+// For the tests only: giving the moved folder the old one's group fails
+// as for a group this user is not in (EPERM).
+inline bool failGroupChange = false;
+} // namespace testing
+
 struct Recovery {
     bool acted = false;
     // A move runs in another Tavern now.

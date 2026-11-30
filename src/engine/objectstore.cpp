@@ -105,7 +105,7 @@ std::pair<QString, QString> placeOf(StoreArea area, const Md5 &key)
     const QString hex = toHex(key);
     const QString base = storeAreaName(area);
     switch (area) {
-    case StoreArea::Content: return {base + u'/' + QStringView(hex).first(2), hex};
+    case StoreArea::Content: return {base + u'/' + hex.first(2), hex};
     case StoreArea::Index: return {base, hex + QLatin1String(".index")};
     case StoreArea::Config:
     case StoreArea::Encoded: break;

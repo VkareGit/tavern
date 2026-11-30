@@ -14,9 +14,13 @@
 #   - linuxdeploy-plugin-qt 1-alpha-20250213-1: GitHub lists no digest for
 #     this asset; the sum is my own sha256sum of the first download
 
-# The build system of the AppImage: Ubuntu 26.04.1 LTS, the oldest
-# maintained release whose Qt (6.10.2) is new enough for the code, which
-# needs Qt 6.9 or later (packaging/README.md, "Which Qt").
+# The system the AppImage is built in (bin/package-appimage --base): its
+# glibc is the oldest the image runs on, its Qt and Qt WebEngine are the
+# ones the image carries. debian-13 (glibc 2.41, Qt 6.8.2) by default;
+# ubuntu-26.04 (glibc 2.43, Qt 6.10.2) for a newer Chromium under the login
+# page. packaging/README.md, "Which base", has the measured trade-off.
+APPIMAGE_BASE=debian-13
+# Ubuntu 26.04.1 LTS, a build base and a check system.
 UBUNTU_2604_URL=https://cdimage.ubuntu.com/ubuntu-base/releases/26.04.1/release/ubuntu-base-26.04.1-base-amd64.tar.gz
 UBUNTU_2604_SHA256=a496a960472ce474a59590b8987d3a1135d3cbef1991f3b1abe8cacfea8bf85a
 # Where the build system's packages come from: the release with its updates
@@ -29,6 +33,14 @@ UBUNTU_2604_SHA256=a496a960472ce474a59590b8987d3a1135d3cbef1991f3b1abe8cacfea8bf
 # it works once the build system has its CA certificates, i.e. after one
 # build from the plain archive (not after --clean).
 UBUNTU_ARCHIVE=http://archive.ubuntu.com/ubuntu
+# Debian's archive and its security archive, for a build system on Debian 13
+# (bin/package-appimage --base debian-13, packaging/test-build debian-13).
+# The release's packages come from the pinned base image's suite (trixie,
+# with trixie-updates and trixie-security); the frozen form is
+# https://snapshot.debian.org/archive/debian/<YYYYMMDDTHHMMSSZ> (and
+# .../debian-security/...), which needs the CA certificates as above.
+DEBIAN_ARCHIVE=http://deb.debian.org/debian
+DEBIAN_SECURITY_ARCHIVE=http://deb.debian.org/debian-security
 
 # Clean systems the package is checked on.
 DEBIAN_IMAGE=library/debian

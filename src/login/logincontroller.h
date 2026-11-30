@@ -30,6 +30,7 @@
 // only place its field names (never values) are written is the callback
 // shape record (callbackshape.h).
 
+#include "appimageentry.h"
 #include "callbackchannel.h"
 #include "gameprofile.h"
 #include "loginpolicy.h"
@@ -84,6 +85,9 @@ class LoginController : public QObject {
     // entry).
     Q_PROPERTY(HandlerStatus systemHandlerStatus READ systemHandlerStatus NOTIFY systemHandlerChanged)
     Q_PROPERTY(QString systemHandler READ systemHandler NOTIFY systemHandlerChanged)
+    // For Moved, Blocked and Unwritable: the image the entry names, the
+    // file in the way, or what failed (English, for a details line).
+    Q_PROPERTY(QString systemHandlerDetail READ systemHandlerDetail NOTIFY systemHandlerChanged)
     // The cosmetic style on Battle.net's page (pagestyle.h); a setting of
     // the window, on by default. Read when a page view is made, so a change
     // reaches the next login.
@@ -157,7 +161,14 @@ public:
     // Outdated: the desktop still names Tavern's entry from before D-Bus
     // activation (callbackchannel.h earlierLoginDesktopId), which this version no
     // longer installs.
-    enum class HandlerStatus { Unknown, Tavern, Other, Missing, Outdated };
+    // Moved: Tavern's entry is the handler, but the files Tavern wrote for an
+    // AppImage (appimageentry.h) name another image, or one that is gone.
+    // Blocked: the button found a file Tavern did not write where the
+    // AppImage's entry or service file belongs, and left it as it is.
+    // Unwritable: the button could not write or remove those files.
+    // Missing also covers Tavern's entry named as the handler where no
+    // such entry exists (an AppImage before the button was pressed).
+    enum class HandlerStatus { Unknown, Tavern, Other, Missing, Outdated, Moved, Blocked, Unwritable };
     Q_ENUM(HandlerStatus)
 
     struct Options {
@@ -171,6 +182,16 @@ public:
         // and the program that asks the desktop which entry does.
         QString handlerDesktopId = QString::fromLatin1(loginDesktopId);
         QString xdgMime = QStringLiteral("xdg-mime");
+        // The AppImage this Tavern runs from (empty: none), whether it was
+        // started without FUSE (APPIMAGE_EXTRACT_AND_RUN=1, which the
+        // entry's Exec then sets too), the data directory its login entry
+        // is written to, and the bus told to read its services again
+        // (empty: the session bus). See appimageentry.h.
+        QString appImage = runningAppImage();
+        bool appImageExtractAndRun = qEnvironmentVariable("APPIMAGE_EXTRACT_AND_RUN") == QLatin1String("1");
+        QString dataHome = userDataHome();
+        QStringList dataDirs = systemDataDirs();
+        QString busAddress;
     };
 
     explicit LoginController(Options options, QObject *parent = nullptr);
@@ -198,6 +219,7 @@ public:
     bool noticeCanOpen() const;
     HandlerStatus systemHandlerStatus() const { return m_handlerStatus; }
     QString systemHandler() const { return m_handler; }
+    QString systemHandlerDetail() const { return m_handlerDetail; }
     bool pageStyleEnabled() const { return m_pageStyleEnabled; }
     void setPageStyleEnabled(bool enabled);
     static QString colorSchemeScript();
@@ -228,7 +250,11 @@ public:
     Q_INVOKABLE void refreshSystemHandler();
     // Makes Tavern's desktop entry the handler of blizzard-hearthstone://
     // and wtcg:// (xdg-mime default). Only on the user's request: it changes
-    // their desktop's settings.
+    // their desktop's settings. A Tavern that runs from an AppImage first
+    // writes the entry and its D-Bus service file for the image into the
+    // data directory; one that does not removes such files Tavern wrote
+    // earlier, so the installed package's own serve again (the copy whose
+    // button was pressed last wins, appimageentry.h).
     Q_INVOKABLE void makeTavernSystemHandler();
 
     // The view's events (LoginView.qml).
@@ -273,6 +299,10 @@ private:
     void setPage(const QUrl &url);
     void stopWaiting();
     bool openExternally(const QUrl &url);
+    void setHandler(HandlerStatus status, const QString &id, const QString &detail);
+    // The status `id` (what xdg-mime names) means, with the AppImage's files
+    // looked at when it is Tavern's entry.
+    HandlerStatus handlerStatusOf(const QString &id, QString *detail) const;
 
     Options m_options;
     std::optional<game::GameProfile> m_profile;
@@ -289,6 +319,7 @@ private:
     QString m_noticeHost;
     HandlerStatus m_handlerStatus = HandlerStatus::Unknown;
     QString m_handler;
+    QString m_handlerDetail;
     QPointer<QProcess> m_handlerQuery;
     bool m_pageStyleEnabled = true;
     CallbackListener *m_listener = nullptr;

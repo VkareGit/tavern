@@ -478,7 +478,10 @@ Item {
                     visible: root.waiting && root.controller
                              && (root.controller.systemHandlerStatus === LoginController.Other
                                  || root.controller.systemHandlerStatus === LoginController.Missing
-                                 || root.controller.systemHandlerStatus === LoginController.Outdated)
+                                 || root.controller.systemHandlerStatus === LoginController.Outdated
+                                 || root.controller.systemHandlerStatus === LoginController.Moved
+                                 || root.controller.systemHandlerStatus === LoginController.Blocked
+                                 || root.controller.systemHandlerStatus === LoginController.Unwritable)
                     implicitHeight: handlerColumn.implicitHeight + 28
                     radius: 14
                     color: Qt.rgba(0.12, 0.09, 0.05, 0.95)
@@ -500,7 +503,24 @@ Item {
                                   ? qsTr("Logins from the browser go to %1, not to Tavern, so this login cannot come back here.").arg(root.controller.systemHandler)
                                   : root.controller.systemHandlerStatus === LoginController.Outdated
                                   ? qsTr("Logins from the browser still go to the entry an earlier Tavern used, so this login cannot come back here. Send them to Tavern once more.")
+                                  : root.controller.systemHandlerStatus === LoginController.Moved
+                                  ? qsTr("Logins from the browser still go to Tavern where it was before it was moved or deleted, so this login cannot come back here. Send them to this Tavern.")
+                                  : root.controller.systemHandlerStatus === LoginController.Blocked
+                                  ? qsTr("A file Tavern did not make is where Tavern's login entry belongs, so Tavern left it as it is and this login cannot come back here. Move that file away, then try again.")
+                                  : root.controller.systemHandlerStatus === LoginController.Unwritable
+                                  ? qsTr("Tavern could not write its login entry in your data folder, so this login cannot come back here.")
                                   : qsTr("No program on this computer receives logins from the browser yet, so this login cannot come back here.")
+                        }
+                        Label {
+                            objectName: "handlerDetail"
+                            Layout.fillWidth: true
+                            horizontalAlignment: Text.AlignLeft
+                            wrapMode: Text.WrapAnywhere
+                            visible: text !== ""
+                            color: root.faint
+                            font.pixelSize: 12
+                            text: root.controller && root.controller.systemHandlerDetail !== ""
+                                  ? qsTr("Details: %1").arg(root.controller.systemHandlerDetail) : ""
                         }
                         LoginButton {
                             objectName: "makeHandlerButton"

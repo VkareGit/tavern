@@ -9,7 +9,7 @@ include($$TAVERN_ROOT/common.pri)
 TEMPLATE = lib
 CONFIG += plugin no_plugin_name_prefix
 TARGET = libtavern-login
-QT = core gui network qml quick webenginecore webenginequick
+QT = core gui network dbus qml quick webenginecore webenginequick
 
 QMAKE_CXXFLAGS += -Wconversion -Wsign-conversion
 

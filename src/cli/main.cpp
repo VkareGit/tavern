@@ -31,6 +31,7 @@
 #include <memory>
 #include <vector>
 
+#include "appimageentry.h"
 #include "callbackchannel.h"
 #include "commandline.h"
 #include "dbusactivation.h"
@@ -45,6 +46,7 @@
 #include "weblogin.h"
 #include "window.h"
 
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QStandardPaths>
@@ -95,6 +97,9 @@ constexpr tavern::CommandOption loginOptions[] = {
                        "(local.tavern.Login.desktop runs this where D-Bus activation is not used)")},
     {QLatin1StringView("--dbus-activated"), {},
      QLatin1StringView("take the browser's address over D-Bus instead (local.tavern.Login.service runs this)")},
+    {QLatin1StringView("--remove-appimage-entry"), {},
+     QLatin1StringView("stop sending browser logins to a Tavern AppImage: remove the login entry and D-Bus service file "
+                       "it wrote in your data folder (files Tavern did not write stay)")},
 };
 
 // tavern login --status [--game-dir DIR | --folder DIR | --settings FILE]
@@ -124,6 +129,21 @@ int runLogin(const tavern::CommandContext &context)
 {
     if (context.arguments.contains(QLatin1String("--status")))
         return runLoginStatus(context);
+    if (context.arguments == QStringList{QStringLiteral("--remove-appimage-entry")}) {
+        const QString dataHome = tavern::login::userDataHome();
+        const tavern::login::EntryChange removed = tavern::login::removeAppImageEntries(dataHome);
+        if (!removed.ok)
+            return tavern::commandFailed(context, removed.error);
+        if (!removed.changed.isEmpty())
+            tavern::login::reloadBusServices();
+        const QJsonObject json{{QStringLiteral("removed"), QJsonArray::fromStringList(removed.changed)},
+                               {QStringLiteral("leftAlone"), removed.foreignPath}};
+        QString text = removed.changed.isEmpty() ? QStringLiteral("no login entry of a Tavern AppImage in %1\n").arg(dataHome)
+                                                 : QStringLiteral("removed %1\n").arg(removed.changed.join(QStringLiteral(", ")));
+        if (!removed.foreignPath.isEmpty())
+            text += QStringLiteral("left %1 as it is: Tavern did not write it\n").arg(removed.foreignPath);
+        return tavern::commandSucceeded(context, json, text);
+    }
     if (context.arguments == QStringList{QStringLiteral("--dbus-activated")}) {
         // The address comes in a D-Bus call, never in argv, so no other
         // user sees it in the process list.
