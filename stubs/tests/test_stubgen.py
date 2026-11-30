@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Unit tests of stubs/stubgen.py: type mapping, defaults, classification, diff, install."""
+"""Unit tests of stubs/stubgen.py: type mapping, defaults, stored fields, classification, diff, install."""
 
 import copy
 import json
@@ -168,6 +168,130 @@ class Generate(unittest.TestCase):
             self.assertNotIn(how, ("unclassified", "unclassified macOS path"), module)
             if name:
                 self.assertEqual(set(info["functions"]), set(manifest["libraries"][name]["exports"]), module)
+
+
+HANDLE = {"type": "System.Runtime.InteropServices.HandleRef", "kind": "valuetype"}
+STORE = "blz_commerce_sdk_plugin"
+P = "CSharp_BlizzardfCommerce_"
+
+
+def accessors(member, value, returned=None):
+    """The SWIG setter and getter of one struct member."""
+    return [imp(STORE, f"{P}{member}_set___", prim("void"), [HANDLE, value]),
+            imp(STORE, f"{P}{member}_get___", returned or value, [HANDLE])]
+
+
+class StoredFields(unittest.TestCase):
+    """SWIG accessor pairs become stored fields (stubgen.py, Field accessors)."""
+
+    def generate(self, imports):
+        with tempfile.TemporaryDirectory() as directory:
+            path = write_json(directory, "imports.json", listing(imports))
+            manifest = stubgen.generate(path, Path(directory) / "out")
+            source = (Path(directory) / "out" / "src" / f"{STORE}.c").read_text()
+        library = manifest["libraries"][STORE]
+        return library["exports"], library.get("stored_fields", {}), source
+
+    def test_pairs_by_name_with_types_from_both_declarations(self):
+        exports, storage, source = self.generate(
+            accessors("thing_t_count", prim("int")) + accessors("thing_t_name", prim("string"))
+            + accessors("thing_t_size", prim("ulong")) + accessors("thing_t_ready", prim("bool"))
+            + accessors("thing_t_child", HANDLE, prim("IntPtr")) + accessors("thing_t_ratio", prim("double")))
+        fields = storage["fields"]
+        kinds = {name[len(P):]: (f["kind"], f["set_type"], f["get_type"]) for name, f in fields.items()}
+        self.assertEqual(kinds, {
+            "thing_t_count": ("integer", "int32_t", "int32_t"),
+            "thing_t_name": ("string", "char *", "char *"),
+            "thing_t_size": ("integer", "uint64_t", "uint64_t"),
+            "thing_t_ready": ("integer", "int32_t", "int32_t"),  # Win32 BOOL, as Mono marshals it
+            "thing_t_child": ("pointer", "void *", "intptr_t"),
+            "thing_t_ratio": ("float", "double", "double"),
+        })
+        self.assertEqual(set(exports.values()), {"field"})
+        self.assertEqual(len({f["member"] for f in fields.values()}), 6)
+        self.assertIn('#include "stub_fields.h"', source)
+        member = fields[P + "thing_t_count"]["member"]
+        self.assertIn(f"tavern_field_set_bits((const void *)(uintptr_t)a0, {member}, (uint64_t)a1);", source)
+        self.assertIn(f"return (int32_t)tavern_field_get_bits((const void *)(uintptr_t)a0, {member});", source)
+        self.assertIn("tavern_field_set_text(", source)
+        self.assertIn("return tavern_field_get_text(", source)
+        self.assertIn("tavern_double_of_bits(", source)
+        self.assertIn(f"first call of {P}thing_t_count_get___ (a stored field, returning what "
+                      f"{P}thing_t_count_set___ wrote)", source)
+
+    def test_what_cannot_be_typed_keeps_the_default(self):
+        exports, storage, source = self.generate(
+            accessors("thing_t_mixed", prim("int"), prim("long"))
+            + accessors("thing_t_wide", prim("string", marshal={"native": "LPWStr"}))
+            + [imp(STORE, f"{P}CONSTANT_get___", prim("string")),
+               imp(STORE, f"{P}thing_t_lonely_set___", prim("void"), [HANDLE, prim("int")]),
+               imp(STORE, f"{P}thing_t_extra_set___", prim("void"), [HANDLE, prim("int"), prim("int")]),
+               imp(STORE, f"{P}thing_t_extra_get___", prim("int"), [HANDLE])])
+        self.assertEqual(storage["fields"], {})
+        skipped = storage["skipped"]
+        self.assertIn("the setter takes int (int32_t), the getter returns long (int64_t)", skipped[P + "thing_t_mixed"])
+        self.assertIn("uint16_t *", skipped[P + "thing_t_wide"])
+        self.assertIn("getter without a setter", skipped[P + "CONSTANT_get___"])
+        self.assertIn("setter without a getter", skipped[P + "thing_t_lonely_set___"])
+        self.assertIn("3 parameter(s), 2 expected", skipped[P + "thing_t_extra"])
+        self.assertEqual(set(exports.values()), {"default"})
+        self.assertNotIn("stub_fields.h", source)
+
+    def test_overloads_must_agree(self):
+        same = accessors("thing_t_count", prim("int"))
+        other = [dict(item, assembly="Other.dll") for item in accessors("thing_t_count", prim("uint"))]
+        _, storage, _ = self.generate(same + other)
+        self.assertIn("overloads declare it differently", storage["skipped"][P + "thing_t_count"])
+        twice = [dict(item, assembly="Other.dll") for item in same]
+        _, storage, _ = self.generate(same + twice)
+        self.assertIn(P + "thing_t_count", storage["fields"])
+
+    def test_constructor_and_destructor_of_a_struct_with_fields(self):
+        exports, storage, source = self.generate(
+            accessors("thing_t_count", prim("int"))
+            + [imp(STORE, f"{P}new_thing_t___", prim("IntPtr")),
+               imp(STORE, f"{P}delete_thing_t___", prim("void"), [HANDLE]),
+               imp(STORE, f"{P}new_other_t___", prim("IntPtr")),
+               imp(STORE, f"{P}new_thingArray___", prim("IntPtr"), [prim("int")])])
+        self.assertEqual(storage["objects"], {"new": [f"{P}new_thing_t___"], "delete": [f"{P}delete_thing_t___"]})
+        self.assertEqual(exports[f"{P}new_thing_t___"], "object")
+        self.assertEqual(exports[f"{P}new_other_t___"], "default")  # no fields of other_t
+        self.assertEqual(exports[f"{P}new_thingArray___"], "default")
+        self.assertIn("return (intptr_t)tavern_object_new();", source)
+        self.assertIn("tavern_object_delete((const void *)(uintptr_t)a0);", source)
+
+    def test_table_entry_wins(self):
+        """A getter or setter the behaviour table describes stays the table's."""
+        extra = f"""
+[library.{STORE}.function.{P}thing_t_count_get___]
+source = "test"
+prototype = "int32_t {P}thing_t_count_get___(void *object)"
+body = "    (void)object;\\n    return 7;"
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            table_path = Path(directory) / "table.toml"
+            table_path.write_text(stubgen.TABLE.read_text() + extra)
+            path = write_json(directory, "imports.json", listing(accessors("thing_t_count", prim("int"))))
+            manifest = stubgen.generate(path, Path(directory) / "out", table_path)
+        library = manifest["libraries"][STORE]
+        self.assertEqual(library["exports"][f"{P}thing_t_count_get___"], "table")
+        self.assertEqual(library["exports"][f"{P}thing_t_count_set___"], "default")
+        self.assertIn("in the behaviour table", library["stored_fields"]["skipped"][f"{P}thing_t_count_set___"])
+
+    def test_stored_listing(self):
+        """The real listing: every _get___/_set___ is a stored field or skipped with a reason."""
+        with tempfile.TemporaryDirectory() as directory:
+            manifest = stubgen.generate(SNAPSHOT, Path(directory))
+        library = manifest["libraries"][STORE]
+        storage = library["stored_fields"]
+        accessor_names = {n for n in library["exports"] if n.endswith(("_get___", "_set___"))}
+        stored = {n for f in storage["fields"].values() for n in (f["get"], f["set"])}
+        skipped = {n for n in storage["skipped"]}
+        self.assertEqual(accessor_names - stored, {n for n in accessor_names if n in skipped
+                                                   or n[:-len("_get___")] in skipped})
+        self.assertGreater(len(storage["fields"]), 100)
+        for name, reason in storage["skipped"].items():
+            self.assertTrue(reason, name)
 
 
 class Diff(unittest.TestCase):

@@ -12,6 +12,11 @@
 #   4. the generated CoreFoundation source with a behaviour test, built with
 #      AddressSanitizer and UndefinedBehaviorSanitizer
 #   5. the same test built with ThreadSanitizer, when the compiler has it
+#   6. the stored fields of the store stand-in (every SWIG accessor pair of
+#      the stored listing, tests/fields_table.py), with ASan and UBSan, and
+#      again with TSan when the compiler has it
+#   7. the NativeApiMac readings against df, free and ps, and their fallback
+#      to 0 (tests/test_nativeapi.py)
 #
 # The last line is a summary for bin/check. The game itself is started only by
 # stubs/game-test (it needs the reference install and the network).
@@ -88,10 +93,53 @@ if [ "$built" = 1 ]; then
         echo "tsan: not available with $CC (see $DIR/cc-tsan.log); skipped"
         tsan=", TSan skipped"
     fi
+
+    # Every accessor pair the generator turned into a stored field, from the
+    # manifest of the build above (tests/fields_table.py writes the table).
+    echo "== 6. stored fields of the store stand-in (ASan, UBSan; TSan)"
+    FIELDS_LIBRARY=blz_commerce_sdk_plugin
+    if python3 -I "$STUBS/tests/fields_table.py" "$DIR/out" "$FIELDS_LIBRARY" "$DIR/fields_table.h" &&
+        "$CC" -std=c11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror -Wno-unused-function \
+            -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer \
+            -I"$DIR/out/src" -I"$DIR" -o "$DIR/test_fields" \
+            "$STUBS/tests/test_fields.c" "$DIR/out/src/$FIELDS_LIBRARY.c" -lpthread >"$DIR/cc-fields.log" 2>&1; then
+        # The first-call lines of the stand-in go to stderr; the checks to stdout.
+        if ASAN_OPTIONS="detect_leaks=1:abort_on_error=1" "$DIR/test_fields" 2>"$DIR/fields-stderr.log"; then
+            fields=", stored fields"
+        else
+            cat "$DIR/fields-stderr.log"
+            failed="$failed fields"
+        fi
+        if "$CC" -std=c11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror -Wno-unused-function -fsanitize=thread \
+            -I"$DIR/out/src" -I"$DIR" -o "$DIR/test_fields_tsan" \
+            "$STUBS/tests/test_fields.c" "$DIR/out/src/$FIELDS_LIBRARY.c" -lpthread >"$DIR/cc-fields-tsan.log" 2>&1; then
+            if TSAN_OPTIONS="halt_on_error=1:exitcode=66" "$DIR/test_fields_tsan" >"$DIR/fields-tsan.log" 2>&1; then
+                echo "tsan: $(tail -n 1 "$DIR/fields-tsan.log"), no race reported"
+            else
+                grep -v '^\[tavern-stub\]' "$DIR/fields-tsan.log"
+                failed="$failed fields-tsan"
+            fi
+        else
+            echo "tsan: not available with $CC (see $DIR/cc-fields-tsan.log); skipped"
+        fi
+    else
+        cat "$DIR/cc-fields.log" 2>/dev/null
+        failed="$failed fields-build"
+    fi
+
+    # DIR/nativeapi stands for the game directory: on the disk of the
+    # checkout, not in the temporary directory.
+    echo "== 7. NativeApiMac readings against the system's own"
+    if CC="$CC" python3 -I "$STUBS/tests/test_nativeapi.py" "$DIR/out" "$DIR/nativeapi" 2>"$DIR/nativeapi-stderr.log"; then
+        nativeapi=", NativeApiMac readings"
+    else
+        cat "$DIR/nativeapi-stderr.log"
+        failed="$failed nativeapi"
+    fi
 fi
 
 if [ -n "$failed" ]; then
     echo "stubs/test: FAILED:$failed"
     exit 1
 fi
-echo "stubs/test: OK (unit, build, exports, CoreFoundation behaviour${tsan:-})"
+echo "stubs/test: OK (unit, build, exports, CoreFoundation behaviour${fields:-}${nativeapi:-}${tsan:-})"

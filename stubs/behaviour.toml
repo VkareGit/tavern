@@ -333,7 +333,103 @@ body = ""
 
 [library.NativeApiMac]
 modules = ["NativeApiMac"]
-source = "doc-6 F2, F8: the reference returns nothing or 0 everywhere and the game logged in and played with it"
+source = "doc-6 F2, F8: the reference returns nothing or 0 everywhere and the game logged in and played with it; the byte counts are real readings now (prelude)"
+prelude = '''
+#include <errno.h>
+#include <fcntl.h>
+#include <stdlib.h>
+#include <sys/statvfs.h>
+
+/* Real readings for the five byte counts of Blizzard.T5.NativeApis.dll, as
+ * the game's own managed code uses them (own reading of the IL of the
+ * reference install's copy, 2026-11-30):
+ *  * every T5_Get...Bytes is declared `long` and gives bytes:
+ *    NativeApiExtensions.Get...Megabytes passes the value to
+ *    ConversionUtils.BytesToMegabytes, which is (int)((float)bytes * 1e-6f),
+ *    and gives -1 for an input of -1 ("unknown");
+ *  * their only caller, NativeMetricsProvider.GetIntMetrics in
+ *    Blizzard.T5.PerformanceMonitoring.dll, reports them as the metrics
+ *    app_memory_footprint_mb, app_memory_resident_mb,
+ *    system_memory_available_mb, disk_space_used_mb and
+ *    disk_space_available_mb.
+ * None takes a path, so the disk figures are for the file system of the game
+ * directory, the game's working directory (doc-7 fact 3; Tavern and
+ * stubs/game-test start it there). A reading that fails gives 0, as before.
+ * The paths can be changed at build time, for the test of that fallback. */
+#ifndef TAVERN_DISK_PATH
+#define TAVERN_DISK_PATH "."
+#endif
+#ifndef TAVERN_MEMINFO
+#define TAVERN_MEMINFO "/proc/meminfo"
+#endif
+#ifndef TAVERN_SELF_STATUS
+#define TAVERN_SELF_STATUS "/proc/self/status"
+#endif
+
+/* The value of "Key:" in a /proc file of "Key:   value kB" lines, in bytes
+ * (proc(5): the unit is kibibytes), or -1. */
+static int64_t nativeapi_kib(const char *path, const char *key)
+{
+    char text[8192];
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0)
+        return -1;
+    size_t length = 0;
+    for (;;) {
+        ssize_t got = read(fd, text + length, sizeof text - 1 - length);
+        if (got < 0 && errno == EINTR)
+            continue;
+        if (got <= 0)
+            break;
+        length += (size_t)got;
+        if (length == sizeof text - 1)
+            break;
+    }
+    close(fd);
+    text[length] = '\0';
+    size_t key_length = strlen(key);
+    for (const char *line = text; *line;) {
+        if (strncmp(line, key, key_length) == 0 && line[key_length] == ':') {
+            char *end;
+            errno = 0;
+            long long kib = strtoll(line + key_length + 1, &end, 10);
+            while (*end == ' ')
+                end++;
+            if (errno || end == line + key_length + 1 || kib < 0 || kib > INT64_MAX / 1024
+                || strncmp(end, "kB", 2) != 0)
+                return -1;
+            return (int64_t)kib * 1024;
+        }
+        const char *next = strchr(line, '\n');
+        if (!next)
+            break;
+        line = next + 1;
+    }
+    return -1;
+}
+
+static int64_t nativeapi_or_zero(int64_t value)
+{
+    return value < 0 ? 0 : value;
+}
+
+/* Bytes of the game directory's file system: available to an unprivileged
+ * process (f_bavail), or used (f_blocks - f_bfree, as df(1) counts it);
+ * statvfs(3). */
+static int64_t nativeapi_disk(int used)
+{
+    struct statvfs fs;
+    if (statvfs(TAVERN_DISK_PATH, &fs) != 0)
+        return 0;
+    if (used && fs.f_bfree > fs.f_blocks)
+        return 0;
+    unsigned long long blocks = used ? (unsigned long long)(fs.f_blocks - fs.f_bfree) : (unsigned long long)fs.f_bavail;
+    unsigned long long unit = fs.f_frsize ? fs.f_frsize : fs.f_bsize;
+    if (unit && blocks > (unsigned long long)INT64_MAX / unit)
+        return 0;
+    return (int64_t)(blocks * unit);
+}
+'''
 
 [library.NativeApiMac.function.T5_Initialize]
 source = "doc-6 F8"
@@ -350,34 +446,44 @@ prototype = "void T5_Dispose(void)"
 body = ""
 
 [library.NativeApiMac.function.T5_GetAppMemoryFootprintBytes]
-source = "doc-6 F8: 0"
+source = "bytes (prelude). macOS's footprint counts the process's own dirty memory; the nearest Linux figure is its resident anonymous memory plus what of it is swapped out, RssAnon + VmSwap of /proc/self/status (proc(5)); 0 if unreadable"
 prototype = "int64_t T5_GetAppMemoryFootprintBytes(void)"
-body = "    return 0;"
+body = '''
+    int64_t anonymous = nativeapi_kib(TAVERN_SELF_STATUS, "RssAnon");
+    int64_t swapped = nativeapi_kib(TAVERN_SELF_STATUS, "VmSwap");
+    if (anonymous < 0)
+        return 0;
+    return anonymous + nativeapi_or_zero(swapped);
+'''
 
 [library.NativeApiMac.function.T5_GetAppMemoryResidentBytes]
-source = "doc-6 F8: 0"
+source = "bytes (prelude): VmRSS of /proc/self/status (proc(5)); 0 if unreadable"
 prototype = "int64_t T5_GetAppMemoryResidentBytes(void)"
-body = "    return 0;"
+body = '''
+    return nativeapi_or_zero(nativeapi_kib(TAVERN_SELF_STATUS, "VmRSS"));
+'''
 
 [library.NativeApiMac.function.T5_GetSystemMemoryAvailableBytes]
-source = "doc-6 F8: 0"
+source = "bytes (prelude): MemAvailable of /proc/meminfo (proc(5)); 0 if unreadable"
 prototype = "int64_t T5_GetSystemMemoryAvailableBytes(void)"
-body = "    return 0;"
+body = '''
+    return nativeapi_or_zero(nativeapi_kib(TAVERN_MEMINFO, "MemAvailable"));
+'''
 
 [library.NativeApiMac.function.T5_GetDeviceThermalState]
-source = "doc-6 F8: 0"
+source = "doc-6 F8: 0, which on macOS is NSProcessInfoThermalStateNominal; the game maps it with AppleThermalStateExtensions.ToStandardThermalState"
 prototype = "int32_t T5_GetDeviceThermalState(void)"
 body = "    return 0;"
 
 [library.NativeApiMac.function.T5_GetDiskSpaceAvailableBytes]
-source = "doc-6 F8: 0"
+source = "bytes (prelude): statvfs(3) of the game directory, f_bavail * f_frsize; 0 if it fails"
 prototype = "int64_t T5_GetDiskSpaceAvailableBytes(void)"
-body = "    return 0;"
+body = "    return nativeapi_disk(0);"
 
 [library.NativeApiMac.function.T5_GetDiskSpaceUsedBytes]
-source = "doc-6 F8: 0"
+source = "bytes (prelude): statvfs(3) of the game directory, (f_blocks - f_bfree) * f_frsize as df(1) counts used space; 0 if it fails"
 prototype = "int64_t T5_GetDiskSpaceUsedBytes(void)"
-body = "    return 0;"
+body = "    return nativeapi_disk(1);"
 
 # The reference's CreateHttpClient returned a handle from a real client; what
 # the store needs from it after login is not known, so all three functions get
@@ -389,15 +495,18 @@ source = "doc-6 F2, F8"
 # The store SDK. Before login the game calls blz_commerce_create, the
 # create-result accessors and the string callback registration (doc-6 F6);
 # without the library the start still reaches the login and only the store
-# fails. Everything but the callback registration gets the default.
+# fails. Its SWIG struct accessors (..._set___ / ..._get___) and the new_ and
+# delete_ of those structs are stored fields, generated from their names
+# (stubgen.py, Field accessors); everything else but the callback
+# registration gets the default.
 [library.blz_commerce_sdk_plugin]
 modules = ["blz_commerce_sdk_plugin"]
 source = "doc-6 F2, F6, F8"
 
 [library.blz_commerce_sdk_plugin.function.SWIGRegisterStringCallback_battlenet_commerce]
-source = "doc-6 F6 (called before login), F8 (the reference keeps the pointer); no function here returns a string, so it is never needed"
+source = "doc-6 F6 (called before login), F8 (the reference keeps the pointer); the string getters of the stored fields return their text through it, as SWIG's own wrappers do (runtime/stub_fields.h)"
 prototype = "void SWIGRegisterStringCallback_battlenet_commerce(void *string_callback)"
-body = "    (void)string_callback;"
+body = "    tavern_field_set_string_callback(string_callback);"
 
 [library.UniSdkMacPlugins]
 modules = ["UniSdkMacPlugins"]

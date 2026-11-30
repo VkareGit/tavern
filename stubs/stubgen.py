@@ -20,6 +20,14 @@ that also zeroes its [Out] arguments of known size, and writes one line to
 stderr on its first call, so an unexpected call shows in the game's output
 instead of crashing it.
 
+Except SWIG's struct accessors: a pair <prefix>_<member>_set___(object, value)
+and <prefix>_<member>_get___(object) becomes a stored field, so the getter
+returns what the setter wrote on the same object, and new_<struct>___ and
+delete_<struct>___ of a struct with such fields make and forget objects
+(runtime/stub_fields.h). The value's C type comes from the managed
+declarations of both functions; a pair whose type cannot be told keeps the
+generated default and is listed in the manifest with the reason.
+
 Commands:
   generate IMPORTS.json OUT_DIR   C sources, dllmap.xml and manifest.json
   diff OLD.json NEW.json          added, removed and changed functions per library
@@ -316,6 +324,180 @@ def managed_origin(item):
     return f"{item['assembly']}:{item['managed']['type']}"
 
 
+# --------------------------------------------------------------------------
+# Field accessors (SWIG)
+# --------------------------------------------------------------------------
+
+# SWIG's C# module names the wrapper of member M of struct S
+# <prefix>S_M_set___ and <prefix>S_M_get___, and the constructor and destructor
+# <prefix>new_S___ and <prefix>delete_S___ (https://www.swig.org/Doc4.0/CSharp.html;
+# the names of blz_commerce_sdk_plugin in the game's listing follow it).
+SETTER, GETTER = "_set___", "_get___"
+CONSTRUCTOR = re.compile(r"^(?P<prefix>.*?_)new_(?P<struct>[A-Za-z0-9_]+?)___$")
+DESTRUCTOR = re.compile(r"^(?P<prefix>.*?_)delete_(?P<struct>[A-Za-z0-9_]+?)___$")
+# Values that are one pointer wide, whichever of these the declarations use
+# (a struct member set through HandleRef and read back as IntPtr).
+POINTER_WIDE = {"void *", "intptr_t", "uintptr_t"}
+
+
+class Field:
+    """One stored member: its index in the library, the C type of the value
+    and how it is kept (integer, pointer, float or string)."""
+
+    def __init__(self, member, setter, getter, ctype, kind):
+        self.member, self.setter, self.getter, self.ctype, self.kind = member, setter, getter, ctype, kind
+
+
+def accessor_ctypes(overloads, mapper, value_index):
+    """((handle C type, value C type, value kind, managed type), None) when every
+    overload declares the accessor alike, else (None, the reason)."""
+    found = set()
+    for item in overloads:
+        signature = item["signature"]
+        params = signature["params"]
+        charset = item["flags"]["charset"]
+        expected = value_index + 1 if value_index is not None else 1
+        if len(params) != expected:
+            return None, f"{len(params)} parameter(s), {expected} expected"
+        handle = mapper.map(params[0], charset)
+        if handle.text not in POINTER_WIDE:
+            return None, f"the object is a {params[0]['type']}, not a handle"
+        entry = params[value_index] if value_index is not None else signature["return"]
+        if entry["kind"] not in ("primitive", "valuetype") or entry.get("out"):
+            return None, f"the value is passed as {entry['kind']} {entry['type']}"
+        value = mapper.map(entry, charset)
+        found.add((handle.text, value.text, value.kind, entry["type"]))
+    if len(found) != 1:
+        return None, f"overloads declare it differently: {sorted(found)}"
+    return next(iter(found)), None
+
+
+def field_kind(setter_value, getter_value):
+    """How a value set as setter_value and read as getter_value is kept, or None."""
+    (_, set_text, set_kind, _), (_, get_text, _, _) = setter_value, getter_value
+    if set_text == get_text == "char *":
+        return "string"
+    if set_text in POINTER_WIDE and get_text in POINTER_WIDE:
+        return "pointer"
+    if set_text == get_text and set_kind in ("int", "float"):
+        return {"int": "integer", "float": "float"}[set_kind]
+    return None
+
+
+def plan_fields(functions, known, mapper):
+    """Entry point -> ("get" | "set", Field) or ("new" | "delete", struct), and
+    {name: reason} for accessors that keep the generated default."""
+    plan, skipped, member = {}, {}, 0
+    for entry in sorted(functions):
+        if entry in known or not entry.endswith((SETTER, GETTER)):
+            continue
+        base = entry[:-len(SETTER)]
+        setter, getter = base + SETTER, base + GETTER
+        if entry == getter and setter not in functions:
+            skipped[entry] = "a getter without a setter: nothing could ever be stored"
+            continue
+        if entry == getter:
+            if setter in known:
+                skipped[entry] = "its setter is in the behaviour table"
+            continue  # otherwise handled with its setter
+        if getter not in functions:
+            skipped[entry] = "a setter without a getter"
+            continue
+        if getter in known:
+            skipped[entry] = "its getter is in the behaviour table"
+            continue
+        set_types, why = accessor_ctypes(functions[setter], mapper, 1)
+        get_types, why_get = accessor_ctypes(functions[getter], mapper, None)
+        kind = field_kind(set_types, get_types) if set_types and get_types else None
+        if kind is None:
+            if why or why_get:
+                reason = f"setter: {why}" if why else f"getter: {why_get}"
+            else:
+                reason = (f"the setter takes {set_types[3]} ({set_types[1]}), "
+                          f"the getter returns {get_types[3]} ({get_types[1]})")
+            skipped[base] = reason
+            continue
+        get_ctype = mapper.map(functions[getter][0]["signature"]["return"], functions[getter][0]["flags"]["charset"])
+        set_ctype = mapper.map(functions[setter][0]["signature"]["params"][1], functions[setter][0]["flags"]["charset"])
+        field = Field(member, setter, getter, (set_ctype, get_ctype), kind)
+        member += 1
+        plan[setter] = ("set", field)
+        plan[getter] = ("get", field)
+    structs = {field.setter[:-len(SETTER)] for role, field in plan.values() if role == "set"}
+
+    def has_fields(prefix, struct):
+        return any(base.startswith(prefix + struct + "_") for base in structs)
+
+    for entry in sorted(functions):
+        if entry in known or entry in plan:
+            continue
+        for pattern, role in ((CONSTRUCTOR, "new"), (DESTRUCTOR, "delete")):
+            match = pattern.match(entry)
+            if not match or not has_fields(match["prefix"], match["struct"]):
+                continue
+            shapes = {(len(item["signature"]["params"]), item["signature"]["return"]["type"])
+                      for item in functions[entry]}
+            wanted = {(0, "IntPtr")} if role == "new" else {(1, "void")}
+            if shapes != wanted:
+                skipped[entry] = f"a {role}_ of a struct with stored fields, declared {sorted(shapes)}"
+                continue
+            if role == "delete":
+                handle = mapper.map(functions[entry][0]["signature"]["params"][0], functions[entry][0]["flags"]["charset"])
+                if handle.text not in POINTER_WIDE:
+                    skipped[entry] = f"delete_ takes {handle.text}, not a handle"
+                    continue
+            plan[entry] = (role, match["struct"])
+    return plan, skipped
+
+
+def as_bits(ctype, name):
+    """C expression: the value `name` of type ctype as uint64_t bits."""
+    if ctype.kind == "float":
+        return f"tavern_bits_of_{ctype.text}({name})"
+    if ctype.text in POINTER_WIDE:
+        return f"(uint64_t)(uintptr_t){name}"
+    return f"(uint64_t){name}"
+
+
+def from_bits(ctype, expression):
+    if ctype.kind == "float":
+        return f"tavern_{ctype.text}_of_bits({expression})"
+    if ctype.text == "void *":
+        return f"(void *)(uintptr_t){expression}"
+    return f"({ctype.text}){expression}"
+
+
+def field_body(role, detail):
+    """(first-call wording, C statements) of a stored-field function."""
+    handle = "(const void *)(uintptr_t)a0"
+    if role == "set":
+        field = detail
+        other = field.getter
+        if field.kind == "string":
+            statement = f"    tavern_field_set_text({handle}, {field.member}, a1);"
+        else:
+            statement = f"    tavern_field_set_bits({handle}, {field.member}, {as_bits(field.ctype[0], 'a1')});"
+        return f"a stored field, read back by {other}", [statement, "    return;"]
+    if role == "get":
+        field = detail
+        if field.kind == "string":
+            value = f"tavern_field_get_text({handle}, {field.member})"
+        else:
+            value = from_bits(field.ctype[1], f"tavern_field_get_bits({handle}, {field.member})")
+        return f"a stored field, returning what {field.setter} wrote", [f"    return {value};"]
+    if role == "new":
+        return f"a new {detail} object for its stored fields", ["    return (intptr_t)tavern_object_new();"]
+    return f"forgets the stored fields of a {detail} object", [f"    tavern_object_delete({handle});", "    return;"]
+
+
+FLOAT_HELPERS = """/* Floating-point fields are kept as their bits. */
+static inline uint64_t tavern_bits_of_float(float value) { uint64_t bits = 0; memcpy(&bits, &value, sizeof value); return bits; }
+static inline uint64_t tavern_bits_of_double(double value) { uint64_t bits = 0; memcpy(&bits, &value, sizeof value); return bits; }
+static inline float tavern_float_of_bits(uint64_t bits) { float value; memcpy(&value, &bits, sizeof value); return value; }
+static inline double tavern_double_of_bits(uint64_t bits) { double value; memcpy(&value, &bits, sizeof value); return value; }
+"""
+
+
 def generate_library(name, group, table, mapper):
     spec = table["libraries"].get(name, {"function": {}, "target": name})
     known = spec["function"]
@@ -327,6 +509,13 @@ def generate_library(name, group, table, mapper):
         "#include \"stub_runtime.h\"",
         "",
     ]
+    plan, skipped = plan_fields(group["functions"], known, mapper)
+    table_text = (spec.get("prelude") or "") + "".join(known[entry]["body"] for entry in group["functions"]
+                                                       if entry in known)
+    if plan or "tavern_field" in table_text:
+        lines += ["#include \"stub_fields.h\"", ""]
+    if any(field.kind == "float" for role, field in plan.values() if role in ("get", "set")):
+        lines += [FLOAT_HELPERS]
     if spec.get("prelude"):
         lines += [f"/* Prelude from the behaviour table. Source: {spec.get('source', '-')} */",
                   spec["prelude"].strip("\n"), ""]
@@ -361,13 +550,30 @@ def generate_library(name, group, table, mapper):
             params.append(declare(ctype, pname) + " TAVERN_UNUSED")
             if ctype.pointee is not None and param.get("out") and not param.get("in"):
                 zeroed.append(f"    if ({pname}) *({ctype.pointee.text} *){pname} = 0;")
+        c_name = "stub_" + entry
+        prototype = f"{declare(returns, c_name)}({', '.join(params) or 'void'})"
+        if entry in plan:
+            role, detail = plan[entry]
+            wording, statements = field_body(role, detail)
+            what = "stored field" if role in ("get", "set") else "object of stored fields"
+            body_lines += [
+                f"/* {entry}: {what}, paired by name (stubgen.py, Field accessors). "
+                f"Imported by {', '.join(origins)}. */",
+                f"TAVERN_EXPORT {prototype} __asm__({c_string(entry)});",
+                f"{prototype}",
+                "{",
+                f"    TAVERN_FIRST_CALL({c_string(f'[tavern-stub] {target}: first call of {entry} ({wording})')});",
+                *statements,
+                "}",
+                "",
+            ]
+            exports[entry] = "field" if role in ("get", "set") else "object"
+            continue
         value, wording = default_return(returns, [item["signature"]["return"]["type"] for item in overloads])
         message = (f"[tavern-stub] WARNING {target}: first call of {entry}, "
                    f"which the behaviour table does not know; {wording}")
         if zeroed:
             message += " and zeroing its [Out] arguments"
-        c_name = "stub_" + entry
-        prototype = f"{declare(returns, c_name)}({', '.join(params) or 'void'})"
         body_lines += [
             f"/* {entry}: generated default. Imported by {', '.join(origins)}. */",
             f"TAVERN_EXPORT {prototype} __asm__({c_string(entry)});",
@@ -383,7 +589,14 @@ def generate_library(name, group, table, mapper):
     unused = sorted(set(known) - set(group["functions"]))
     structs = [definition for definition in mapper.structs.values() if definition]
     source = "\n".join(lines + structs + ([""] if structs else []) + body_lines)
-    return source, exports, unused
+    fields = {}
+    for entry, (role, detail) in sorted(plan.items()):
+        if role == "set":
+            fields[entry[:-len(SETTER)]] = {"member": detail.member, "set": detail.setter, "get": detail.getter,
+                                             "kind": detail.kind, "set_type": detail.ctype[0].text,
+                                             "get_type": detail.ctype[1].text}
+    objects = {role: sorted(entry for entry, (r, _) in plan.items() if r == role) for role in ("new", "delete")}
+    return source, exports, unused, {"fields": fields, "objects": objects, "skipped": skipped}
 
 
 def generate(listing_path, out_dir, table_path=TABLE):
@@ -397,7 +610,7 @@ def generate(listing_path, out_dir, table_path=TABLE):
     for name in sorted(libraries):
         group = libraries[name]
         mapper = TypeMapper(listing["valuetypes"])
-        source, exports, unused = generate_library(name, group, table, mapper)
+        source, exports, unused, storage = generate_library(name, group, table, mapper)
         target = table["libraries"].get(name, {}).get("target", name)
         file_name = f"lib{target}.so"
         (out / "src" / f"{target}.c").write_text(source, encoding="utf-8")
@@ -413,12 +626,15 @@ def generate(listing_path, out_dir, table_path=TABLE):
             "modules": sorted(group["modules"]), "dllmap": mapped, "how": group["how"],
             "exports": exports,
         }
+        if storage["fields"] or storage["skipped"]:
+            manifest["libraries"][name]["stored_fields"] = storage
     manifest["not_stubbed"] = {module: table["not_stubbed"].get(module, how)
                                for module, how in sorted(skipped.items())}
     manifest["warnings"] = warnings
     (out / "dllmap.xml").write_text("\n".join(dllmap) + "\n", encoding="utf-8")
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-    shutil.copy(RUNTIME / "stub_runtime.h", out / "src" / "stub_runtime.h")
+    for header in ("stub_runtime.h", "stub_fields.h"):
+        shutil.copy(RUNTIME / header, out / "src" / header)
     return manifest
 
 
@@ -595,9 +811,16 @@ def main(argv=None):
             for warning in manifest["warnings"]:
                 print(f"stubgen: warning: {warning}", file=sys.stderr)
             for name, library in manifest["libraries"].items():
-                table_count = sum(1 for how in library["exports"].values() if how == "table")
+                counts = {how: sum(1 for h in library["exports"].values() if h == how)
+                          for how in ("table", "field", "object", "default")}
+                stored = (f"{counts['field']} field accessors, {counts['object']} object functions, "
+                          if counts["field"] or counts["object"] else "")
                 print(f"{library['file']}: {len(library['exports'])} exports "
-                      f"({table_count} from the table, {len(library['exports']) - table_count} defaults)")
+                      f"({counts['table']} from the table, {stored}{counts['default']} defaults)")
+                storage = library.get("stored_fields")
+                if storage and storage["skipped"]:
+                    print(f"{library['file']}: {len(storage['skipped'])} accessor(s) keep the default "
+                          "(see stored_fields.skipped in the manifest)")
             if args.strict and manifest["warnings"]:
                 return 1
         elif args.command == "diff":

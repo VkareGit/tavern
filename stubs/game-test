@@ -197,7 +197,7 @@ def main():
         print(f"game-test: {refusal}", file=sys.stderr)
         return 2
     if not (args.reference / "Bin/Hearthstone.x86_64").exists():
-        print(f"game-test: SKIP: no game in {args.reference}")
+        print(f"game-test: SKIP: no game copy in {args.reference} (not in git; a fresh clone has none)")
         return 0
     if not (args.built / "manifest.json").exists():
         raise SystemExit(f"game-test: {args.built} has no built stand-ins; run stubs/build first")

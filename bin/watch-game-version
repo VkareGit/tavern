@@ -8,6 +8,8 @@
     bin/watch-game-version --game-dir DIR     also compare the game's native imports
                                               with the stand-ins' listing
     bin/watch-game-version --no-record        only say what is new
+    bin/watch-game-version --game-test        start the game headless on the stand-ins
+                                              even when nothing is new
     bin/watch-game-version --patch-service http://127.0.0.1:8123/hsb \\
         --cdn-base http://127.0.0.1:8123 --fixtures /tmp/copy-of-fixtures
                                               the same against a local server
@@ -34,7 +36,11 @@ Steps:
     build/watch and run with TAVERN_FIXTURES=FIXTURES); and, with --game-dir,
     the game's native import list against stubs/imports/current.json
     (stubs/stubgen.py diff), since a new build may import functions the
-    stand-ins lack.
+    stand-ins lack. When a new build was seen (or with --game-test): the
+    stand-ins built from stubs/imports/current.json into WORK/stubs and the
+    game started headless on them (stubs/game-test: -batchmode -nographics, a
+    throwaway HOME, a timeout, no token), with the game copy that test uses
+    (reference/game); without that copy the check is skipped and says so.
  5. Prints a verdict and writes the result as JSON to
     $XDG_STATE_HOME/tavern/game-version-watch.json (--state-dir), where
     `tavern status` or the window can show it.
@@ -137,6 +143,30 @@ def build_plan_test(work, log):
     return work / "tests" / "plan" / "tst_plan"
 
 
+def game_test(work, check):
+    """Builds the stand-ins from the stored listing into WORK/stubs and starts
+    the game headless on them (stubs/game-test, with its own game copy)."""
+    built = work / "stubs"
+    log_path = work / "gametest.log"
+    with open(log_path, "w") as log:
+        done = run([ROOT / "stubs" / "build", "--out", built])
+        log.write(done.stdout + done.stderr)
+        if done.returncode != 0:
+            return check("gametest", "FAIL", f"stubs/build failed (log: {log_path})")
+        done = run([sys.executable, "-I", ROOT / "stubs" / "game-test", "--built", built])
+        log.write(done.stdout + done.stderr)
+    lines = done.stdout.splitlines()
+    skipped = next((line for line in lines if line.startswith("game-test: SKIP: ")), None)
+    if done.returncode == 0 and skipped:
+        return check("gametest", "SKIP", skipped[len("game-test: SKIP: "):])
+    if done.returncode == 0:
+        passed = sum(1 for line in lines if line.startswith("  PASS"))
+        return check("gametest", "PASS", f"{passed} checks: the game started headless on the stand-ins and "
+                                         f"reached the login (log: {log_path})")
+    first = next((line.strip() for line in lines if line.startswith("  FAIL")), "the game did not start")
+    return check("gametest", "FAIL", f"stubs/game-test: {first} (log: {log_path})")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0], formatter_class=argparse.RawDescriptionHelpFormatter,
                                      epilog=__doc__[__doc__.index("\n"):])
@@ -150,6 +180,8 @@ def main():
                         default=Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "tavern")
     parser.add_argument("--work", type=Path, default=ROOT / "build" / "watch", help="where tst_plan is built")
     parser.add_argument("--no-record", action="store_true", help="say what is new, record and check nothing")
+    parser.add_argument("--game-test", action="store_true",
+                        help="start the game headless on the stand-ins even when no new build was seen")
     parser.add_argument("--json", action="store_true", help="print the result as JSON instead of text")
     args = parser.parse_args()
     fixtures = args.fixtures.resolve()
@@ -298,6 +330,12 @@ def main():
                                                        f"were made for; see {work / 'imports-diff.txt'} and run stubs/build")
     else:
         check("imports", "SKIP", "no --game-dir given")
+
+    # A new build may change what the game asks of the stand-ins at its start.
+    if wanted or args.game_test:
+        failed |= not game_test(work, check)
+    else:
+        check("gametest", "SKIP", "no new build (--game-test starts the game anyway)")
 
     recorded_now = [b.get("directory") for b in result["new_builds"] if b.get("directory")]
     if failed:

@@ -14,7 +14,9 @@
 #   +  package   bin/install --lint: PKGBUILD, desktop entry, packaged files
 #   +  killtest  tests/install/kill-test --rounds 5 (KILL_ROUNDS) against the
 #                clean build
-#   4. fuzz      bin/fuzz: every libFuzzer harness (tests/fuzz, tests/unity/fuzz;
+#   +  gametest  only with GAME_TEST=1: stubs/game-test, the game started
+#                without a window on the stand-ins the stubs stage built
+#   4. fuzz     bin/fuzz: every libFuzzer harness (tests/fuzz, tests/unity/fuzz;
 #                bin/fuzz --list), FUZZ_SECONDS of wall-clock time in all
 #                (default 30) split between them, several at a time, when
 #                clang and libFuzzer are available
@@ -22,6 +24,8 @@
 #   bin/check
 #   FUZZ_SECONDS=300 bin/check        a longer fuzz run, split the same way
 #   FUZZ_EACH=600 bin/check           every harness 600 seconds
+#   GAME_TEST=1 bin/check             also start the game headless (slower;
+#                                     needs the game copy in reference/game)
 set -u
 
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
@@ -163,6 +167,24 @@ if stage stubs "$ROOT/stubs/test" --dir "$CHECK/stubs"; then
     report stubs PASS "$(tail -n 1 "$LOGS/stubs.log") (${elapsed}s)"
 else
     report stubs FAIL "stand-in generator tests failed"
+fi
+
+# The game itself on the stand-ins just built (stubs/game-test: -batchmode
+# -nographics, a throwaway HOME, a timeout, no token). It takes longer and
+# needs the game copy in reference/game, so it runs only when asked for.
+if [ "${GAME_TEST:-0}" != 1 ]; then
+    report gametest SKIP "not requested; GAME_TEST=1 bin/check starts the game headless on the stand-ins"
+elif [ ! -f "$CHECK/stubs/out/manifest.json" ]; then
+    report gametest SKIP "not run: the stand-ins did not build"
+elif stage gametest "$ROOT/stubs/game-test" --built "$CHECK/stubs/out"; then
+    if grep -q '^game-test: SKIP' "$LOGS/gametest.log"; then
+        report gametest SKIP "not run: $(sed -n 's/^game-test: SKIP: //p' "$LOGS/gametest.log")"
+    else
+        report gametest PASS "$(grep -c '^  PASS' "$LOGS/gametest.log") checks: the game started headless on the stand-ins and reached the login (${elapsed}s)"
+    fi
+else
+    first="$(grep -m1 '^  FAIL' "$LOGS/gametest.log" | sed 's/^ *FAIL *//')"
+    report gametest FAIL "${first:-the game did not start; see the log}"
 fi
 
 # The package's recipe, without building a package: the PKGBUILD parses,
