@@ -317,6 +317,19 @@ Item {
                         Accessible.name: qsTr("Update before playing")
                     }
                 }
+                // Said once, here, where someone looking for it finds it.
+                SettingRow {
+                    objectName: "shopRow"
+                    stacked: true
+                    label: qsTr("Shop")
+                    description: qsTr("The in-game shop is closed in Tavern, also for gold. What you buy in the Battle.net shop shows up in the game.")
+                    ActionButton {
+                        objectName: "openShopButton"
+                        text: qsTr("Open the Battle.net shop")
+                        toolTipText: qsTr("Opens the shop in your browser")
+                        onClicked: backend.openShop()
+                    }
+                }
             }
 
             // ---- While the game runs, its settings wait

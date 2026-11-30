@@ -2131,6 +2131,37 @@ private slots:
         QCOMPARE(fixture.backend.calls(), QStringList());
     }
 
+    void theClosedShopIsSaidOnceInTheSettings()
+    {
+        Fixture fixture;
+        QCOMPARE(fixture.backend.apply({{"set", QJsonObject{{"install", "Installed"}, {"login", "LoggedIn"}}}}), QString());
+        QVERIFY(fixture.load());
+        fixture.settle();
+        // Not on the main page: it does not stand between the person and Play.
+        QVERIFY(!fixture.shown("openShopButton"));
+        fixture.click("settingsButton");
+        QTRY_VERIFY(fixture.shown("settingsPage"));
+        reveal(fixture, "openShopButton");
+        QVERIFY(fixture.shown("shopRow"));
+        QCOMPARE(fixture.item("shopRow")->property("description").toString(),
+                 QString("The in-game shop is closed in Tavern, also for gold. "
+                         "What you buy in the Battle.net shop shows up in the game."));
+        QCOMPARE(fixture.text("openShopButton"), QString("Open the Battle.net shop"));
+
+        // The button hands Blizzard's public shop page to the browser; the
+        // fake backend only records it.
+        QVERIFY(fixture.backend.openedAddresses().isEmpty());
+        fixture.click("openShopButton");
+        QCOMPARE(fixture.backend.openedAddresses(), QList<QUrl>{QUrl("https://shop.battle.net/family/hearthstone")});
+        const QUrl shop = Backend::shopPage();
+        QCOMPARE(shop.scheme(), QString("https"));
+        QVERIFY(shop.host() == "battle.net" || shop.host().endsWith(".battle.net"));
+        QVERIFY(shop.userInfo().isEmpty() && shop.query().isEmpty());
+        // Nothing else was asked of the backend, and nothing was written.
+        QCOMPARE(fixture.backend.calls(), QStringList());
+        QVERIFY(fixture.backend.writtenSettings().isEmpty());
+    }
+
     void theSettingSaysWhatIsAsked()
     {
         Fixture fixture;
@@ -2304,7 +2335,7 @@ private slots:
         QFETCH(bool, smallest);
         QFETCH(bool, save);
         const QJsonArray states = readJson(sourceRoot + "/tests/app/states.json").value("states").toArray();
-        QCOMPARE(states.size(), 70);
+        QCOMPARE(states.size(), 71);
 
         Fixture fixture(language, accent);
         QVERIFY(fixture.load());

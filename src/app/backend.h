@@ -205,6 +205,11 @@ public:
     Q_INVOKABLE void openTavernRelease();
     // "Not now": the offered version is not offered again; a newer one is.
     Q_INVOKABLE void dismissTavernRelease();
+    // Battle.net's shop for Hearthstone, in the system's browser: the shop
+    // inside the game stays closed under Tavern (stubs/behaviour.toml says
+    // why), so this is where a purchase is made instead.
+    Q_INVOKABLE void openShop();
+    static QUrl shopPage();
 
 signals:
     void stateChanged();

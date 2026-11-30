@@ -63,6 +63,19 @@ void Backend::openTavernRelease()
         openAddress(page);
 }
 
+// Blizzard's public shop page for Hearthstone, the address the game's own
+// website links as its shop (https://hearthstone.blizzard.com/en-us, read
+// 2026-11-30). It names no region or language: the shop picks them.
+QUrl Backend::shopPage()
+{
+    return QUrl(QStringLiteral("https://shop.battle.net/family/hearthstone"));
+}
+
+void Backend::openShop()
+{
+    openAddress(shopPage());
+}
+
 void Backend::dismissTavernRelease()
 {
     const QString version = newerTavernVersion();

@@ -9,6 +9,11 @@ symbol), it exports exactly the functions the game imports from its modules
 (nothing missing, nothing extra, none of the private helpers), each dllmap
 line names a target that was built, and every function the table describes
 is marked so in the manifest. Prints one line per check and a summary.
+
+The store stand-in's create call must answer NULL: the game then closes the
+shop. Any object here would turn "shop closed" into a shop that waits
+forever, since a zeroed result structure reads as success to the game (see
+the comment at that function in behaviour.toml).
 """
 
 import ctypes
@@ -21,6 +26,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import stubgen  # noqa: E402
+
+
+STORE_LIBRARY = "blz_commerce_sdk_plugin"
+STORE_CREATE = "CSharp_BlizzardfCommerce_blz_commerce_create___"
 
 
 def exported(path):
@@ -68,6 +77,16 @@ def main():
         known = set(table["libraries"].get(name, {}).get("function", {})) & wanted.get(name, set())
         marked = {f for f, how in library["exports"].items() if how == "table"}
         check(marked == known, f"{library['file']}: {len(known)} functions from the behaviour table")
+    store = manifest["libraries"].get(STORE_LIBRARY)
+    check(store is not None and store["exports"].get(STORE_CREATE) == "table",
+          f"{STORE_CREATE} is answered by the behaviour table")
+    if store is not None:
+        library = ctypes.CDLL(str(out / "lib" / store["file"]), mode=ctypes.RTLD_LOCAL)
+        create = getattr(library, STORE_CREATE)
+        create.restype = ctypes.c_void_p
+        create.argtypes = []
+        made = create()
+        check(made is None, f"{STORE_CREATE} returns NULL (got {made!r}), so the game shows the shop as closed")
     lines = [line for line in (out / "dllmap.xml").read_text().splitlines() if line]
     dllmap_targets = {re.search(r'target="([^"]+)"', line).group(1) for line in lines}
     check(lines and dllmap_targets <= targets, f"{len(lines)} dllmap lines, each to a built stand-in")

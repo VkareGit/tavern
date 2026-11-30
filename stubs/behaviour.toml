@@ -499,7 +499,7 @@ source = "the game's import list; the reference stand-in (objdump)"
 # fails. Its SWIG struct accessors (..._set___ / ..._get___) and the new_ and
 # delete_ of those structs are stored fields, generated from their names
 # (stubgen.py, Field accessors); everything else but the callback
-# registration gets the default.
+# registration and blz_commerce_create gets the default.
 [library.blz_commerce_sdk_plugin]
 modules = ["blz_commerce_sdk_plugin"]
 source = "the game's import list; called before the login in trials; the reference stand-in (objdump)"
@@ -508,6 +508,20 @@ source = "the game's import list; called before the login in trials; the referen
 source = "called before the login in trials; the reference stand-in keeps the pointer (objdump); the string getters of the stored fields return their text through it, as SWIG's own wrappers do (runtime/stub_fields.h)"
 prototype = "void SWIGRegisterStringCallback_battlenet_commerce(void *string_callback)"
 body = "    tavern_field_set_string_callback(string_callback);"
+
+# The call that creates the store object answers "none", on purpose. With no
+# object the game retries for 5 seconds, gives up and shows the shop as
+# closed; purchases with gold go through the same object, so they are closed
+# too. If this returned an object, every result structure the game later reads
+# from it would be zeroed, and zero means success to the game (result state
+# 0 is OK, purchase status 0 is SUCCESS): the shop would wait for store pages
+# that never come instead of saying it is closed. A generator change must not
+# turn the default into an object, so the answer is written here and
+# stubs/tests/check_built.py calls the built library to see NULL.
+[library.blz_commerce_sdk_plugin.function.CSharp_BlizzardfCommerce_blz_commerce_create___]
+source = "the IL of Blizzard.Commerce.Wrapper.dll (CommerceWrapper constructor, IsUninit) and Assembly-CSharp.dll (HearthstoneCheckout.Initialize, ShopInitialization): a NULL sdk makes the game close the shop; trials with stubs/game-test reach the login with NULL here"
+prototype = "intptr_t CSharp_BlizzardfCommerce_blz_commerce_create___(void)"
+body = "    return 0;"
 
 [library.UniSdkMacPlugins]
 modules = ["UniSdkMacPlugins"]

@@ -62,6 +62,8 @@
       "set": { "install": "Installed", "login": "LoggedIn", "game": "Running", "installedVersion": "37.0.2.256589", "availableVersion": "37.0.2.256589" } },
     { "name": "settings-login", "page": "settings", "reveal": "loginPageStyleSwitch",
       "set": { "install": "Installed", "login": "LoggedIn", "game": "Stopped", "installedVersion": "37.0.2.256589", "availableVersion": "37.0.2.256589" } },
+    { "name": "settings-shop", "page": "settings", "reveal": "openShopButton",
+      "set": { "install": "Installed", "login": "LoggedIn", "game": "Stopped", "installedVersion": "37.0.2.256589", "availableVersion": "37.0.2.256589" } },
     {"name": "first-run", "set": {"install": "Unknown", "login": "LoggedOut", "game": "Stopped", "installedVersion": "", "availableVersion": ""}, "folder": {"firstRun": true, "candidate": "~/.local/share/tavern", "neededBytes": 13244402431, "downloadBytes": 802629559, "freeBytes": 312400000000}},
     {"name": "first-run-checking", "set": {"install": "Unknown", "login": "LoggedOut", "game": "Stopped", "installedVersion": "", "availableVersion": ""}, "folder": {"firstRun": true, "candidate": "~/Games/Tavern", "checking": true}},
     {"name": "first-run-found", "set": {"install": "Unknown", "login": "LoggedOut", "game": "Stopped", "installedVersion": "", "availableVersion": ""}, "folder": {"firstRun": true, "candidate": "~/.local/share/tavern", "neededBytes": 0, "downloadBytes": 0, "freeBytes": 312400000000, "found": true, "foundFolder": "~/.local/share/tavern", "foundVersion": "37.0.2.256589", "foundLogin": true, "holdsGame": true}},
