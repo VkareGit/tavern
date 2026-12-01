@@ -220,10 +220,15 @@ ContentTraffic contentTraffic(const TestServer &server, const SyntheticBuild &bu
 // An icns file holding an "ic08" element with `png` and one other element.
 QByteArray icnsWith(const QByteArray &png);
 
-// A native function a managed assembly imports through [DllImport].
+// A native function a managed assembly imports through [DllImport], and
+// the element type its method returns (ECMA-335 II.23.1.16: 0x01 void,
+// 0x08 int32, 0x0C float32, 0x0D float64, 0x0E string, 0x18 native int,
+// 0x11 a value type: the assembly's enum or, with returnsStruct, its struct).
 struct SyntheticImport {
     QByteArray module;
     QByteArray entryPoint;
+    quint8 returns = 0x08;
+    bool returnsStruct = false;
 };
 
 // A minimal .NET assembly (a PE32 DLL with a CLI header and metadata) whose
@@ -231,8 +236,10 @@ struct SyntheticImport {
 // launch area's import reader and the stand-in installer's coverage check
 // see a game that imports exactly `imports`. Written from ECMA-335, 6th
 // edition, partition II: 25 (the PE file), 24.2 (the metadata root, the #~
-// stream and the #Strings heap) and 22 (Module, TypeDef, MethodDef,
-// ModuleRef and ImplMap rows), not from the reader. `padding` bytes of
+// stream, the #Strings and #Blob heaps), 23.2.1 (the method signatures)
+// and 22 (Module, TypeRef, TypeDef, MethodDef, ModuleRef and ImplMap rows:
+// one type with the methods, an enum and a struct to return), not from the
+// reader. `padding` bytes of
 // filler after the metadata make different files of the same imports.
 QByteArray managedAssembly(const QList<SyntheticImport> &imports, int padding = 0);
 

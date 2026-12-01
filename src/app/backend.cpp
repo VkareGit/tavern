@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "backend.h"
 
+#include "tavernrelease.h"
+
 #include <algorithm>
 #include <cmath>
 
@@ -61,6 +63,24 @@ void Backend::openTavernRelease()
     const QUrl page = newerTavernPage();
     if (page.isValid())
         openAddress(page);
+}
+
+// GitHub sends <project>/releases/latest to the newest release's page
+// (https://docs.github.com/en/repositories/releasing-projects-on-github/linking-to-releases);
+// the project's address is the one the release check uses.
+QUrl Backend::releasesPage() const
+{
+    const QUrl newer = newerTavernPage();
+    if (newer.isValid())
+        return newer;
+    QUrl page = releasecheck::builtInProject().page;
+    page.setPath(page.path() + QStringLiteral("/releases/latest"));
+    return page;
+}
+
+void Backend::openTavernReleases()
+{
+    openAddress(releasesPage());
 }
 
 // Blizzard's public shop page for Hearthstone, the address the game's own

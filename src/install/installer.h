@@ -331,6 +331,9 @@ struct InstallReport {
     QString unityVersion;
     qint64 unityBytesDownloaded = 0;
     QStringList standIns;
+    // "module: function" for each function the game imports and the
+    // stand-ins lack, answered by Tavern's default (src/launch/standins.h).
+    QStringList standInDefaults;
     bool partsSkipped = false;
     // The plan's totals, before --only.
     qint64 planFiles = 0;
@@ -352,6 +355,11 @@ struct InstallOutcome {
     // src/launch (launchresult.h: "game-running", "install-running",
     // "selftest-running", "stand-ins-outdated", ...); empty otherwise.
     QString errorKind;
+    // What the command line suggests doing about the error (a command to
+    // run), kept apart from the message so the window, which shows the
+    // message under "Show details", never shows a command; empty when
+    // there is nothing to suggest.
+    QString action{};
 
     bool ok() const { return report.has_value(); }
 };
@@ -426,6 +434,8 @@ struct VerifyOutcome {
     Error error{};
     bool cancelled = false;
     QString errorKind;
+    // As InstallOutcome::action.
+    QString action{};
 
     bool ok() const { return report.has_value(); }
 };

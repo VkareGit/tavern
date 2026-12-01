@@ -13,8 +13,9 @@
 #            --update-snapshot (with --game: store the game's listing as the new
 #            stubs/imports/current.json)
 #
-# Output in OUT: imports.json (with --game), src/*.c, lib/lib*.so, dllmap.xml,
-# manifest.json. Install into a game with:
+# Output in OUT: imports.json (with --game), src/*.c, lib/lib*.so (the
+# stand-ins and libtavern-defaults.so, the default answers Tavern's
+# installer gives functions a later game imports), dllmap.xml, manifest.json. Install into a game with:
 #   stubs/stubgen.py install OUT GAME_DIR
 set -eu
 
@@ -76,10 +77,13 @@ echo "== compiling with $CC"
 mkdir -p "$OUT/lib"
 for source in "$OUT"/src/*.c; do
     name="$(basename "$source" .c)"
+    # The defaults library finds its own path with dladdr(3).
+    libs="-lpthread"
+    [ "$name" = tavern-defaults ] && libs="-lpthread -ldl"
     "$CC" -std=c11 -D_GNU_SOURCE -O2 -g -fPIC -shared -fvisibility=hidden \
         -Wall -Wextra -Werror -Wno-unused-function \
         -I"$OUT/src" -Wl,--no-undefined -Wl,-z,relro,-z,now \
-        -o "$OUT/lib/lib$name.so" "$source" -lpthread
+        -o "$OUT/lib/lib$name.so" "$source" $libs
 done
 ls "$OUT/lib"
 echo "stubs/build: OK ($OUT)"

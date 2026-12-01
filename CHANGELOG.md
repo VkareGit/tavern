@@ -9,6 +9,26 @@ cannot be made before its section exists.
 
 ## Unreleased
 
+## 0.1.2 - 2026-12-01
+
+### Changed
+
+- A game update that adds a native function the stand-ins do not have no
+  longer needs a new Tavern. The install gives such a function a default
+  answer (0, nothing, false or 0.0, by what it returns), and the update and
+  the game go on. The install's output and `tavern launch --check` list
+  these functions, and the game's log names one the first time it is
+  called.
+- When a game version truly needs a newer Tavern, the window says so in one
+  sentence and offers a button that opens the releases page. The window no
+  longer shows commands meant for developers.
+
+### Fixed
+
+- The age-signals request that Hearthstone 37.2 added (used by its mobile
+  login) now hears at once that the platform does not support it, instead
+  of never hearing back.
+
 ## 0.1.1 - 2026-12-01
 
 ### Fixed

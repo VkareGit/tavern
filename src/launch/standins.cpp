@@ -17,10 +17,12 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QMap>
 #include <QRegularExpression>
 
 #include <algorithm>
 #include <span>
+#include <tuple>
 
 #include <sys/stat.h>
 
@@ -93,6 +95,43 @@ QString dllmapLine(const QString &module, const QString &target)
     return QStringLiteral("<dllmap dll=\"%1\" target=\"%2\" os=\"!windows\"/>").arg(xmlAttribute(module), xmlAttribute(target));
 }
 
+QString defaultsFileName()
+{
+    return QStringLiteral("lib%1.so").arg(QLatin1String(defaultsTarget));
+}
+
+// The dllmap target of a stand-in: its file without "lib" and ".so".
+QString targetOf(const StandInLibrary &library)
+{
+    return library.file.mid(3, library.file.size() - 6);
+}
+
+QString entryLine(const DefaultAnswer &answer)
+{
+    return QStringLiteral("<dllmap dll=\"%1\" os=\"!windows\"><dllentry dll=\"%2\" name=\"%3\" target=\"%4\"/></dllmap>")
+        .arg(xmlAttribute(answer.module), QLatin1String(defaultsTarget), xmlAttribute(answer.function), answer.answer);
+}
+
+QString functionName(const QString &module, const QString &function)
+{
+    return module + QLatin1String(": ") + function;
+}
+
+// A module nobody classified that Mono could find a real library for: one
+// the rest of Mono's config maps (the Unity package's own dllmap lines),
+// the process itself, or a Linux or Windows library name (stubgen.py
+// leaves every such name to Mono too). Everything else (a macOS path, a
+// .dylib, a plug-in name like NativeApiMac) cannot load on Linux.
+bool leftToMono(const QString &module, const QSet<QString> &monoMapped)
+{
+    for (const QString &mapped : monoMapped)
+        if (mapped == module || (mapped.startsWith(QLatin1String("i:")) && mapped.mid(2).compare(module, Qt::CaseInsensitive) == 0))
+            return true;
+    if (module == QLatin1String("__Internal") || module.contains(QLatin1String(".so")) || module.endsWith(QLatin1String(".dll"), Qt::CaseInsensitive))
+        return true;
+    return module.startsWith(QLatin1String("lib")) && !module.contains(u'/') && !module.endsWith(QLatin1String(".dylib"));
+}
+
 QJsonObject markerJson(const StandInSet &set)
 {
     QJsonArray libraries;
@@ -104,10 +143,25 @@ QJsonObject markerJson(const StandInSet &set)
                                      {QStringLiteral("modules"), QJsonArray::fromStringList(library.modules)}});
     QStringList skipped(set.notStubbed.begin(), set.notStubbed.end());
     skipped.sort();
+    // The keys of each answer sort as "answer", "function", "module": the
+    // defaults library finds the function after the answer's own key
+    // (stubs/runtime/tavern_defaults.c).
+    QJsonArray defaults, unanswered;
+    for (const DefaultAnswer &answer : set.defaults)
+        defaults.append(QJsonObject{{QStringLiteral("answer"), answer.answer},
+                                    {QStringLiteral("function"), answer.function},
+                                    {QStringLiteral("module"), answer.module},
+                                    {QStringLiteral("returns"), answer.returns}});
+    for (const Unanswered &left : set.unanswered)
+        unanswered.append(QJsonObject{{QStringLiteral("function"), left.function},
+                                      {QStringLiteral("module"), left.module},
+                                      {QStringLiteral("reason"), left.reason}});
     return QJsonObject{{QStringLiteral("format"), markerFormat},
                        {QStringLiteral("libraries"), libraries},
                        {QStringLiteral("not_stubbed"), QJsonArray::fromStringList(skipped)},
-                       {QStringLiteral("dllmap"), QJsonArray::fromStringList(set.dllmapLines)}};
+                       {QStringLiteral("dllmap"), QJsonArray::fromStringList(set.dllmapLines)},
+                       {QStringLiteral("defaults"), defaults},
+                       {QStringLiteral("without_default"), unanswered}};
 }
 
 LaunchResult<std::vector<QSet<QString>>> exportsOf(const std::vector<QString> &paths)
@@ -178,6 +232,111 @@ Coverage coverageOf(const std::vector<AssemblyImports> &imports, const StandInSe
     return coverage;
 }
 
+QString StandInSet::defaultsFile() const
+{
+    for (const StandInLibrary &library : libraries)
+        if (library.modules.isEmpty() && library.file == defaultsFileName())
+            return library.file;
+    return {};
+}
+
+QSet<QString> monoMappedModules(QByteArrayView config)
+{
+    QSet<QString> modules;
+    const auto outside = unity::withoutDllmapBlock(config);
+    if (!outside)
+        return modules;
+    static const QRegularExpression line(QStringLiteral("<dllmap\\b[^>]*?\\bdll=\"([^\"]*)\""));
+    const QString text = QString::fromUtf8(*outside);
+    for (auto it = line.globalMatch(text); it.hasNext();)
+        modules.insert(it.next().captured(1));
+    return modules;
+}
+
+DefaultPlan planDefaults(const std::vector<AssemblyImports> &imports, const StandInSet &set,
+                         const std::vector<QSet<QString>> &exports, const QSet<QString> &monoMapped)
+{
+    QHash<QString, std::size_t> byModule;
+    std::optional<std::size_t> defaults;
+    for (std::size_t i = 0; i < set.libraries.size(); ++i) {
+        for (const QString &module : set.libraries[i].modules)
+            byModule.insert(module, i);
+        if (set.libraries[i].modules.isEmpty() && set.libraries[i].file == defaultsFileName())
+            defaults = i;
+    }
+    // Every function the stand-ins lack, with the shapes of its overloads
+    // (one entry point imported by several assemblies), sorted.
+    QMap<std::pair<QString, QString>, QList<ReturnShape>> lacking;
+    QMap<std::pair<QString, QString>, bool> toMono;
+    for (const AssemblyImports &assembly : imports) {
+        for (const NativeImport &import : assembly.imports) {
+            if (set.notStubbed.contains(import.module))
+                continue;
+            const auto found = byModule.constFind(import.module);
+            const std::pair<QString, QString> key{import.module, import.entryPoint};
+            if (found != byModule.constEnd()) {
+                if (*found < exports.size() && exports[*found].contains(import.entryPoint))
+                    continue;
+            } else if (leftToMono(import.module, monoMapped)) {
+                toMono.insert(key, true);
+                continue;
+            }
+            lacking[key].append(import.returns);
+        }
+    }
+
+    DefaultPlan plan;
+    for (auto it = toMono.cbegin(); it != toMono.cend(); ++it)
+        plan.unanswered.push_back(Unanswered{it.key().first, it.key().second, QStringLiteral("left to Mono: it names a library Mono looks for itself")});
+    for (auto it = lacking.cbegin(); it != lacking.cend(); ++it) {
+        const QList<ReturnShape> &shapes = it.value();
+        if (shapes.contains(ReturnShape::Struct)) {
+            plan.unanswered.push_back(Unanswered{it.key().first, it.key().second, QStringLiteral("returns a struct by value")});
+            continue;
+        }
+        if (shapes.contains(ReturnShape::Unknown)) {
+            plan.unanswered.push_back(Unanswered{it.key().first, it.key().second, QStringLiteral("its return type cannot be read")});
+            continue;
+        }
+        QStringList names;
+        for (const ReturnShape shape : shapes)
+            if (!names.contains(nameOf(shape)))
+                names.append(nameOf(shape));
+        names.sort();
+        plan.answered.push_back(DefaultAnswer{it.key().first, it.key().second, names.join(u'/'), {}});
+    }
+    std::sort(plan.unanswered.begin(), plan.unanswered.end(), [](const Unanswered &a, const Unanswered &b) {
+        return std::tie(a.module, a.function) < std::tie(b.module, b.function);
+    });
+    if (plan.answered.empty())
+        return plan;
+
+    const bool tooMany = plan.answered.size() > std::size_t(defaultSlots);
+    for (std::size_t i = 0; i < plan.answered.size(); ++i) {
+        DefaultAnswer &answer = plan.answered[i];
+        answer.answer = QLatin1String(defaultsSymbol) + QString::number(i);
+        if (!defaults || tooMany || *defaults >= exports.size() || !exports[*defaults].contains(answer.answer))
+            plan.refused.append(functionName(answer.module, answer.function));
+    }
+    if (!plan.refused.isEmpty())
+        return plan;
+    QStringList selfModules;
+    for (const DefaultAnswer &answer : plan.answered) {
+        plan.entryLines.append(entryLine(answer));
+        const auto found = byModule.constFind(answer.module);
+        if (found == byModule.constEnd() || selfModules.contains(answer.module))
+            continue;
+        const QString line = dllmapLine(answer.module, targetOf(set.libraries[*found]));
+        // A module that has its library line already needs none.
+        if (!set.dllmapLines.contains(line))
+            selfModules.append(answer.module);
+    }
+    selfModules.sort();
+    for (const QString &module : std::as_const(selfModules))
+        plan.selfLines.append(dllmapLine(module, targetOf(set.libraries[byModule.value(module)])));
+    return plan;
+}
+
 LaunchResult<StandInSet> readBuiltStandIns(const QString &builtDir)
 {
     const QString manifestPath = QDir(builtDir).filePath(QStringLiteral("manifest.json"));
@@ -222,6 +381,24 @@ LaunchResult<StandInSet> readBuiltStandIns(const QString &builtDir)
     const QJsonObject notStubbed = skipped.toObject();
     for (auto it = notStubbed.begin(); it != notStubbed.end(); ++it)
         set.notStubbed.insert(it.key());
+    // The defaults library (stubs/runtime/tavern_defaults.c): a set built
+    // before it existed has none, and then nothing gets a default.
+    const QJsonValue defaults = root.value(QStringLiteral("defaults"));
+    if (!defaults.isUndefined()) {
+        const QJsonObject library = defaults.toObject();
+        if (library.value(QStringLiteral("target")).toString() != QLatin1String(defaultsTarget)
+            || library.value(QStringLiteral("file")).toString() != defaultsFileName()
+            || library.value(QStringLiteral("answers")).toInt() != defaultSlots)
+            return makeLaunchFailure(LaunchError::StandInMissing, QStringLiteral("%1: the defaults library is malformed").arg(manifestPath));
+        const QString built = QDir(builtDir).filePath(QStringLiteral("lib/") + defaultsFileName());
+        QFileInfo info(built);
+        if (!info.isFile())
+            return makeLaunchFailure(LaunchError::StandInMissing, QStringLiteral("%1 was not built").arg(built));
+        auto md5 = unity::md5OfFile(built);
+        if (!md5)
+            return fileFailure(md5.error().message);
+        set.libraries.push_back(StandInLibrary{QLatin1String(defaultsTarget), defaultsFileName(), info.size(), toHex(*md5), {}});
+    }
     return set;
 }
 
@@ -252,6 +429,20 @@ LaunchResult<StandInSet> readStandInMarker(const QString &gameDir)
     for (const QString &module : stringList(root.value(QStringLiteral("not_stubbed")), &ok))
         set.notStubbed.insert(module);
     set.dllmapLines = stringList(root.value(QStringLiteral("dllmap")), &ok);
+    // Absent in a record written before default answers existed.
+    for (const QJsonValue &value : root.value(QStringLiteral("defaults")).toArray()) {
+        const QJsonObject answer = value.toObject();
+        set.defaults.push_back(DefaultAnswer{answer.value(QStringLiteral("module")).toString(), answer.value(QStringLiteral("function")).toString(),
+                                             answer.value(QStringLiteral("returns")).toString(), answer.value(QStringLiteral("answer")).toString()});
+        ok = ok && !set.defaults.back().module.isEmpty() && !set.defaults.back().function.isEmpty()
+             && set.defaults.back().answer.startsWith(QLatin1String(defaultsSymbol));
+    }
+    for (const QJsonValue &value : root.value(QStringLiteral("without_default")).toArray()) {
+        const QJsonObject left = value.toObject();
+        set.unanswered.push_back(Unanswered{left.value(QStringLiteral("module")).toString(), left.value(QStringLiteral("function")).toString(),
+                                            left.value(QStringLiteral("reason")).toString()});
+        ok = ok && !set.unanswered.back().module.isEmpty() && !set.unanswered.back().function.isEmpty();
+    }
     if (!ok || set.libraries.empty())
         return makeLaunchFailure(LaunchError::StandInMissing, QStringLiteral("%1 is unreadable").arg(path));
     return set;
@@ -304,15 +495,23 @@ LaunchResult<StandInInstallReport> installInto(const QString &builtDir, int game
     auto exports = exportsOf(builtPaths);
     if (!exports)
         return exports.failure();
-    const Coverage coverage = coverageOf(*imports, *built, *exports);
-    if (!coverage.complete())
-        return makeLaunchFailure(LaunchError::StandInsOutdated,
-                                 QStringLiteral("the built stand-ins in %1 do not cover this game: %2").arg(builtDir, coverage.describe()));
-
     auto config = readFile(configPath, maxConfigBytes, LaunchError::PlayerMissing);
     if (!config)
         return config.failure();
-    const auto updated = unity::withDllmapBlock(*config, built->dllmapLines);
+    const DefaultPlan plan = planDefaults(*imports, *built, *exports, monoMappedModules(*config));
+    if (!plan.refused.isEmpty())
+        return makeLaunchFailure(LaunchError::StandInsOutdated,
+                                 QStringLiteral("the built stand-ins in %1 cannot answer what this game imports (%2): %3")
+                                     .arg(builtDir,
+                                          built->defaultsFile().isEmpty()            ? QStringLiteral("the set has no default answers")
+                                          : plan.answered.size() > std::size_t(defaultSlots) ? QStringLiteral("more functions than its %1 default answers").arg(defaultSlots)
+                                                                                     : QStringLiteral("its defaults library lacks answers"),
+                                          Coverage{{}, plan.refused}.describe()));
+    StandInSet installed = *built;
+    installed.dllmapLines = plan.entryLines + built->dllmapLines + plan.selfLines;
+    installed.defaults = plan.answered;
+    installed.unanswered = plan.unanswered;
+    const auto updated = unity::withDllmapBlock(*config, installed.dllmapLines);
     if (!updated)
         return makeLaunchFailure(LaunchError::PlayerChanged, QStringLiteral("%1 has no <configuration> element").arg(configPath));
     struct stat configStat {};
@@ -320,7 +519,7 @@ LaunchResult<StandInInstallReport> installInto(const QString &builtDir, int game
         return fileFailure(QStringLiteral("%1: cannot stat").arg(configPath));
 
     StandInInstallReport report;
-    report.installed = *built;
+    report.installed = installed;
     for (const AssemblyImports &assembly : *imports)
         report.importCount += static_cast<int>(assembly.imports.size());
 
@@ -328,7 +527,7 @@ LaunchResult<StandInInstallReport> installInto(const QString &builtDir, int game
     // the built bytes and mode 0755, the config with this block, a record
     // with these bytes.
     const QString markerPath = QDir(gameDir).filePath(QLatin1String(standInMarkerName));
-    const QByteArray marker = QJsonDocument(markerJson(*built)).toJson(QJsonDocument::Indented);
+    const QByteArray marker = QJsonDocument(markerJson(installed)).toJson(QJsonDocument::Indented);
     std::vector<std::size_t> toWrite;
     for (std::size_t i = 0; i < built->libraries.size(); ++i) {
         const QString path = pluginPath(root, built->libraries[i].file);
@@ -465,10 +664,38 @@ LaunchStatus checkStandIns(const QString &gameDir, const StandInSet &installed, 
     auto exports = exportsOf(paths);
     if (!exports)
         return exports.failure();
-    const Coverage coverage = coverageOf(imports, installed, *exports);
-    if (!coverage.complete())
-        return makeLaunchFailure(LaunchError::StandInsOutdated,
-                                 QStringLiteral("the game imports what the installed stand-ins lack: %1").arg(coverage.describe()));
+    // Every import a stand-in does not export must be one the install
+    // answered or left on purpose; anything else came with a change of the
+    // game after the install, and a repair installs the stand-ins again.
+    QSet<QString> recorded;
+    for (const DefaultAnswer &answer : installed.defaults)
+        recorded.insert(functionName(answer.module, answer.function));
+    for (const Unanswered &left : installed.unanswered)
+        recorded.insert(functionName(left.module, left.function));
+    QHash<QString, std::size_t> byModule;
+    for (std::size_t i = 0; i < installed.libraries.size(); ++i)
+        for (const QString &module : installed.libraries[i].modules)
+            byModule.insert(module, i);
+    QSet<QString> unknown;
+    for (const AssemblyImports &assembly : imports)
+        for (const NativeImport &import : assembly.imports) {
+            if (installed.notStubbed.contains(import.module))
+                continue;
+            const auto found = byModule.constFind(import.module);
+            if (found != byModule.constEnd() && (*exports)[*found].contains(import.entryPoint))
+                continue;
+            const QString name = functionName(import.module, import.entryPoint);
+            if (!recorded.contains(name))
+                unknown.insert(name);
+        }
+    if (!unknown.isEmpty()) {
+        QStringList names(unknown.begin(), unknown.end());
+        names.sort();
+        return makeLaunchFailure(LaunchError::StandInChanged,
+                                 QStringLiteral("the game imports functions the installed stand-ins neither export nor answer by default "
+                                                "(the game changed after the install): %1")
+                                     .arg(Coverage{{}, names}.describe()));
+    }
     return {};
 }
 

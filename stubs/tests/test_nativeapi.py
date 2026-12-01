@@ -98,6 +98,24 @@ def megabytes(value):
     return int(ctypes.c_float(float(value)).value * ctypes.c_float(1e-06).value)
 
 
+# NativeAgeSignalCallbacksApple.OnAgeSignals: (long, int x 7), returns nothing.
+AGE_SIGNALS = ctypes.CFUNCTYPE(None, ctypes.c_int64, *[ctypes.c_int32] * 7)
+
+
+def check_age_signals(path):
+    """T5_RequestAgeSignals answers at once, inside the call, with the request
+    id and outcome 0 (Unsupported) and nothing else (behaviour.toml)."""
+    library = ctypes.CDLL(str(path), mode=ctypes.RTLD_LOCAL)
+    request = library.T5_RequestAgeSignals
+    request.restype = None
+    request.argtypes = [ctypes.c_int64, ctypes.c_int32, ctypes.c_int32, ctypes.c_int32, AGE_SIGNALS]
+    answers = []
+    callback = AGE_SIGNALS(lambda *values: answers.append(values))
+    request(7_000_000_001, 13, 16, -1, callback)
+    check(answers == [(7_000_000_001, 0, 0, 0, 0, 0, 0, 0)],
+          f"T5_RequestAgeSignals answers Unsupported for the request at once ({answers})")
+
+
 def main():
     out, work = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
     work.mkdir(parents=True, exist_ok=True)
@@ -171,6 +189,7 @@ def main():
     check(readings() == [0, 0, 0], "malformed values (no number, another unit, negative): 0")
     (fake / "meminfo").write_text("MemAvailableX:   5 kB\nXMemAvailable: 6 kB\n")
     check(paths.T5_GetSystemMemoryAvailableBytes() == 0, "only the exact key counts")
+    check_age_signals(Path(sys.argv[1]).resolve() / "lib/libNativeApiMac.so")
     print(f"{passed} passed, {failed} failed")
     return 1 if failed else 0
 

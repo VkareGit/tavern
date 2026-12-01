@@ -650,6 +650,8 @@ QJsonObject toJson(const PreflightReport &report)
                        {QStringLiteral("battle_net_host"), report.battleNetHost},
                        {QStringLiteral("native_imports"), report.nativeImports},
                        {QStringLiteral("stand_ins"), report.standIns},
+                       {QStringLiteral("answered_by_default"), QJsonArray::fromStringList(report.answeredByDefault)},
+                       {QStringLiteral("without_default"), QJsonArray::fromStringList(report.withoutDefault)},
                        {QStringLiteral("token_present"), report.tokenPresent},
                        {QStringLiteral("problems"), problems}};
 }

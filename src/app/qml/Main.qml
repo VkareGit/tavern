@@ -241,7 +241,7 @@ ApplicationWindow {
         case Backend.Login: return backend.loginAvailable ? qsTr("Battle.net did not accept the login.")
                                                           : qsTr("Logging in from Tavern is not available.")
         case Backend.Launch: return qsTr("Hearthstone did not start.")
-        case Backend.Unsupported: return qsTr("This game version is not supported yet.")
+        case Backend.Unsupported: return qsTr("This game version needs a newer Tavern.")
         case Backend.Busy: return qsTr("Another Tavern is using the game folder.")
         }
         return qsTr("Something went wrong inside Tavern.")
@@ -256,7 +256,7 @@ ApplicationWindow {
         case Backend.Login: return backend.loginAvailable ? qsTr("Log in again.")
                                                           : qsTr("Its login part could not be loaded (the details say why). Tavern still installs, updates and checks the game, and uses a login already saved beside the game.")
         case Backend.Launch: return qsTr("Try again. If it keeps failing, look at the command before the game in the settings, or check the files.")
-        case Backend.Unsupported: return qsTr("Your installed game was not changed. A newer Tavern is needed for this version.")
+        case Backend.Unsupported: return qsTr("Your installed game was not changed.")
         case Backend.Busy: return qsTr("Wait until it has finished, or close it, then try again.")
         }
         return qsTr("Try again. If it happens again, keep the details for a bug report.")
@@ -270,7 +270,8 @@ ApplicationWindow {
 
     // The fix the error card offers itself, when it is not the main button.
     readonly property string errorFix: backend.errorKind === Backend.Damaged && allowed(Backend.Verify) ? "verify"
-                                     : backend.errorKind === Backend.Launch ? "settings" : ""
+                                     : backend.errorKind === Backend.Launch ? "settings"
+                                     : backend.errorKind === Backend.Unsupported ? "release" : ""
 
     function primaryText() {
         if (primary === Backend.None)
@@ -383,6 +384,8 @@ ApplicationWindow {
             backend.run(Backend.Verify)
         else if (errorFix === "settings")
             openSettings()
+        else if (errorFix === "release")
+            backend.openTavernReleases()
     }
 
     // Space and Enter press the button that has the focus, so Tab and Space
@@ -653,10 +656,13 @@ ApplicationWindow {
                     message: backend.errorMessage
                     advice: win.errorAdvice()
                     fixText: win.errorFix === "verify" ? win.actionLabel(Backend.Verify)
-                           : win.errorFix === "settings" ? qsTr("Open settings") : ""
-                    fixIcon: win.errorFix === "verify" ? "verify" : win.errorFix === "settings" ? "settings" : ""
+                           : win.errorFix === "settings" ? qsTr("Open settings")
+                           : win.errorFix === "release" ? qsTr("Get the newer Tavern") : ""
+                    fixIcon: win.errorFix === "verify" ? "verify" : win.errorFix === "settings" ? "settings"
+                           : win.errorFix === "release" ? "install" : ""
                     fixToolTip: win.errorFix === "verify" ? win.shortcutHint("V")
-                              : win.errorFix === "settings" ? win.shortcutHint("Ctrl+,") : ""
+                              : win.errorFix === "settings" ? win.shortcutHint("Ctrl+,")
+                              : win.errorFix === "release" ? qsTr("Opens the release page in your browser") : ""
                     onFix: win.runErrorFix()
                     onDismissed: backend.dismissError()
                 }

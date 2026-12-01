@@ -294,6 +294,7 @@ QJsonObject reportJson(const InstallReport &report)
                                               {QStringLiteral("version"), report.unityVersion},
                                               {QStringLiteral("bytesDownloaded"), double(report.unityBytesDownloaded)}}},
         {QStringLiteral("standIns"), QJsonArray::fromStringList(report.standIns)},
+        {QStringLiteral("standInDefaults"), QJsonArray::fromStringList(report.standInDefaults)},
         {QStringLiteral("partsSkipped"), report.partsSkipped},
         {QStringLiteral("storeContentBytes"), double(report.storeContentBytes)},
         {QStringLiteral("elapsedMs"), double(report.elapsedMs)},
@@ -325,6 +326,9 @@ QString reportText(const InstallReport &report)
         else
             out << "  Unity " << report.unityVersion << " player " << report.unityAction << ", " << report.standIns.size()
                 << " stand-ins\n";
+        if (!report.standInDefaults.isEmpty())
+            out << "  answered by default (the game imports them, the stand-ins lack them): "
+                << report.standInDefaults.join(QLatin1String(", ")) << '\n';
     }
     out << "  " << report.elapsedMs << " ms\n";
     out.flush();
@@ -407,13 +411,18 @@ const QString installLeftAsItWas =
 QString errorKindName(ErrorKind kind);
 
 // An error with its kind in the JSON object: the launch area's name when
-// there is one ("game-running", "stand-ins-outdated"), else the engine's.
-int failedWith(const CommandContext &context, const Error &error, const QString &kind)
+// there is one ("game-running", "stand-ins-outdated"), else the engine's;
+// and what to do about it, which only the command line says.
+int failedWith(const CommandContext &context, const Error &error, const QString &kind, const QString &action)
 {
     QString name = kind;
     if (name.isEmpty())
         name = errorKindName(error.kind);
-    return commandFailed(context, error.message, QJsonObject{{QStringLiteral("kind"), name}});
+    QJsonObject json{{QStringLiteral("kind"), name}};
+    if (action.isEmpty())
+        return commandFailed(context, error.message, json);
+    json.insert(QStringLiteral("action"), action);
+    return commandFailed(context, error.message + QLatin1String(". ") + action, json);
 }
 
 int runInstall(const CommandContext &context)
@@ -439,7 +448,7 @@ int runInstall(const CommandContext &context)
     if (!outcome.ok() && (outcome.cancelled || token.cancelled()))
         return stopped(context, stop.signal(), installLeftAsItWas);
     if (!outcome.ok())
-        return failedWith(context, outcome.error, outcome.errorKind);
+        return failedWith(context, outcome.error, outcome.errorKind, outcome.action);
     QJsonObject json = reportJson(*outcome.report);
     json.insert(QStringLiteral("event"), QStringLiteral("result"));
     return commandSucceeded(context, json, reportText(*outcome.report));
@@ -470,7 +479,7 @@ int runVerify(const CommandContext &context)
     if (!outcome.ok() && (outcome.cancelled || token.cancelled()))
         return stopped(context, stop.signal(), installLeftAsItWas);
     if (!outcome.ok())
-        return failedWith(context, outcome.error, outcome.errorKind);
+        return failedWith(context, outcome.error, outcome.errorKind, outcome.action);
     const VerifyReport &report = *outcome.report;
     QJsonArray problems;
     for (const FileProblem &problem : report.problems)

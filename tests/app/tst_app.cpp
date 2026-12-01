@@ -1529,6 +1529,21 @@ private slots:
         QTRY_VERIFY(!fixture.shown("errorPanel"));
     }
 
+    void anUnsupportedVersionOffersTheNewerTavern()
+    {
+        Fixture fixture;
+        QCOMPARE(fixture.backend.apply({{"set", QJsonObject{{"install", "Installed"}, {"login", "LoggedIn"}}},
+                                        {"error", QJsonObject{{"kind", "Unsupported"}, {"message", "Bin/Hearthstone_Data/Managed: a new import"}}}}),
+                 QString());
+        QVERIFY(fixture.load());
+        QCOMPARE(fixture.text("errorTitle"), QString("This game version needs a newer Tavern."));
+        QCOMPARE(fixture.text("errorAdvice"), QString("Your installed game was not changed."));
+        QCOMPARE(fixture.text("errorFixButton"), QString("Get the newer Tavern"));
+        fixture.click("errorFixButton");
+        QCOMPARE(fixture.backend.openedAddresses(), QList<QUrl>{fixture.backend.releasesPage()});
+        QVERIFY(fixture.backend.releasesPage().toString().endsWith("/releases/latest"));
+    }
+
     void aFailedStartOffersTheSettings()
     {
         Fixture fixture;

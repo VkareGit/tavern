@@ -2,12 +2,17 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Start the game headless with the generated stand-ins and check a healthy start.
 
-Builds a throwaway game copy under /tmp from a reference install:
+Builds a throwaway game copy under /tmp from a reference install, either a
+Tavern install of the current game version (reference/current, preferred when
+it is there) or the earlier launcher's install (reference/game):
   * Bin/, Strings/ and client.config copied (reflink where the filesystem allows),
     Data/ and BlizzardBrowser/ linked (the game only reads them, as earlier trials showed)
   * the three managed DLLs the earlier launcher patched restored to Blizzard's
-    bytes (the 66-byte string swap is reversible)
-  * every stand-in of the earlier launcher removed, the generated ones and the
+    bytes (the 66-byte string swap is reversible) and compared with Blizzard's
+    MD5: for a Tavern install the one its install record (.tavern/install.json)
+    holds, which the installer checked against Blizzard's manifest, so any
+    game version works; for the earlier launcher's copy the constants below
+  * every stand-in already there removed, the generated ones and the
     dllmap lines installed (stubgen.py install)
 then starts it headless (-batchmode -nographics, SDL_VIDEODRIVER=dummy,
 env -i, its own HOME, a hard timeout) and checks the log.
@@ -20,7 +25,7 @@ env -i, its own HOME, a hard timeout) and checks the log.
   stubs/game-test --token --token-for other-user
                                         control: encrypted for another user name, the game cannot
                                         decrypt it and must behave as without a token
-  options: --reference DIR (default reference/game), --built DIR (default build/stubs),
+  options: --reference DIR (default reference/current, else reference/game), --built DIR (default build/stubs),
            --work DIR (default a new /tmp/tavern-stubs-*), --keep, --timeout SECONDS
 
 Exit status 0 when every check passed. The game copy is removed unless --keep.
@@ -28,6 +33,7 @@ Exit status 0 when every check passed. The game copy is removed unless --keep.
 
 import argparse
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -49,7 +55,8 @@ MANAGED = Path("Bin/Hearthstone_Data/Managed")
 ORIGINAL = b"/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"
 PATCHED = b"CoreFoundation.so".ljust(len(ORIGINAL), b"\0")
 # content_key of each file in the reference manifest (bin/reference-manifest
-# writes it beside the recordings; not part of the repository).
+# writes it beside the recordings; not part of the repository), for the
+# earlier launcher's copy in reference/game (Hearthstone 37.0).
 BLIZZARD_MD5 = {
     "System.dll": "8fc0eaf3f2f8b9bdfffe555543b3ceb7",
     "mscorlib.dll": "a7fe39b6d297dbd7ba8bcb39a33929e7",
@@ -78,6 +85,17 @@ NO_TOKEN_END = "[Login] Failed to get token to respond to login challenge"
 FAILURES = ["Caught fatal signal", "DllNotFoundException", "EntryPointNotFoundException"]
 
 
+def blizzard_md5(reference):
+    """The MD5 of the three DLLs as Blizzard ships them for this copy's version:
+    from a Tavern install's record (rows of path, size, MD5, ...; src/install
+    installstate.h), else the constants of the earlier launcher's copy."""
+    record = reference / ".tavern/install.json"
+    if not record.exists():
+        return BLIZZARD_MD5, "the reference manifest of reference/game"
+    rows = {row[0]: row[2] for row in json.loads(record.read_text(encoding="utf-8"))["files"]}
+    return {name: rows[str(MANAGED / name)] for name in BLIZZARD_MD5}, f"the install record {record}"
+
+
 def prepare(reference, built, game):
     game.mkdir(parents=True)
     for name in ("Bin", "Strings"):
@@ -85,7 +103,8 @@ def prepare(reference, built, game):
     shutil.copy2(reference / "client.config", game / "client.config")
     for name in ("Data", "BlizzardBrowser"):
         (game / name).symlink_to(reference / name)
-    for name, md5 in BLIZZARD_MD5.items():
+    expected, origin = blizzard_md5(reference)
+    for name, md5 in expected.items():
         path = game / MANAGED / name
         data = path.read_bytes()
         if data.count(PATCHED) == 1:
@@ -96,7 +115,7 @@ def prepare(reference, built, game):
         actual = hashlib.md5(data).hexdigest()
         if actual != md5:
             raise SystemExit(f"{name}: MD5 {actual}, Blizzard's is {md5}")
-    print("the three managed DLLs match Blizzard's MD5")
+    print(f"the three managed DLLs match Blizzard's MD5 ({origin})")
     data_dir = game / "Bin/Hearthstone_Data"
     for relative in EARLIER_STAND_INS:
         path = data_dir / relative
@@ -106,7 +125,7 @@ def prepare(reference, built, game):
             path.unlink()
         else:
             continue
-        print(f"removed the earlier stand-in {relative}")
+        print(f"removed the stand-in already there: {relative}")
     stubgen.install(built, game)
 
 
@@ -179,7 +198,9 @@ def check_order(text, markers):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--reference", type=Path, default=ROOT / "reference/game")
+    current = ROOT / "reference/current"
+    parser.add_argument("--reference", type=Path,
+                        default=current if (current / "Bin/Hearthstone.x86_64").exists() else ROOT / "reference/game")
     parser.add_argument("--built", type=Path, default=ROOT / "build/stubs")
     parser.add_argument("--work", type=Path)
     parser.add_argument("--token", action="store_true", help="write a made-up token for the sandbox user")

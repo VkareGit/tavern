@@ -44,8 +44,9 @@ QString defaultActionFor(LaunchError kind)
     case LaunchError::StandInChanged:
         return QStringLiteral("Run 'tavern verify --game-dir DIR'; its repair puts the stand-ins back.");
     case LaunchError::StandInsOutdated:
-        return QStringLiteral("Regenerate the stand-ins from this game (stubs/build --game DIR --out OUT), then run "
-                              "'tavern install --game-dir DIR --stand-ins OUT'.");
+        return QStringLiteral("A newer Tavern is needed for this game version; its releases page has it. "
+                              "(Building Tavern from source: stubs/build --game DIR --out OUT, then "
+                              "'tavern install --game-dir DIR --stand-ins OUT'.)");
     case LaunchError::DllmapMissing:
         return QStringLiteral("Run 'tavern verify --game-dir DIR'; its repair writes the dllmap lines into Mono's config again.");
     case LaunchError::ClientConfigMissing:

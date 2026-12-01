@@ -22,9 +22,11 @@
 //                 is compared without the stand-in dllmap block.
 //   stand-ins     Tavern's stand-in marker exists and each library is there
 //                 unchanged (StandInMissing, StandInChanged), and their real
-//                 ELF exports cover every module and function the game's
-//                 managed DLLs import now (StandInsOutdated; an unreadable
-//                 DLL is GameDataCorrupt).
+//                 ELF exports, with the record's default answers and the
+//                 functions it left without one, cover every module and
+//                 function the game's managed DLLs import now
+//                 (StandInChanged: the game changed after the install; an
+//                 unreadable DLL is GameDataCorrupt).
 //   dllmap        Mono's config holds exactly the marker's lines
 //                 (DllmapMissing).
 //   client.config present (ClientConfigMissing) with a non-empty Aurora.Env
@@ -47,6 +49,7 @@
 // absent is one only for Play.
 
 #include <QString>
+#include <QStringList>
 
 #include <vector>
 
@@ -67,6 +70,10 @@ struct PreflightReport {
     QString battleNetHost;
     int nativeImports = 0;
     int standIns = 0;
+    // From the stand-in record: "module: function" of each import answered
+    // by Tavern's default, and of each left without an answer (with why).
+    QStringList answeredByDefault;
+    QStringList withoutDefault;
     // A saved login the game reads: <game>/token is Tavern's link to the
     // token file (put back by the check when it was missing) or a token
     // file of the earlier rule (game/tokenplace.h ensureTokenReachable).

@@ -109,9 +109,13 @@ WindowError windowKind(launch::LaunchError kind, const QString &message)
     return WindowError::Internal;
 }
 
-QString withAction(const launch::LaunchFailure &failure)
+// What "Show details" says about a failure of the launch area: its
+// message. Its action is a command for the command line ("tavern verify
+// --game-dir DIR", "stubs/build ..."), which the window never shows; the
+// window's own advice and buttons say what to do.
+QString detailsOf(const launch::LaunchFailure &failure)
 {
-    return failure.action.isEmpty() ? failure.message : failure.message + QStringLiteral(". ") + failure.action;
+    return failure.message;
 }
 
 // The end of a game that went wrong, with the end of its logs.
@@ -1120,7 +1124,7 @@ void RealBackend::startLaunchPrep()
             const launch::LaunchFailure failure = refused.value_or(launch::LaunchFailure{launch::LaunchError::FileError,
                                                                                         QStringLiteral("the Tavern folder keeps changing; try again"), {}});
             prepared->errorKind = windowKind(failure.kind, failure.message);
-            prepared->error = withAction(failure);
+            prepared->error = detailsOf(failure);
             return send();
         }
         prepared->lock = std::make_shared<launch::InstallLock>(std::move(*lock));
@@ -1128,7 +1132,7 @@ void RealBackend::startLaunchPrep()
         if (!report.launchable()) {
             QStringList lines;
             for (const launch::LaunchFailure &problem : report.problems)
-                lines.append(withAction(problem));
+                lines.append(detailsOf(problem));
             prepared->errorKind = windowKind(report.problems.front().kind, report.problems.front().message);
             prepared->error = lines.join(QLatin1Char('\n'));
             prepared->lock.reset();
@@ -1151,14 +1155,14 @@ void RealBackend::startLaunchPrep()
         auto spec = launch::buildLaunchSpec(profile.value(), s.session, s.launch());
         if (!spec) {
             prepared->errorKind = windowKind(spec.failure().kind, spec.failure().message);
-            prepared->error = withAction(spec.failure());
+            prepared->error = detailsOf(spec.failure());
             prepared->lock.reset();
             return send();
         }
         auto ready = launch::prepareGame(*spec);
         if (!ready) {
             prepared->errorKind = windowKind(ready.failure().kind, ready.failure().message);
-            prepared->error = withAction(ready.failure());
+            prepared->error = detailsOf(ready.failure());
             prepared->lock.reset();
             return send();
         }
@@ -1203,13 +1207,13 @@ void RealBackend::launchPrepared(const std::shared_ptr<Prepared> &prepared)
         m_process.release()->deleteLater();
         m_lock.reset();
         setGameState(GameState::Stopped);
-        reportError(ErrorKind::Launch, withAction(failure));
+        reportError(ErrorKind::Launch, detailsOf(failure));
     });
     if (auto started = m_process->start(); !started) {
         m_process.reset();
         m_lock.reset();
         setGameState(GameState::Stopped);
-        reportError(windowKind(started.failure().kind, started.failure().message), withAction(started.failure()));
+        reportError(windowKind(started.failure().kind, started.failure().message), detailsOf(started.failure()));
     }
 }
 

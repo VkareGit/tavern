@@ -10,6 +10,11 @@ symbol), it exports exactly the functions the game imports from its modules
 line names a target that was built, and every function the table describes
 is marked so in the manifest. Prints one line per check and a summary.
 
+The defaults library (runtime/tavern_defaults.c) loads, exports exactly
+tavern_default_0 to tavern_default_<answers - 1>, answers 0 as an integer
+and 0.0 as a double, and names the function from the installer's record on
+its first call (one stderr line), read three directories above itself.
+
 The store stand-in's create call must answer NULL: the game then closes the
 shop. Any object here would turn "shop closed" into a shop that waits
 forever, since a zeroed result structure reads as success to the game (see
@@ -19,8 +24,10 @@ the comment at that function in behaviour.toml).
 import ctypes
 import json
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -36,6 +43,53 @@ def exported(path):
     output = subprocess.run(["nm", "-D", "--defined-only", str(path)], capture_output=True, text=True,
                             check=True).stdout
     return {line.split()[-1] for line in output.splitlines() if re.search(r" [TtWw] ", line)}
+
+
+# Run in a child, so its stderr can be read: loads the defaults library from
+# a game-shaped tree, calls two answers twice each, prints what they returned.
+CALLER = """
+import ctypes, sys
+library = ctypes.CDLL(sys.argv[1])
+first = getattr(library, "tavern_default_" + sys.argv[2])
+first.restype = ctypes.c_long
+other = getattr(library, "tavern_default_" + sys.argv[3])
+other.restype = ctypes.c_double
+print(first(), first(), other(), other(), flush=True)
+"""
+
+
+def check_defaults(out, manifest, check):
+    defaults = manifest.get("defaults")
+    check(defaults is not None and defaults["file"] == f"lib{stubgen.DEFAULTS_TARGET}.so"
+          and defaults["answers"] == stubgen.DEFAULT_ANSWERS, "the manifest names the defaults library")
+    if defaults is None:
+        return
+    path = out / "lib" / defaults["file"]
+    wanted = {f"tavern_default_{n}" for n in range(defaults["answers"])}
+    symbols = exported(path)
+    check(symbols == wanted, f"{defaults['file']} exports exactly tavern_default_0 to tavern_default_{defaults['answers'] - 1}"
+          + (f" (missing {sorted(wanted - symbols)[:3]}, extra {sorted(symbols - wanted)[:3]})" if symbols != wanted else ""))
+    with tempfile.TemporaryDirectory(prefix="tavern-defaults-") as temporary:
+        game = Path(temporary)
+        plugins = game / "Bin/Hearthstone_Data/Plugins"
+        plugins.mkdir(parents=True)
+        shutil.copy2(path, plugins / defaults["file"])
+        # The record as Tavern's installer writes it (QJsonDocument::Indented,
+        # keys sorted); answer 7 is recorded, answer 9 is not.
+        record = {"defaults": [{"answer": "tavern_default_7", "function": "T5_NewFunction",
+                                "module": "/System/Library/Frameworks/New.framework/New", "returns": "integer"}]}
+        (game / ".tavern-stand-ins.json").write_text(json.dumps(record, indent=4))
+        run = subprocess.run([sys.executable, "-I", "-c", CALLER, str(plugins / defaults["file"]), "7", "9"],
+                             capture_output=True, text=True, timeout=30)
+        answered = run.returncode == 0 and run.stdout.split() == ["0", "0", "0.0", "0.0"]
+        check(answered, "the answers return 0 and 0.0"
+              + ("" if answered else f" (got {run.stdout.strip()!r}, stderr {run.stderr.strip()[:300]!r})"))
+        lines = [line for line in run.stderr.splitlines() if line.startswith("[tavern-stub]")]
+        check(lines == ["[tavern-stub] WARNING tavern-defaults: first call of T5_NewFunction of "
+                        "/System/Library/Frameworks/New.framework/New, which the stand-ins do not have; returning 0",
+                        "[tavern-stub] WARNING tavern-defaults: first call of default answer 9, which the stand-ins "
+                        "do not have; returning 0"],
+              "one line on each answer's first call, naming the recorded function" + ("" if len(lines) == 2 else f" ({lines})"))
 
 
 def main():
@@ -87,6 +141,7 @@ def main():
         create.argtypes = []
         made = create()
         check(made is None, f"{STORE_CREATE} returns NULL (got {made!r}), so the game shows the shop as closed")
+    check_defaults(out, manifest, check)
     lines = [line for line in (out / "dllmap.xml").read_text().splitlines() if line]
     dllmap_targets = {re.search(r'target="([^"]+)"', line).group(1) for line in lines}
     check(lines and dllmap_targets <= targets, f"{len(lines)} dllmap lines, each to a built stand-in")

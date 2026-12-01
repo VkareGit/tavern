@@ -23,9 +23,11 @@
 #include "realbackend.h"
 #include "resolver.h"
 #include "space.h"
+#include "standins.h"
 #include "settingsfile.h"
 #include "releasewatch.h"
 #include "syntheticbuild.h"
+#include "tavernrelease.h"
 #include "testpackages.h"
 #include "testserver.h"
 #include "theme.h"
@@ -51,6 +53,7 @@
 #include <QRandomGenerator>
 #include <QSignalSpy>
 #include <QTemporaryDir>
+#include <QScopeGuard>
 #include <QtTest>
 
 #include <cerrno>
@@ -452,6 +455,18 @@ struct FakeHome {
     }
 };
 
+// Build 1.0.1.102: the second build, whose Assembly-CSharp.dll also
+// imports `function` from the covered module (a function no stand-in has).
+SyntheticBuild importingBuild(World &world, const QByteArray &function)
+{
+    const auto covered = coveredImport(standIns());
+    QList<SyntheticFile> files = secondFiles();
+    for (SyntheticFile &file : files)
+        if (file.path == "Hearthstone.app/Contents/Resources/Data/Managed/Assembly-CSharp.dll")
+            file.content = managedAssembly({*covered, {covered->module, function}}, 20100);
+    return makeBuild(files, QStringLiteral("1.0.1.102"), 102, &world.first);
+}
+
 RealBackend::Options folderOptions(const World &world)
 {
     RealBackend::Options options = world.options();
@@ -563,6 +578,93 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(backend->gameState(), Backend::GameState::Stopped, 10000);
         QCOMPARE(backend->errorKind(), Backend::ErrorKind::NoError);
         QTRY_VERIFY(!launch::currentLockHolder(world.game()));
+    }
+
+    // A game update that imports a function the stand-ins lack: Tavern
+    // answers it by default, the update and the game go on, and the window
+    // shows nothing about it.
+    void aGameUpdateWithANewImportGoesOn()
+    {
+        World world;
+        {
+            auto first = world.backend();
+            QTRY_COMPARE_WITH_TIMEOUT(first->installState(), Backend::InstallState::NotInstalled, 10000);
+            QVERIFY(first->run(Backend::Action::Install));
+            QTRY_COMPARE_WITH_TIMEOUT(first->installState(), Backend::InstallState::Installed, 20000);
+            QCOMPARE(first->errorKind(), Backend::ErrorKind::NoError);
+            QTRY_VERIFY(first->idle());
+        }
+        // The next start finds the update.
+        serveBuild(world.server, importingBuild(world, "TavernNewFunction"));
+        auto backend = world.backend();
+        Window window;
+        QVERIFY(window.load(*backend));
+        QTRY_COMPARE_WITH_TIMEOUT(backend->installState(), Backend::InstallState::UpdateAvailable, 10000);
+        QVERIFY(backend->run(Backend::Action::Update));
+        QTRY_COMPARE_WITH_TIMEOUT(backend->installedVersion(), QString("1.0.1.102"), 20000);
+        QTRY_COMPARE_WITH_TIMEOUT(backend->installState(), Backend::InstallState::Installed, 20000);
+        QCOMPARE(backend->errorKind(), Backend::ErrorKind::NoError);
+        QVERIFY(!window.item("errorPanel")->isVisible());
+        const auto record = launch::readStandInMarker(world.game());
+        QVERIFY(record.ok());
+        QCOMPARE(int(record->defaults.size()), 1);
+        QCOMPARE(record->defaults.front().function, QString("TavernNewFunction"));
+        QVERIFY(launch::checkLaunchable(world.game(), launch::LaunchPurpose::SelfTest).launchable());
+    }
+
+    // When this Tavern truly cannot install the game's version (here a
+    // set of stand-ins without default answers): one plain sentence, a
+    // button to the releases page, and no command in the details.
+    void aGameThisTavernCannotServeAsksForANewerOne()
+    {
+        World world;
+        QTemporaryDir copy;
+        QProcess cp;
+        cp.start(QStringLiteral("cp"), {QStringLiteral("-a"), standIns() + QStringLiteral("/."), copy.path()});
+        QVERIFY(cp.waitForFinished(10000) && cp.exitCode() == 0);
+        const QString manifestPath = copy.filePath(QStringLiteral("manifest.json"));
+        QJsonObject manifest = QJsonDocument::fromJson(readFile(manifestPath)).object();
+        manifest.remove(QStringLiteral("defaults"));
+        QVERIFY(writeFile(manifestPath, QJsonDocument(manifest).toJson()));
+        const auto start = [&] {
+            RealBackend::Options options = world.options();
+            options.locations.standIns = copy.path();
+            auto made = std::make_unique<RealBackend>(std::move(options));
+            made->begin();
+            return made;
+        };
+        {
+            auto first = start();
+            QTRY_COMPARE_WITH_TIMEOUT(first->installState(), Backend::InstallState::NotInstalled, 10000);
+            QVERIFY(first->run(Backend::Action::Install));
+            QTRY_COMPARE_WITH_TIMEOUT(first->installState(), Backend::InstallState::Installed, 20000);
+            QTRY_VERIFY(first->idle());
+        }
+        serveBuild(world.server, importingBuild(world, "TavernNewFunction"));
+        auto backend = start();
+        Window window;
+        QVERIFY(window.load(*backend));
+        QTRY_COMPARE_WITH_TIMEOUT(backend->installState(), Backend::InstallState::UpdateAvailable, 10000);
+        QVERIFY(backend->run(Backend::Action::Update));
+        QTRY_COMPARE_WITH_TIMEOUT(backend->errorKind(), Backend::ErrorKind::Unsupported, 20000);
+        QCOMPARE(backend->installedVersion(), QString("1.0.0.100"));
+        QTRY_VERIFY(window.item("errorPanel")->isVisible());
+        QCOMPARE(window.text("errorTitle"), QString("This game version needs a newer Tavern."));
+        QCOMPARE(window.text("errorAdvice"), QString("Your installed game was not changed."));
+        QVERIFY(window.item("errorFixButton")->isVisible());
+        QCOMPARE(window.text("errorFixButton"), QString("Get the newer Tavern"));
+        // The details name the function, never a command.
+        const QString details = backend->errorMessage();
+        QVERIFY2(details.contains("TavernNewFunction"), qPrintable(details));
+        for (const char *command : {"stubs/build", "--game-dir", "--stand-ins", "tavern install", "tavern verify"})
+            QVERIFY2(!details.contains(QLatin1String(command)), qPrintable(details));
+        // The button opens the releases page (recorded, not opened).
+        BrowserRecorder browser;
+        QDesktopServices::setUrlHandler(QStringLiteral("https"), &browser, "open");
+        const auto unset = qScopeGuard([] { QDesktopServices::unsetUrlHandler(QStringLiteral("https")); });
+        window.click("errorFixButton");
+        QTRY_COMPARE(browser.urls.size(), 1);
+        QCOMPARE(browser.urls.front().toString(), releasecheck::builtInProject().page.toString() + "/releases/latest");
     }
 
     // A server that cannot be reached is a Network error the window offers

@@ -51,6 +51,11 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 TABLE = HERE / "behaviour.toml"
 RUNTIME = HERE / "runtime"
+# The default answers Tavern's installer gives a function a later game
+# version imports and these stand-ins do not export (runtime/tavern_defaults.c,
+# src/launch/standins.h): one library with this many numbered exports.
+DEFAULTS_TARGET = "tavern-defaults"
+DEFAULT_ANSWERS = 256
 
 PLUGINS = Path("Bin/Hearthstone_Data/Plugins")
 MONO_CONFIG = Path("Bin/Hearthstone_Data/MonoBleedingEdge/etc/mono/config")
@@ -636,6 +641,9 @@ def generate(listing_path, out_dir, table_path=TABLE):
     manifest["not_stubbed"] = {module: table["not_stubbed"].get(module, how)
                                for module, how in sorted(skipped.items())}
     manifest["warnings"] = warnings
+    shutil.copy(RUNTIME / "tavern_defaults.c", out / "src" / f"{DEFAULTS_TARGET}.c")
+    manifest["defaults"] = {"target": DEFAULTS_TARGET, "file": f"lib{DEFAULTS_TARGET}.so",
+                            "source": f"src/{DEFAULTS_TARGET}.c", "answers": DEFAULT_ANSWERS}
     (out / "dllmap.xml").write_text("\n".join(dllmap) + "\n", encoding="utf-8")
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     for header in ("stub_runtime.h", "stub_fields.h"):
@@ -766,9 +774,15 @@ def install(built_dir, game_dir):
     config = game / MONO_CONFIG
     if not plugins.is_dir() or not config.is_file():
         raise TableError(f"{game} does not look like a game directory ({PLUGINS}, {MONO_CONFIG})")
-    for library in manifest["libraries"].values():
-        shutil.copy2(built / "lib" / library["file"], plugins / library["file"])
-        print(f"installed {PLUGINS / library['file']}")
+    # The defaults library goes in too, unused: this tool writes no
+    # per-function entries (Tavern's installer does, for what the game
+    # imports beyond the stand-ins).
+    files = [library["file"] for library in manifest["libraries"].values()]
+    if "defaults" in manifest:
+        files.append(manifest["defaults"]["file"])
+    for file in files:
+        shutil.copy2(built / "lib" / file, plugins / file)
+        print(f"installed {PLUGINS / file}")
     lines = [line for line in (built / "dllmap.xml").read_text(encoding="utf-8").splitlines() if line]
     text = config.read_text(encoding="utf-8")
     text = re.sub(r"\n?[ \t]*" + re.escape(BLOCK_BEGIN) + r".*?" + re.escape(BLOCK_END) + r"[ \t]*",

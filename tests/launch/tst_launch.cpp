@@ -783,6 +783,145 @@ private slots:
         QVERIFY(coverage.describe().contains(QStringLiteral("CFRetain")));
     }
 
+    // --- default answers ---------------------------------------------------
+    // A set as stubs/build makes it: a stand-in with a library line, one
+    // answered by name (no line), and the defaults library.
+    static StandInSet defaultsSet(bool withDefaults = true)
+    {
+        StandInSet set;
+        set.libraries.push_back(StandInLibrary{QStringLiteral("CoreFoundation"), QStringLiteral("libCoreFoundation.so"), 1, {},
+                                               {QStringLiteral("/System/CF")}});
+        set.libraries.push_back(StandInLibrary{QStringLiteral("NativeApiMac"), QStringLiteral("libNativeApiMac.so"), 1, {},
+                                               {QStringLiteral("NativeApiMac")}});
+        if (withDefaults)
+            set.libraries.push_back(StandInLibrary{QStringLiteral("tavern-defaults"), QStringLiteral("libtavern-defaults.so"), 1, {}, {}});
+        set.notStubbed.insert(QStringLiteral("libc"));
+        set.dllmapLines = {QStringLiteral("<dllmap dll=\"/System/CF\" target=\"CoreFoundation\" os=\"!windows\"/>")};
+        return set;
+    }
+    static std::vector<QSet<QString>> defaultsExports()
+    {
+        QSet<QString> answers;
+        for (int i = 0; i < defaultSlots; ++i)
+            answers.insert(QLatin1String(defaultsSymbol) + QString::number(i));
+        return {{QStringLiteral("CFRelease")}, {QStringLiteral("T5_Initialize")}, answers};
+    }
+    static NativeImport imported(const char *module, const char *function, ReturnShape shape)
+    {
+        return NativeImport{QString::fromLatin1(module), QString::fromLatin1(function), QStringLiteral("m"), shape};
+    }
+
+    void anAddedImportGetsTheDefaultAnswerForItsReturn()
+    {
+        const StandInSet set = defaultsSet();
+        std::vector<AssemblyImports> imports{{QStringLiteral("a.dll"),
+                                              {imported("/System/CF", "CFRelease", ReturnShape::Void),
+                                               imported("NativeApiMac", "T5_Initialize", ReturnShape::Void),
+                                               imported("libc", "open", ReturnShape::Integer)}}};
+        // Nothing added: nothing answered, no entry.
+        DefaultPlan plan = planDefaults(imports, set, defaultsExports(), {});
+        QVERIFY(plan.answered.empty() && plan.unanswered.empty() && plan.entryLines.isEmpty() && plan.selfLines.isEmpty() && plan.refused.isEmpty());
+
+        // One added import of each return the answer serves.
+        imports[0].imports.push_back(imported("/System/CF", "CFNewInteger", ReturnShape::Integer));
+        imports[0].imports.push_back(imported("/System/CF", "CFNewFloat", ReturnShape::Float));
+        imports[0].imports.push_back(imported("NativeApiMac", "T5_NewPointer", ReturnShape::Pointer));
+        imports[0].imports.push_back(imported("NativeApiMac", "T5_NewVoid", ReturnShape::Void));
+        plan = planDefaults(imports, set, defaultsExports(), {});
+        QVERIFY(plan.refused.isEmpty());
+        const std::vector<DefaultAnswer> expected{
+            {QStringLiteral("/System/CF"), QStringLiteral("CFNewFloat"), QStringLiteral("float"), QStringLiteral("tavern_default_0")},
+            {QStringLiteral("/System/CF"), QStringLiteral("CFNewInteger"), QStringLiteral("integer"), QStringLiteral("tavern_default_1")},
+            {QStringLiteral("NativeApiMac"), QStringLiteral("T5_NewPointer"), QStringLiteral("pointer"), QStringLiteral("tavern_default_2")},
+            {QStringLiteral("NativeApiMac"), QStringLiteral("T5_NewVoid"), QStringLiteral("void"), QStringLiteral("tavern_default_3")}};
+        QCOMPARE(plan.answered, expected);
+        QCOMPARE(plan.entryLines.first(),
+                 QStringLiteral("<dllmap dll=\"/System/CF\" os=\"!windows\"><dllentry dll=\"tavern-defaults\" name=\"CFNewFloat\" "
+                                "target=\"tavern_default_0\"/></dllmap>"));
+        QCOMPARE(plan.entryLines.size(), 4);
+        // NativeApiMac had no line (Mono found it by name): after its
+        // entries it needs one to its own stand-in, or its other functions
+        // would go to the defaults library; CoreFoundation has its line.
+        QCOMPARE(plan.selfLines, QStringList{QStringLiteral("<dllmap dll=\"NativeApiMac\" target=\"NativeApiMac\" os=\"!windows\"/>")});
+        // The same input gives the same plan.
+        const DefaultPlan again = planDefaults(imports, set, defaultsExports(), {});
+        QCOMPARE(again.answered, plan.answered);
+        QCOMPARE(again.entryLines, plan.entryLines);
+        // A removed import: its entry goes, and the rest are numbered anew.
+        imports[0].imports.erase(imports[0].imports.begin() + 3);  // CFNewInteger
+        plan = planDefaults(imports, set, defaultsExports(), {});
+        QCOMPARE(int(plan.answered.size()), 3);
+        QCOMPARE(plan.answered[1].function, QStringLiteral("T5_NewPointer"));
+        QCOMPARE(plan.answered[1].answer, QStringLiteral("tavern_default_1"));
+    }
+
+    void whatTheAnswerCannotServeIsNamedAndLeft()
+    {
+        const StandInSet set = defaultsSet();
+        std::vector<AssemblyImports> imports{{QStringLiteral("a.dll"),
+                                              {imported("/System/CF", "CFRangeMake", ReturnShape::Struct),
+                                               imported("NativeApiMac", "T5_Generic", ReturnShape::Unknown),
+                                               // A module without a stand-in: a macOS framework and a plug-in name get
+                                               // defaults; Linux and Windows names and what Mono's config maps do not.
+                                               imported("/System/Library/Frameworks/New.framework/New", "NewCall", ReturnShape::Integer),
+                                               imported("NewPlugin", "NewPluginInit", ReturnShape::Void),
+                                               imported("libdl.so.2", "dlinfo", ReturnShape::Integer),
+                                               imported("user32.DLL", "MessageBoxW", ReturnShape::Integer),
+                                               imported("libgtk-x11-2.0", "gtk_init", ReturnShape::Void),
+                                               imported("SomeMappedName", "f", ReturnShape::Void),
+                                               // One function imported twice, once returning a struct: no answer.
+                                               imported("NativeApiMac", "T5_Twice", ReturnShape::Integer),
+                                               imported("NativeApiMac", "T5_Twice", ReturnShape::Struct)}}};
+        const DefaultPlan plan = planDefaults(imports, set, defaultsExports(), {QStringLiteral("i:somemappedname")});
+        QVERIFY(plan.refused.isEmpty());
+        QCOMPARE(int(plan.answered.size()), 2);
+        QCOMPARE(plan.answered[0].module, QStringLiteral("/System/Library/Frameworks/New.framework/New"));
+        QCOMPARE(plan.answered[1].module, QStringLiteral("NewPlugin"));
+        // A module without a stand-in needs no library line.
+        QVERIFY(plan.selfLines.isEmpty());
+        QStringList reasons;
+        for (const Unanswered &left : plan.unanswered)
+            reasons.append(left.module + u':' + left.function + u':' + left.reason);
+        QCOMPARE(reasons, (QStringList{QStringLiteral("/System/CF:CFRangeMake:returns a struct by value"),
+                                       QStringLiteral("NativeApiMac:T5_Generic:its return type cannot be read"),
+                                       QStringLiteral("NativeApiMac:T5_Twice:returns a struct by value"),
+                                       QStringLiteral("SomeMappedName:f:left to Mono: it names a library Mono looks for itself"),
+                                       QStringLiteral("libdl.so.2:dlinfo:left to Mono: it names a library Mono looks for itself"),
+                                       QStringLiteral("libgtk-x11-2.0:gtk_init:left to Mono: it names a library Mono looks for itself"),
+                                       QStringLiteral("user32.DLL:MessageBoxW:left to Mono: it names a library Mono looks for itself")}));
+    }
+
+    void withoutDefaultsOrWithTooManyTheInstallIsRefused()
+    {
+        std::vector<AssemblyImports> imports{{QStringLiteral("a.dll"), {imported("NativeApiMac", "T5_New", ReturnShape::Integer)}}};
+        // A set built before the defaults library existed.
+        std::vector<QSet<QString>> exports = defaultsExports();
+        exports.pop_back();
+        DefaultPlan plan = planDefaults(imports, defaultsSet(false), exports, {});
+        QCOMPARE(plan.refused, QStringList{QStringLiteral("NativeApiMac: T5_New")});
+        QVERIFY(plan.entryLines.isEmpty());
+        // More functions than answers.
+        imports[0].imports.clear();
+        for (int i = 0; i <= defaultSlots; ++i)
+            imports[0].imports.push_back(NativeImport{QStringLiteral("NativeApiMac"), QStringLiteral("T5_New%1").arg(i, 3, 10, QLatin1Char('0')),
+                                                      QStringLiteral("m"), ReturnShape::Integer});
+        plan = planDefaults(imports, defaultsSet(), defaultsExports(), {});
+        QCOMPARE(int(plan.refused.size()), defaultSlots + 1);
+        // Exactly as many as there are answers is fine.
+        imports[0].imports.pop_back();
+        plan = planDefaults(imports, defaultsSet(), defaultsExports(), {});
+        QVERIFY(plan.refused.isEmpty());
+        QCOMPARE(plan.answered.back().answer, QStringLiteral("tavern_default_255"));
+    }
+
+    void monoMappedModulesAreReadOutsideTheBlock()
+    {
+        const QByteArray config = QByteArray("<configuration>\n\t") + unity::dllmapBegin + "\n\t<dllmap dll=\"/System/CF\" target=\"CoreFoundation\"/>\n\t"
+                                  + unity::dllmapEnd + "\n\t<dllmap dll=\"i:cygwin1.dll\" target=\"libc.so.6\" os=\"!windows\" />\n"
+                                  "\t<dllmap dll=\"libX11\" target=\"libX11.so.6\" os=\"!windows\" />\n</configuration>\n";
+        QCOMPARE(monoMappedModules(config), (QSet<QString>{QStringLiteral("i:cygwin1.dll"), QStringLiteral("libX11")}));
+    }
+
     // --- the readers on real files ----------------------------------------
     void importsMatchThePythonListing()
     {
@@ -816,6 +955,56 @@ private slots:
                                 .arg(QStringList(onlyMine.begin(), onlyMine.end()).join(", "),
                                      QStringList(onlyPython.begin(), onlyPython.end()).join(", "))));
         qInfo("C++ and Python agree on %d ImplMap rows (%lld distinct) in %d assemblies", rows, qlonglong(actual.size()), int(mine->size()));
+
+        // The return shapes, against the Python tool's signatures: a
+        // primitive by its name, a class or pointer as a pointer, a value
+        // type by the kind the listing gives it (enum or struct).
+        const QJsonObject valueTypes = python.value(QStringLiteral("valuetypes")).toObject();
+        const auto shapeOf = [&](const QJsonObject &returned) {
+            const QString kind = returned.value(QStringLiteral("kind")).toString(), type = returned.value(QStringLiteral("type")).toString();
+            if (kind == QLatin1String("class") || kind == QLatin1String("pointer"))
+                return ReturnShape::Pointer;
+            if (kind == QLatin1String("valuetype"))
+                return valueTypes.value(type).toObject().value(QStringLiteral("kind")).toString() == QLatin1String("enum") ? ReturnShape::Integer
+                                                                                                                        : ReturnShape::Struct;
+            if (type == QLatin1String("void"))
+                return ReturnShape::Void;
+            if (type == QLatin1String("string") || type == QLatin1String("object"))
+                return ReturnShape::Pointer;
+            if (type == QLatin1String("float") || type == QLatin1String("double"))
+                return ReturnShape::Float;
+            return ReturnShape::Integer;
+        };
+        // One method name may import one entry point twice (overloads with
+        // different managed types), so each key holds a list.
+        QHash<QString, QList<ReturnShape>> expectedShapes, actualShapes;
+        for (const QJsonValue &value : python.value(QStringLiteral("imports")).toArray()) {
+            const QJsonObject entry = value.toObject();
+            expectedShapes[entry.value(QStringLiteral("assembly")).toString() + QLatin1Char('|') + entry.value(QStringLiteral("entry_point")).toString()
+                           + QLatin1Char('|') + entry.value(QStringLiteral("managed")).toObject().value(QStringLiteral("method")).toString()]
+                .append(shapeOf(entry.value(QStringLiteral("signature")).toObject().value(QStringLiteral("return")).toObject()));
+        }
+        QHash<ReturnShape, int> counts;
+        for (const AssemblyImports &assembly : *mine)
+            for (const NativeImport &import : assembly.imports) {
+                actualShapes[assembly.assembly + QLatin1Char('|') + import.entryPoint + QLatin1Char('|') + import.method].append(import.returns);
+                ++counts[import.returns];
+            }
+        QStringList differ;
+        const auto names = [](QList<ReturnShape> shapes) {
+            std::sort(shapes.begin(), shapes.end());
+            QStringList out;
+            for (const ReturnShape shape : shapes)
+                out.append(nameOf(shape));
+            return out.join(u'/');
+        };
+        for (auto it = actualShapes.cbegin(); it != actualShapes.cend(); ++it)
+            if (names(it.value()) != names(expectedShapes.value(it.key())))
+                differ.append(QStringLiteral("%1: C++ %2, Python %3").arg(it.key(), names(it.value()), names(expectedShapes.value(it.key()))));
+        QVERIFY2(differ.isEmpty(), qPrintable(differ.mid(0, 10).join(QLatin1String("; "))));
+        qInfo("return shapes agree: %d void, %d integer, %d float, %d pointer, %d struct, %d unknown", counts.value(ReturnShape::Void),
+              counts.value(ReturnShape::Integer), counts.value(ReturnShape::Float), counts.value(ReturnShape::Pointer),
+              counts.value(ReturnShape::Struct), counts.value(ReturnShape::Unknown));
     }
 
     void importReaderSurvivesDamagedFiles()

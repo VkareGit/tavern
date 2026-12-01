@@ -178,13 +178,14 @@ const SyntheticImport &covered()
     return import;
 }
 
-// The stand-in libraries of the built set.
+// The libraries of the built set: the stand-ins and the defaults library.
 int standInCount()
 {
     QFile file(standInsDir() + QStringLiteral("/manifest.json"));
     if (!file.open(QIODevice::ReadOnly))
         return 0;
-    return int(QJsonDocument::fromJson(file.readAll()).object().value(QStringLiteral("libraries")).toObject().size());
+    const QJsonObject manifest = QJsonDocument::fromJson(file.readAll()).object();
+    return int(manifest.value(QStringLiteral("libraries")).toObject().size()) + (manifest.contains(QStringLiteral("defaults")) ? 1 : 0);
 }
 
 // Tavern's own files in a launchable install: the six player files, the
@@ -612,7 +613,8 @@ private slots:
     void jsonProgressLines();
     void ensurePlayerCanBeCancelled();
     void verifyRepairsStandInsAndTheBlockWithoutDownloads();
-    void outdatedStandInsAreRefused();
+    void addedImportsGetDefaultAnswers();
+    void standInsWithoutDefaultsAreRefused();
     void newStandInsMakeATransaction();
     void theLockKeepsInstallsAwayFromTheGame();
     void killedInThePlayerPhaseLeavesNothingOnceFinished();
@@ -1641,22 +1643,152 @@ void TestInstall::verifyRepairsStandInsAndTheBlockWithoutDownloads()
     QVERIFY(unity::checkInstalledPlayer(game, *marker).ok());
 }
 
-void TestInstall::outdatedStandInsAreRefused()
+// The game's update of Assembly-CSharp.dll to `imports`, as build `id`.
+SyntheticBuild buildImporting(World &world, const QList<SyntheticImport> &imports, int id)
 {
-    // An update whose DLL imports a function the built stand-ins lack:
-    // refused before the switch, with its kind; the previous install stays.
-    World world;
-    VERIFY_INSTALLED(installGame(world.settings()));
     QList<SyntheticFile> files = secondFiles();
     for (SyntheticFile &file : files)
         if (file.path == "Hearthstone.app/Contents/Resources/Data/Managed/Assembly-CSharp.dll")
-            file.content = managedAssembly({covered(), {covered().module, "TavernNoSuchFunction"}}, 1000);
-    const SyntheticBuild outdated = makeBuild(files, QStringLiteral("1.0.1.102"), 102, &world.first);
-    serveBuild(world.server, outdated);
+            file.content = managedAssembly(imports, 1000 + id);
+    return makeBuild(files, QStringLiteral("1.0.1.%1").arg(id), id, &world.first);
+}
+
+void TestInstall::addedImportsGetDefaultAnswers()
+{
+    // An update whose DLL imports functions the built stand-ins lack: each
+    // whose return the default answer serves gets it through its own
+    // dllmap entry; a struct returned by value is named and left; the
+    // update goes through and the game is launchable.
+    World world;
+    VERIFY_INSTALLED(installGame(world.settings()));
+    const QByteArray module = covered().module;
+    const QByteArray framework = "/System/Library/Frameworks/TavernNew.framework/TavernNew";
+    const QList<SyntheticImport> added{covered(),
+                                       {module, "TavernNewInteger", 0x08},
+                                       {module, "TavernNewPointer", 0x0E},
+                                       {module, "TavernNewVoid", 0x01},
+                                       {module, "TavernNewFloat", 0x0D},
+                                       {module, "TavernNewEnum", 0x11},
+                                       {module, "TavernNewStruct", 0x11, true},
+                                       {framework, "TavernFrameworkCall", 0x18}};
+    // The reader tells the returns apart from the method signatures.
+    const auto read = launch::readNativeImports(managedAssembly(added));
+    VERIFY_OK(read);
+    QStringList shapes;
+    for (const launch::NativeImport &import : *read)
+        shapes.append(launch::nameOf(import.returns));
+    QCOMPARE(shapes, (QStringList{QStringLiteral("integer"), QStringLiteral("integer"), QStringLiteral("pointer"), QStringLiteral("void"),
+                                  QStringLiteral("float"), QStringLiteral("integer"), QStringLiteral("struct"), QStringLiteral("integer")}));
+    // covered() is the first function of its library, whose return the
+    // manifest does not give; the test only needs it to stay exported.
+
+    serveBuild(world.server, buildImporting(world, added, 102));
     const InstallOutcome outcome = installGame(world.settings());
+    VERIFY_INSTALLED(outcome);
+    const QString game = world.game();
+    const auto marker = launch::readStandInMarker(game);
+    QVERIFY(marker.ok());
+    QStringList answered;
+    for (const launch::DefaultAnswer &answer : marker->defaults)
+        answered.append(answer.function + u'=' + answer.returns + u'=' + answer.answer);
+    // Sorted by module, then function: the framework's path sorts first
+    // unless the stand-in's module does.
+    const bool frameworkFirst = QString::fromUtf8(framework) < QString::fromUtf8(module);
+    QStringList expected{QStringLiteral("TavernNewEnum=integer"), QStringLiteral("TavernNewFloat=float"), QStringLiteral("TavernNewInteger=integer"),
+                         QStringLiteral("TavernNewPointer=pointer"), QStringLiteral("TavernNewVoid=void")};
+    if (frameworkFirst)
+        expected.prepend(QStringLiteral("TavernFrameworkCall=integer"));
+    else
+        expected.append(QStringLiteral("TavernFrameworkCall=integer"));
+    for (int i = 0; i < expected.size(); ++i)
+        expected[i] += QStringLiteral("=tavern_default_%1").arg(i);
+    QCOMPARE(answered, expected);
+    QCOMPARE(int(marker->unanswered.size()), 1);
+    QCOMPARE(marker->unanswered.front().function, QStringLiteral("TavernNewStruct"));
+    QCOMPARE(marker->unanswered.front().reason, QStringLiteral("returns a struct by value"));
+    // The block: the function entries first, then the library lines.
+    const QString configPath = game + u'/' + QLatin1String(unity::monoConfigTarget);
+    const QByteArray config = readFile(configPath);
+    const auto lines = unity::dllmapBlockLines(config);
+    QVERIFY(lines.has_value());
+    QCOMPARE(*lines, marker->dllmapLines);
+    for (int i = 0; i < lines->size(); ++i)
+        QCOMPARE(lines->at(i).contains(QLatin1String("<dllentry")), i < expected.size());
+    QVERIFY(config.contains("name=\"TavernNewFloat\""));
+    QVERIFY(!config.contains("TavernNewStruct"));
+    QVERIFY(QFileInfo::exists(game + QStringLiteral("/Bin/Hearthstone_Data/Plugins/libtavern-defaults.so")));
+    // The launch check and verify accept it; the player is still the package's.
+    const launch::PreflightReport preflight = launch::checkLaunchable(game, launch::LaunchPurpose::SelfTest);
+    QVERIFY2(preflight.launchable(), preflight.launchable() ? "" : qPrintable(preflight.problems.front().message));
+    const auto player = unity::readPlayerMarker(game);
+    QVERIFY(player.ok());
+    QVERIFY(unity::checkInstalledPlayer(game, *player).ok());
+
+    // A repeated install changes nothing.
+    const QByteArray recordBefore = readFile(game + u'/' + QLatin1String(launch::standInMarkerName));
+    const InstallOutcome again = installGame(world.settings());
+    VERIFY_INSTALLED(again);
+    QVERIFY(again.report->upToDate);
+    QCOMPARE(readFile(configPath), config);
+    QCOMPARE(readFile(game + u'/' + QLatin1String(launch::standInMarkerName)), recordBefore);
+
+    // The game changes behind Tavern's back (a new import the record does
+    // not know): the launch check calls it damage, which a repair mends.
+    const QString dll = game + QStringLiteral("/Bin/Hearthstone_Data/Managed/Assembly-CSharp.dll");
+    const QByteArray installedDll = readFile(dll);
+    QList<SyntheticImport> more = added;
+    more.append({module, "TavernBehindTheBack", 0x08});
+    QVERIFY(QFile::remove(dll));
+    QVERIFY(writeFile(dll, managedAssembly(more, 1102)));
+    const launch::PreflightReport changed = launch::checkLaunchable(game, launch::LaunchPurpose::SelfTest);
+    QVERIFY(!changed.launchable());
+    QCOMPARE(changed.problems.front().kind, launch::LaunchError::StandInChanged);
+    QVERIFY2(changed.problems.front().message.contains(QStringLiteral("TavernBehindTheBack")), qPrintable(changed.problems.front().message));
+    QVERIFY(QFile::remove(dll));
+    QVERIFY(writeFile(dll, installedDll));
+    QVERIFY(launch::checkLaunchable(game, launch::LaunchPurpose::SelfTest).launchable());
+
+    // An update that removes the added imports again: no entry is left.
+    serveBuild(world.server, buildImporting(world, {covered()}, 103));
+    VERIFY_INSTALLED(installGame(world.settings()));
+    const auto plain = launch::readStandInMarker(game);
+    QVERIFY(plain.ok());
+    QVERIFY(plain->defaults.empty() && plain->unanswered.empty());
+    const QByteArray restored = readFile(configPath);
+    QVERIFY(!restored.contains("dllentry"));
+    // And the block, entries and all, comes out byte for byte: the config
+    // without it is the package's (the player marker's MD5).
+    QVERIFY(!unity::withoutDllmapBlock(config).value().contains("tavern"));
+    QCOMPARE(md5Of(unity::withoutDllmapBlock(config).value()), md5Of(unity::withoutDllmapBlock(restored).value()));
+    QVERIFY(launch::checkLaunchable(game, launch::LaunchPurpose::SelfTest).launchable());
+}
+
+void TestInstall::standInsWithoutDefaultsAreRefused()
+{
+    // A set built before the defaults library existed cannot answer an
+    // added import: refused before the switch, with its kind, a plain
+    // message for the window and the developer's way out for the command
+    // line apart from it; the previous install stays.
+    World world;
+    VERIFY_INSTALLED(installGame(world.settings()));
+    QTemporaryDir copy;
+    QProcess cp;
+    cp.start(QStringLiteral("cp"), {QStringLiteral("-a"), standInsDir() + QStringLiteral("/."), copy.path()});
+    QVERIFY(cp.waitForFinished(10000) && cp.exitCode() == 0);
+    const QString manifestPath = copy.filePath(QStringLiteral("manifest.json"));
+    QJsonObject manifest = QJsonDocument::fromJson(readFile(manifestPath)).object();
+    QVERIFY(manifest.contains(QStringLiteral("defaults")));
+    manifest.remove(QStringLiteral("defaults"));
+    QVERIFY(writeFile(manifestPath, QJsonDocument(manifest).toJson()));
+    serveBuild(world.server, buildImporting(world, {covered(), {covered().module, "TavernNoSuchFunction"}}, 102));
+    InstallSettings settings = world.settings();
+    settings.standInsDir = copy.path();
+    const InstallOutcome outcome = installGame(settings);
     QVERIFY(!outcome.ok());
     QCOMPARE(outcome.errorKind, QStringLiteral("stand-ins-outdated"));
     QVERIFY2(outcome.error.message.contains(QStringLiteral("TavernNoSuchFunction")), qPrintable(outcome.error.message));
+    QVERIFY2(!outcome.error.message.contains(QStringLiteral("stubs/build")), qPrintable(outcome.error.message));
+    QVERIFY2(outcome.action.contains(QStringLiteral("stubs/build")), qPrintable(outcome.action));
     checkInstalledBuild(world, world.first);
 }
 

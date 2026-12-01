@@ -746,17 +746,20 @@ private:
         InstallOutcome outcome;
         outcome.error = error;
         outcome.errorKind = m_errorKind;
+        outcome.action = m_errorAction;
         outcome.cancelled = isCancelled(m_settings.cancel);
         return outcome;
     }
-    // A failure of the launch area, with its kind and what to do.
+    // A failure of the launch area, with its kind; what to do about it goes
+    // to the outcome's action, for the command line only.
     Error launchError(const launch::LaunchFailure &failure)
     {
         m_errorKind = launch::nameOf(failure.kind);
+        m_errorAction = failure.action;
         const ErrorKind kind = failure.kind == launch::LaunchError::FileError ? ErrorKind::Io
                                : failure.kind == launch::LaunchError::StandInsOutdated ? ErrorKind::Mismatch
                                                                                        : ErrorKind::Ambiguous;
-        return makeError(kind, failure.action.isEmpty() ? failure.message : failure.message + QLatin1String(". ") + failure.action);
+        return makeError(kind, failure.message);
     }
     void say(InstallPhase phase, const QString &message)
     {
@@ -877,6 +880,7 @@ private:
     QList<StateFile> m_parts;
     QString m_unityVersion;
     QString m_errorKind;
+    QString m_errorAction;
 };
 
 // Before anything is staged, so that a link or a special file in the live
@@ -1352,7 +1356,7 @@ Status Run::makeParts()
 
     say(InstallPhase::Parts, QStringLiteral("stand-ins, client.config, icon"));
     if (m_settings.standInsDir.isEmpty())
-        return makeError(ErrorKind::NotFound, QStringLiteral("no built stand-ins given (stubs/build --out DIR, then --stand-ins DIR)"));
+        return makeError(ErrorKind::NotFound, QStringLiteral("no built stand-ins were given to install"));
     // The one stand-in installer (src/launch/standins.h): the libraries, the
     // dllmap block, the player marker's entry for the config, the record
     // the launch check reads. It refuses a set that leaves an import of
@@ -1364,6 +1368,13 @@ Status Run::makeParts()
     for (const launch::StandInLibrary &library : standIns->installed.libraries)
         libraries.append(QLatin1String(launch::pluginsDir) + u'/' + library.file);
     m_report.standIns = libraries;
+    m_report.standInDefaults.clear();
+    for (const launch::DefaultAnswer &answer : standIns->installed.defaults)
+        m_report.standInDefaults.append(answer.module + QLatin1String(": ") + answer.function);
+    if (!m_report.standInDefaults.isEmpty())
+        say(InstallPhase::Parts, QStringLiteral("%1 function(s) the game imports and the stand-ins lack get the default answer: %2")
+                                     .arg(m_report.standInDefaults.size())
+                                     .arg(m_report.standInDefaults.join(QLatin1String(", "))));
     bool icon = false;
     if (const Status written = writePlayerIconAt(m_next.get(), m_paths.next); written)
         icon = true;
@@ -2489,8 +2500,8 @@ VerifyOutcome verifyGame(const VerifySettings &settings)
         auto taken = launch::InstallLock::acquire(paths->game, launch::LockPurpose::Repair, QStringLiteral("tavern verify"));
         if (!taken) {
             VerifyOutcome outcome;
-            outcome.error = makeError(ErrorKind::Ambiguous, taken.failure().message + QLatin1String(". ") + taken.failure().action
-                                                                + QLatin1String(" ('tavern verify --no-repair' checks without changing anything.)"));
+            outcome.error = makeError(ErrorKind::Ambiguous, taken.failure().message);
+            outcome.action = taken.failure().action + QLatin1String(" ('tavern verify --no-repair' checks without changing anything.)");
             outcome.errorKind = launch::nameOf(taken.failure().kind);
             return outcome;
         }
@@ -2682,6 +2693,7 @@ VerifyOutcome verifyGame(const VerifySettings &settings)
                 VerifyOutcome outcome;
                 outcome.error = repaired.error;
                 outcome.errorKind = repaired.errorKind;
+                outcome.action = repaired.action;
                 outcome.cancelled = repaired.cancelled;
                 return outcome;
             }

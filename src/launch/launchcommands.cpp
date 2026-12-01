@@ -144,12 +144,18 @@ QString describeProblems(const PreflightReport &report)
 
 QString preflightText(const PreflightReport &report)
 {
-    return QStringLiteral("game: %1\n  Unity %2, player %3, %4 native imports, %5 stand-ins, Battle.net host %6, token %7\n")
-        .arg(report.gameDirectory, report.unityVersion, report.playerVersion.isEmpty() ? QStringLiteral("-") : report.playerVersion)
-        .arg(report.nativeImports)
-        .arg(report.standIns)
-        .arg(report.battleNetHost.isEmpty() ? QStringLiteral("-") : report.battleNetHost,
-             report.tokenPresent ? QStringLiteral("present") : QStringLiteral("absent"));
+    QString text = QStringLiteral("game: %1\n  Unity %2, player %3, %4 native imports, %5 stand-ins, Battle.net host %6, token %7\n")
+                       .arg(report.gameDirectory, report.unityVersion, report.playerVersion.isEmpty() ? QStringLiteral("-") : report.playerVersion)
+                       .arg(report.nativeImports)
+                       .arg(report.standIns)
+                       .arg(report.battleNetHost.isEmpty() ? QStringLiteral("-") : report.battleNetHost,
+                            report.tokenPresent ? QStringLiteral("present") : QStringLiteral("absent"));
+    if (!report.answeredByDefault.isEmpty())
+        text += QStringLiteral("  answered by default (the game imports them, the stand-ins lack them): %1\n")
+                    .arg(report.answeredByDefault.join(QLatin1String(", ")));
+    if (!report.withoutDefault.isEmpty())
+        text += QStringLiteral("  without an answer: %1\n").arg(report.withoutDefault.join(QLatin1String(", ")));
+    return text;
 }
 
 QString absolute(const QString &path)

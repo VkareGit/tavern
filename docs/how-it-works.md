@@ -30,11 +30,14 @@ that comes from Blizzard stays exactly as Blizzard publishes it.
    service (an 81 MB package) and checks it the same way.
 5. **The stand-ins.** The game calls a handful of libraries that only exist
    on a Mac (macOS frameworks and the plug-ins of `Hearthstone.app`).
-   Tavern generates a small Linux library for each from the list of
-   functions the game actually calls, and regenerates them when that list
-   changes. A line in Mono's configuration sends each name to its
-   stand-in; no Blizzard file is changed for it. [stubs/README.md](../stubs/README.md)
-   has the details.
+   Tavern brings a small Linux library for each, generated from the list
+   of functions the game calls. A line in Mono's configuration sends each
+   name to its stand-in; no Blizzard file is changed for it. When a game
+   update calls a function these libraries do not have yet, the install
+   gives that function a default answer (0, nothing or false) through a
+   line of its own, so the update and the game go on without a new Tavern;
+   the next release generates the libraries from the new list.
+   [stubs/README.md](../stubs/README.md) has the details.
 6. **The game's settings.** Tavern writes the small files the game reads
    for its connection, language and options (`client.config` and
    `options.txt`), from the region, language and settings you chose.

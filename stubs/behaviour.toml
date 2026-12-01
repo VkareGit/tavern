@@ -441,6 +441,39 @@ body = '''
     (void)log_callback;
 '''
 
+[library.NativeApiMac.function.T5_RequestAgeSignals]
+# Own reading of the IL of Hearthstone 37.2.0.258741 (2026-12-01), the first
+# version to import it. In Blizzard.T5.NativeApis.dll,
+# NativeApiApple.RequestAgeSignals stores the managed callback under a new
+# request id (AgeSignalsCallbacks) and only then calls this function with the
+# three age gates (-1 for an absent second or third) and the static delegate
+# ManagedAgeSignalsCallback, whose OnReceivedNativeAgeSignals(long requestId,
+# int outcome, int hasLower, int lower, int hasUpper, int upper, int source,
+# int error) passes outcome, both bounds, source and error to
+# AppleAgeSignalsConverter.ToResult; its switch reads outcome 0 as
+# AgeSignalsResult.Unsupported (1 Unavailable, 2 NotShared, 3 Shared, any
+# other Error). The only caller in Assembly-CSharp.dll is the mobile login,
+# MASDKTokenFetcher (through NativeApiService.CreateAgeSignals and
+# CachedAgeSignalsApi); LoginService.CreatePlatformTokenFetcher of this build
+# makes only DesktopLoginTokenFetcher ("Using Desktop Token Fetcher"), so the
+# desktop login does not reach it. Should anything call it, it hears at once
+# that the platform does not support age signals, instead of never hearing
+# back. Answering from inside the request is safe there: the callback is
+# stored before the call, NativeApiApple itself answers synchronously when
+# disposed, and CachedAgeSignalsApi hands the result on through the
+# synchronization context.
+source = "own reading of the IL of Blizzard.T5.NativeApis.dll and Assembly-CSharp.dll of Hearthstone 37.2.0.258741: outcome 0 is Unsupported (AppleAgeSignalsConverter.ToResult); only the mobile login calls it"
+prototype = "void T5_RequestAgeSignals(int64_t request_id, int32_t first_age_gate, int32_t second_age_gate, int32_t third_age_gate, void (*callback)(int64_t, int32_t, int32_t, int32_t, int32_t, int32_t, int32_t, int32_t))"
+body = '''
+    (void)first_age_gate;
+    (void)second_age_gate;
+    (void)third_age_gate;
+    /* request id, outcome 0 (Unsupported), no lower bound, no upper bound,
+     * no source, no error. */
+    if (callback)
+        callback(request_id, 0, 0, 0, 0, 0, 0, 0);
+'''
+
 [library.NativeApiMac.function.T5_Dispose]
 source = "the reference stand-in (objdump)"
 prototype = "void T5_Dispose(void)"

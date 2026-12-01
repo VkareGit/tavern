@@ -24,6 +24,7 @@ stand-in in `Plugins/`.
 | `stubgen.py` | The generator: `generate`, `diff`, `install`, `snapshot`. |
 | `runtime/stub_runtime.h` | Helpers every generated source includes (export macro, first-call line). |
 | `runtime/stub_fields.h` | The storage behind SWIG's field accessors, included where the generator finds them. |
+| `runtime/tavern_defaults.c` | The default answers (`libtavern-defaults.so`) Tavern's installer gives functions a later game version imports and these stand-ins lack. |
 | `imports/current.json` | The stored import listing of the installed game version (Blizzard's DLLs as shipped): for each import its assembly, module, entry point, flags and signature, and the value types the signatures name. The managed type and method of each import are left out (`snapshot` drops them); nothing here needs them. |
 | `build` | Generates and compiles everything into `build/stubs/`. |
 | `test` | Unit tests, build, export check, CoreFoundation and stored-field behaviour tests under ASan/UBSan and TSan, NativeApiMac readings against the system's. |
@@ -60,6 +61,42 @@ stand-in in `Plugins/`.
 With `-logFile`, Unity sends native stderr into the game's log, so these lines
 appear in `Player.log` among the game's own.
 
+## Functions a later game version adds
+
+A released Tavern carries stand-ins generated from the listing of its time.
+When a game update imports a function they do not export, Tavern's installer
+(`src/launch/standins.h`) answers it without a new release: every built set
+also holds `libtavern-defaults.so` (`runtime/tavern_defaults.c`), whose
+exports `tavern_default_0` to `tavern_default_255` each return 0 in RAX and
+0.0 in XMM0, which is the right answer for a function returning nothing, an
+integer, a bool, an enum, a pointer, a float or a double. The installer reads
+each import's return type from the method's signature in the game's DLLs,
+numbers the functions that lack a stand-in in order, and writes one entry per
+function into the same dllmap block:
+
+```
+<dllmap dll="NativeApiMac" os="!windows"><dllentry dll="tavern-defaults" name="T5_RequestAgeSignals" target="tavern_default_0"/></dllmap>
+```
+
+The entries come before the library lines, and a module the stand-ins answer
+by name gets a line mapping it to its own stand-in after them: Mono reads the
+config's entries newest first and takes the first library it meets for a
+module as the library of every function, so an entry after the library line
+sent the module's other functions to the defaults library too (measured on
+the game's own Mono, Unity 6000.3.25f1). The record `.tavern-stand-ins.json`
+lists each answer, the install's output and `tavern launch --check` print
+them, and the first call writes
+`[tavern-stub] WARNING tavern-defaults: first call of T5_RequestAgeSignals of NativeApiMac, which the stand-ins do not have; returning 0`.
+
+No answer is given to a function that returns a struct by value (its layout
+decides where the answer goes) or whose return type cannot be read, nor in a
+module Mono can find a real library for (one Mono's own config maps, a Linux
+or Windows library name): the record names each with the reason, and Mono
+raises `EntryPointNotFoundException` if the game ever calls it. Only a set
+without the defaults library, or more such functions than it has answers,
+makes the install refuse; the window then says that a newer Tavern is needed
+and offers its releases page.
+
 Overloads of one entry point (the same function imported by several
 assemblies with different managed types) become one C function with the
 widest return type. Every export uses an assembler label, so names that clash
@@ -91,14 +128,21 @@ stubs/game-test [--token]          # the real game, headless, on a /tmp copy
 GAME_TEST=1 bin/check              # the gate with the game test as its gametest stage
 ```
 
-`stubs/game-test` needs the game copy in `reference/game` (not in git; without
-it the test prints `game-test: SKIP` and passes). `bin/check` runs it only
+`stubs/game-test` needs a game copy (not in git; without one the test prints
+`game-test: SKIP` and passes): `reference/current`, a Tavern install of the
+current game version, when it is there, else `reference/game`, the earlier
+launcher's install of an earlier version. For a Tavern install it takes
+Blizzard's MD5 of the three DLLs it checks from the install's own record
+(`.tavern/install.json`), so a new game version needs nothing but a new
+install there. `bin/check` runs it only
 with `GAME_TEST=1`, on the stand-ins its `stubs` stage built, and
 `bin/watch-game-version` runs it after it sees a new game version.
 
-After a game update: `stubs/build --game <new install>` prints what changed per
-library and names the behaviour-table entries to review; new functions get
-defaults automatically.
+After a game update: players need nothing (see "Functions a later game
+version adds"). For the next release, `stubs/build --game <new install>`
+prints what changed per library and names the behaviour-table entries to
+review; new functions get generated defaults, and `--update-snapshot` stores
+the new listing.
 
 ## NativeApiMac
 
@@ -110,6 +154,12 @@ methods): free and used space of the game directory's file system from
 `RssAnon + VmSwap` as the footprint, from `/proc/self/status`. A reading that
 fails gives 0, as the stand-in always did. `stubs/test` compares them with
 `df`, `free` and `ps`.
+
+`T5_RequestAgeSignals` (since Hearthstone 37.2) calls the callback it is
+given at once with the request id and outcome 0, which the game's
+`AppleAgeSignalsConverter.ToResult` reads as "unsupported". Only the game's
+mobile login asks for age signals; the table's comment has the reading of
+the IL.
 
 ## The token
 

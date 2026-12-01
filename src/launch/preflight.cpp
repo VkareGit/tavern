@@ -176,6 +176,10 @@ PreflightReport checkLaunchable(const QString &gameDirectory, LaunchPurpose purp
         report.problems.push_back(standIns.failure());
     } else {
         report.standIns = static_cast<int>(standIns->libraries.size());
+        for (const DefaultAnswer &answer : standIns->defaults)
+            report.answeredByDefault.append(answer.module + QLatin1String(": ") + answer.function);
+        for (const Unanswered &left : standIns->unanswered)
+            report.withoutDefault.append(QStringLiteral("%1: %2 (%3)").arg(left.module, left.function, left.reason));
         auto imports = readManagedDirectory(QDir(gameDir).filePath(QLatin1String(managedDir)));
         if (!imports) {
             report.problems.push_back(makeLaunchFailure(LaunchError::GameDataCorrupt,

@@ -12,6 +12,8 @@
 #include <QJsonObject>
 #include <QStringList>
 
+#include <utility>
+
 namespace tavern::test {
 
 namespace {
@@ -83,9 +85,23 @@ QByteArray managedAssembly(const QList<SyntheticImport> &imports, int padding)
     for (const SyntheticImport &import : imports)
         if (!modules.contains(import.module))
             modules.append(import.module);
+    // #Blob (24.2.4): index 0 is the empty blob; one MethodDefSig (23.2.1)
+    // per method: DEFAULT, no parameters, the return type. TypeDef 2 is the
+    // enum, 3 the struct (TypeDefOrRefOrSpecEncoded, 23.2.8: row << 2).
+    QByteArray blobs(1, '\0');
+    QList<quint32> signatures;
+    for (const SyntheticImport &import : imports) {
+        QByteArray signature("\0\0", 2);
+        signature += char(import.returns);
+        if (import.returns == 0x11)
+            signature += char((import.returnsStruct ? 3 : 2) << 2);
+        signatures.append(quint32(blobs.size()));
+        blobs += char(signature.size());
+        blobs += signature;
+    }
 
     // #~ (24.2.6): every index is 2 bytes (HeapSizes 0, small tables).
-    const quint64 valid = (quint64(1) << 0x00) | (quint64(1) << 0x02) | (imports.isEmpty() ? 0 : (quint64(1) << 0x06))
+    const quint64 valid = (quint64(1) << 0x00) | (quint64(1) << 0x01) | (quint64(1) << 0x02) | (imports.isEmpty() ? 0 : (quint64(1) << 0x06))
                           | (modules.isEmpty() ? 0 : (quint64(1) << 0x1A)) | (imports.isEmpty() ? 0 : (quint64(1) << 0x1C));
     QByteArray tables;
     appendLe(tables, 0, 4);    // reserved
@@ -96,7 +112,8 @@ QByteArray managedAssembly(const QList<SyntheticImport> &imports, int padding)
     appendLe(tables, valid, 8);
     appendLe(tables, 0, 8);    // Sorted
     appendLe(tables, 1, 4);    // Module rows
-    appendLe(tables, 1, 4);    // TypeDef rows
+    appendLe(tables, 2, 4);    // TypeRef rows
+    appendLe(tables, 3, 4);    // TypeDef rows
     if (!imports.isEmpty())
         appendLe(tables, quint64(imports.size()), 4); // MethodDef rows
     if (!modules.isEmpty())
@@ -109,20 +126,35 @@ QByteArray managedAssembly(const QList<SyntheticImport> &imports, int padding)
     appendLe(tables, 0, 2);
     appendLe(tables, 0, 2);
     appendLe(tables, 0, 2);
-    // TypeDef (22.37): Flags, TypeName, TypeNamespace, Extends, FieldList, MethodList.
+    // TypeRef (22.38): ResolutionScope, TypeName, TypeNamespace.
+    for (const char *name : {"Enum", "ValueType"}) {
+        appendLe(tables, 0, 2);
+        appendLe(tables, string(name), 2);
+        appendLe(tables, string("System"), 2);
+    }
+    // TypeDef (22.37): Flags, TypeName, TypeNamespace, Extends (a
+    // TypeDefOrRef coded index, TypeRef tag 1), FieldList, MethodList.
     appendLe(tables, 0x00100081, 4);
     appendLe(tables, string("NativeMethods"), 2);
     appendLe(tables, string("Synthetic"), 2);
     appendLe(tables, 0, 2);
     appendLe(tables, 1, 2);
     appendLe(tables, 1, 2);
+    for (const auto &[name, base] : {std::pair{"ReturnedEnum", 1}, std::pair{"ReturnedStruct", 2}}) {
+        appendLe(tables, 0x00000101, 4);  // Public | Sealed
+        appendLe(tables, string(name), 2);
+        appendLe(tables, string("Synthetic"), 2);
+        appendLe(tables, quint64(base << 2 | 1), 2);
+        appendLe(tables, 1, 2);
+        appendLe(tables, quint64(imports.size() + 1), 2);
+    }
     // MethodDef (22.26): RVA, ImplFlags, Flags, Name, Signature, ParamList.
     for (qsizetype i = 0; i < imports.size(); ++i) {
         appendLe(tables, 0, 4);
         appendLe(tables, 0x0080, 2);  // PreserveSig
         appendLe(tables, 0x2096, 2);  // Static | HideBySig | PinvokeImpl | Assembly
         appendLe(tables, string("Call" + QByteArray::number(i)), 2);
-        appendLe(tables, 0, 2);
+        appendLe(tables, signatures.at(i), 2);
         appendLe(tables, 1, 2);
     }
     // ModuleRef (22.31): Name.
@@ -138,6 +170,7 @@ QByteArray managedAssembly(const QList<SyntheticImport> &imports, int padding)
     }
     padTo(tables, 4);
     padTo(strings, 4);
+    padTo(blobs, 4);
 
     // The metadata root (24.2.1) and its two stream headers (24.2.2).
     const QByteArray version("v4.0.30319\0\0", 12);
@@ -149,16 +182,19 @@ QByteArray managedAssembly(const QList<SyntheticImport> &imports, int padding)
     appendLe(root, quint64(version.size()), 4);
     root += version;
     appendLe(root, 0, 2);  // Flags
-    appendLe(root, 2, 2);  // Streams
-    const QByteArray tildeName("#~\0\0", 4), stringsName("#Strings\0\0\0\0", 12);
-    const qsizetype headers = root.size() + 8 + tildeName.size() + 8 + stringsName.size();
+    appendLe(root, 3, 2);  // Streams
+    const QByteArray tildeName("#~\0\0", 4), stringsName("#Strings\0\0\0\0", 12), blobName("#Blob\0\0\0", 8);
+    const qsizetype headers = root.size() + 8 + tildeName.size() + 8 + stringsName.size() + 8 + blobName.size();
     appendLe(root, quint64(headers), 4);
     appendLe(root, quint64(tables.size()), 4);
     root += tildeName;
     appendLe(root, quint64(headers + tables.size()), 4);
     appendLe(root, quint64(strings.size()), 4);
     root += stringsName;
-    const QByteArray metadata = root + tables + strings;
+    appendLe(root, quint64(headers + tables.size() + strings.size()), 4);
+    appendLe(root, quint64(blobs.size()), 4);
+    root += blobName;
+    const QByteArray metadata = root + tables + strings + blobs;
 
     // The CLI header (25.3.3), 72 bytes, first in the one section.
     constexpr quint32 sectionRva = 0x2000;

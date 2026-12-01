@@ -107,6 +107,7 @@
   "Game language": "Język gry",
   "Gameplay": "Rozgrywka",
   "Get Tavern %1": "Pobierz Tavern %1",
+  "Get the newer Tavern": "Pobierz nowszy Tavern",
   "Getting ready…": "Przygotowanie…",
   "Gives Blizzard's login page Tavern's dark ground and font, and hides the game logo and the footer around the form. The form itself is never changed. Turn it off if the page ever looks wrong.": "Nadaje stronie logowania Blizzarda ciemne tło i czcionkę Tavern oraz ukrywa logo gry i stopkę wokół formularza. Sam formularz nigdy nie jest zmieniany. Wyłącz to, jeśli strona kiedyś wygląda źle.",
   "Go back, close a list or dismiss a message": "Wróć, zamknij listę lub komunikat",
@@ -352,7 +353,7 @@
   "This Tavern": "Ten Tavern",
   "This folder is not there, or another folder has taken its place. The main page lets you find it or start over.": "Tego folderu nie ma albo jego miejsce zajął inny folder. Na stronie głównej możesz go wskazać albo zacząć od nowa.",
   "This folder is really at %1 and is reached through a shortcut. Use that place instead, so you always know where the game is.": "Ten folder naprawdę leży w %1, a prowadzi do niego skrót. Użyj tamtego miejsca, żeby zawsze było wiadomo, gdzie jest gra.",
-  "This game version is not supported yet.": "Ta wersja gry nie jest jeszcze obsługiwana.",
+  "This game version needs a newer Tavern.": "Ta wersja gry wymaga nowszego Tavern.",
   "This kind of disk (often a USB stick or a memory card) cannot hold the game the way Tavern updates it. Choose a folder on another disk.": "Taki dysk (często pendrive albo karta pamięci) nie pomieści gry tak, jak Tavern ją aktualizuje. Wybierz folder na innym dysku.",
   "This kind of disk cannot keep the game's login. Choose a folder on another disk.": "Taki dysk nie przechowa logowania gry. Wybierz folder na innym dysku.",
   "This takes a few seconds.": "To potrwa kilka sekund.",
@@ -387,7 +388,7 @@
   "Working out what to download…": "Ustalanie, co pobrać…",
   "You can also type %1 in a terminal.": "Możesz też wpisać %1 w terminalu.",
   "You can log in while the download runs.": "W trakcie pobierania możesz się zalogować.",
-  "Your installed game was not changed. A newer Tavern is needed for this version.": "Zainstalowana gra nie została zmieniona. Ta wersja wymaga nowszego Tavern.",
+  "Your installed game was not changed.": "Zainstalowana gra nie została zmieniona.",
   "Your last change was not saved.": "Ostatnia zmiana nie została zapisana.",
   "Your system's package manager keeps this Tavern up to date.": "Tę instalację Tavern aktualizuje menedżer pakietów systemu."
 }

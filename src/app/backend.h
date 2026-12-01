@@ -208,6 +208,10 @@ public:
     Q_INVOKABLE void dismissError();
     // The newer Tavern's release page, in the system's browser.
     Q_INVOKABLE void openTavernRelease();
+    // Where a newer Tavern is to be had, when this one cannot install the
+    // game's version: the offered newer release's page, or else the
+    // project's latest release (releasesPage()), in the system's browser.
+    Q_INVOKABLE void openTavernReleases();
     // "Not now": the offered version is not offered again; a newer one is.
     Q_INVOKABLE void dismissTavernRelease();
     // Battle.net's shop for Hearthstone, in the system's browser: the shop
@@ -215,6 +219,7 @@ public:
     // why), so this is where a purchase is made instead.
     Q_INVOKABLE void openShop();
     static QUrl shopPage();
+    QUrl releasesPage() const;
 
 signals:
     void stateChanged();
