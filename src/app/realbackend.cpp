@@ -21,6 +21,8 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QMetaObject>
+#include <QProcess>
+#include <QTimer>
 
 #include <cerrno>
 #include <csignal>
@@ -730,6 +732,100 @@ void RealBackend::settingsRead(const SettingsFile &file, const Where &where)
     applyWhere(where);
     startReleaseWatch();
     startSelfInstall();
+    startSelfUpdate();
+}
+
+// Updating Tavern itself (src/selfupdate/updater.h): the engine runs on
+// this thread (its downloads do not block it), and the window follows its
+// steps. A done update quits the window and starts the new Tavern once the
+// event loop has ended.
+void RealBackend::startSelfUpdate()
+{
+    if (!m_options.selfUpdate)
+        return;
+    const auto start = [this] {
+        if (m_updater)
+            return;
+        selfupdate::UpdateSettings update;
+        if (m_options.selfUpdateOrigins)
+            update.origins = *m_options.selfUpdateOrigins;
+        update.places = m_options.selfInstallPlaces.value_or(selfinstall::Places::fromEnvironment());
+        update.running = m_options.selfInstallRunning.value_or(selfinstall::Running::fromProcess());
+        update.workDirectory = m_options.selfUpdateWork;
+        update.gameDirectory = m_locations.gameDirectory;
+        update.busy = [this]() -> QString {
+            if (gameState() != GameState::Stopped)
+                return QStringLiteral("the game is running");
+            if (installState() == InstallState::Installing || installState() == InstallState::Verifying)
+                return QStringLiteral("the game is being installed or checked");
+            return {};
+        };
+        m_updater = new selfupdate::Updater(update, this);
+        TavernUpdate *shown = tavernUpdate();
+        connect(m_updater, &selfupdate::Updater::stepChanged, this, [shown](selfupdate::Step step) {
+            shown->setStep(step == selfupdate::Step::Checking      ? TavernUpdate::Step::Checking
+                           : step == selfupdate::Step::Downloading ? TavernUpdate::Step::Downloading
+                           : step == selfupdate::Step::Verifying   ? TavernUpdate::Step::Verifying
+                                                                   : TavernUpdate::Step::Installing);
+        });
+        connect(m_updater, &selfupdate::Updater::progress, this,
+                [shown](qint64 done, qint64 total, qint64 speed) { shown->setProgress(double(done), double(total), double(speed)); });
+        connect(m_updater, &selfupdate::Updater::finished, this, [this, shown](const selfupdate::Outcome &outcome) {
+            m_updater->deleteLater();
+            m_updater = nullptr;
+            switch (outcome.end) {
+            case selfupdate::Outcome::End::Updated:
+                m_restartProgram = outcome.program;
+                shown->finished(TavernUpdate::Stage::Done);
+                break;
+            case selfupdate::Outcome::End::Cancelled:
+                shown->finished(TavernUpdate::Stage::Cancelled);
+                break;
+            case selfupdate::Outcome::End::UpToDate:
+            case selfupdate::Outcome::End::Manual:
+                // The offer was for a release that is not newer any more
+                // (or not this Tavern's to put in place): said as such.
+                shown->finished(TavernUpdate::Stage::Failed, QStringLiteral("up-to-date"), outcome.sentence);
+                break;
+            case selfupdate::Outcome::End::Failed:
+                shown->finished(TavernUpdate::Stage::Failed, outcome.kind,
+                                outcome.detail.isEmpty() ? outcome.sentence : outcome.detail);
+                break;
+            }
+        });
+        m_updater->start();
+    };
+    const auto cancel = [this] {
+        if (m_updater)
+            m_updater->cancel();
+    };
+    tavernUpdate()->setWorker(start, cancel);
+    connect(tavernUpdate(), &TavernUpdate::restartWanted, this, [this] {
+        // The new Tavern starts after this one's loop has ended, so the two
+        // never hold the login's callback or the settings at once.
+        connect(qApp, &QCoreApplication::aboutToQuit, this, [this] {
+            if (m_restartProgram.isEmpty())
+                return;
+            const QString program = std::exchange(m_restartProgram, QString());
+            if (m_options.restart) {
+                m_options.restart(program);
+                return;
+            }
+            QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
+            for (const char *name : {"APPIMAGE", "APPDIR", "ARGV0", "OWD"})
+                environment.remove(QString::fromLatin1(name));
+            if (m_options.selfInstallRunning.value_or(selfinstall::Running::fromProcess()).extractAndRun)
+                environment.insert(QStringLiteral("APPIMAGE_EXTRACT_AND_RUN"), QStringLiteral("1"));
+            QProcess process;
+            process.setProgram(program);
+            process.setArguments(QCoreApplication::arguments().mid(1));
+            process.setProcessEnvironment(environment);
+            process.setStandardInputFile(QProcess::nullDevice());
+            if (!process.startDetached())
+                qWarning("tavern: could not start the updated Tavern %s: %s", qUtf8Printable(program), qUtf8Printable(process.errorString()));
+        });
+        QTimer::singleShot(m_options.restartDelay, qApp, &QCoreApplication::quit);
+    });
 }
 
 // How this Tavern is installed (src/selfinstall), looked at on the file

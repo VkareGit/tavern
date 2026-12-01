@@ -96,6 +96,7 @@
 #include "loginprovider.h"
 #include "releasewatch.h"
 #include "selfinstall.h"
+#include "updater.h"
 #include "request.h"
 #include "resolver.h"
 #include "settingsfile.h"
@@ -160,9 +161,9 @@ public:
         int pollMs = 2000;
         // The login (loginprovider.h); null: the placeholder.
         std::unique_ptr<LoginProvider> login;
-        // Whether to look for a newer Tavern: true only for one that runs
-        // from an AppImage (the program decides, src/cli/main.cpp); a
-        // package is updated by the system and never asks. The look
+        // Whether to look for a newer Tavern: true for one that runs from
+        // an AppImage or is a system package (the program decides,
+        // src/cli/main.cpp); a build of the sources never asks. The look
         // starts once the settings are read, and only while their
         // tavernReleaseNotice is on.
         bool releaseChecks = false;
@@ -178,6 +179,17 @@ public:
         // answer follows the settings and reads a few small files; a slow
         // disk or a busy file thread must still not keep anyone out.
         std::chrono::milliseconds selfInstallWait{2500};
+        // Updating Tavern itself to the offered release (src/selfupdate):
+        // the program turns it on with selfInstall; the tests point its
+        // addresses at a local server and its work at a directory of their
+        // own. When an update is done the window quits and `restart` starts
+        // the new Tavern (by default detached, with this run's arguments).
+        bool selfUpdate = false;
+        std::optional<selfupdate::Origins> selfUpdateOrigins;
+        QString selfUpdateWork;
+        std::function<void(const QString &program)> restart;
+        // How long "Restarting…" stays before the window quits.
+        std::chrono::milliseconds restartDelay{1200};
 
         static net::Settings quickCheck();
     };
@@ -237,6 +249,7 @@ protected:
 private:
     void startReleaseWatch();
     void startSelfInstall();
+    void startSelfUpdate();
 
     struct EngineSetup;
     struct Prepared;
@@ -359,6 +372,10 @@ private:
     std::shared_ptr<std::atomic<bool>> m_folderStop;
     std::unique_ptr<LoginProvider> m_login;
     std::unique_ptr<releasecheck::ReleaseWatch> m_releaseWatch;
+    // Tavern's own update while it runs, and the Tavern to start once the
+    // window has closed after one.
+    selfupdate::Updater *m_updater = nullptr;
+    QString m_restartProgram;
 };
 
 } // namespace tavern::app

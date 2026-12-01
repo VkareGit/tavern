@@ -13,8 +13,9 @@ Backend::Backend(QObject *parent)
       // The writer is only called after construction, when a change comes in,
       // so the virtual call reaches the subclass.
       m_settings(new Settings([this](const SettingsValues &values) { writeSettings(values); }, this)),
-      m_folder(new FolderState(this)), m_thisTavern(new ThisTavern(this))
+      m_folder(new FolderState(this)), m_thisTavern(new ThisTavern(this)), m_tavernUpdate(new TavernUpdate(this))
 {
+    followTavernUpdate();
     // Virtual calls, made only after construction.
     m_folder->setActions(FolderState::Actions{
         [this](const QString &path, FolderState::Purpose purpose) { checkFolder(path, purpose); },
@@ -44,6 +45,44 @@ Backend::Backend(QObject *parent)
         if (m_settings->tavernReleaseNotice() != shown) {
             shown = m_settings->tavernReleaseNotice();
             emit tavernReleaseChanged();
+        }
+    });
+}
+
+// The update of Tavern itself follows what the backend knows: its mode
+// from how this Tavern is installed, the version from the offer, and what
+// blocks it from the game's state; and its running blocks the game's
+// actions (allows()).
+void Backend::followTavernUpdate()
+{
+    const auto mode = [this] {
+        const QString running = m_thisTavern->runningPath();
+        const qsizetype slash = running.lastIndexOf(u'/');
+        const QString folder = slash > 0 ? running.left(slash) : running;
+        switch (m_thisTavern->kind()) {
+        case ThisTavern::Kind::Package:
+            return m_tavernUpdate->setMode(TavernUpdate::Mode::Package, {});
+        case ThisTavern::Kind::Source:
+            return m_tavernUpdate->setMode(TavernUpdate::Mode::None, {});
+        case ThisTavern::Kind::InstalledCopy:
+            return m_tavernUpdate->setMode(TavernUpdate::Mode::Replace, {});
+        case ThisTavern::Kind::File:
+            return m_thisTavern->installed() ? m_tavernUpdate->setMode(TavernUpdate::Mode::Replace, {})
+                                             : m_tavernUpdate->setMode(TavernUpdate::Mode::Beside, folder);
+        }
+    };
+    mode();
+    connect(m_thisTavern, &ThisTavern::changed, this, mode);
+    connect(this, &Backend::tavernReleaseChanged, this, [this] { m_tavernUpdate->setOffered(newerTavernVersion()); });
+    connect(this, &Backend::stateChanged, this, [this] {
+        m_tavernUpdate->setBlockedBy(m_game != GameState::Stopped ? TavernUpdate::BlockedBy::Game
+                                     : installBusy()              ? TavernUpdate::BlockedBy::GameInstall
+                                                                  : TavernUpdate::BlockedBy::Nothing);
+    });
+    connect(m_tavernUpdate, &TavernUpdate::changed, this, [this, working = false]() mutable {
+        if (m_tavernUpdate->working() != working) {
+            working = m_tavernUpdate->working();
+            emit stateChanged();
         }
     });
 }
@@ -168,6 +207,9 @@ Backend::Action Backend::primaryAction() const
         return Action::None;
     if (installBusy())
         return Action::Cancel;
+    // Tavern updating itself, and restarting after it: nothing to press.
+    if (m_tavernUpdate->working())
+        return Action::None;
     // Downloading needs no login (Blizzard's CDN is public), so a missing or
     // old game is the first thing to fix, and the login can follow.
     switch (m_install) {
@@ -194,6 +236,10 @@ Backend::Action Backend::primaryAction() const
 bool Backend::allows(Action action) const
 {
     if (m_folderBlocked)
+        return false;
+    // Tavern updating itself: the game is neither installed, checked nor
+    // started meanwhile.
+    if (m_tavernUpdate->working() && (action == Action::Install || action == Action::Update || action == Action::Verify || action == Action::Play))
         return false;
     const bool stopped = m_game == GameState::Stopped;
     switch (action) {

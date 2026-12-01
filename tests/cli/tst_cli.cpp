@@ -199,7 +199,7 @@ private slots:
                                      QStringLiteral("install"), QStringLiteral("verify"), QStringLiteral("status"), QStringLiteral("launch"),
                                      QStringLiteral("selftest"), QStringLiteral("folder"), QStringLiteral("login"), QStringLiteral("logout"),
                                      QStringLiteral("self-install"), QStringLiteral("self-uninstall"), QStringLiteral("self-status"),
-                                     QStringLiteral("open")}));
+                                     QStringLiteral("self-update"), QStringLiteral("open")}));
     }
 
     // `tavern logout` removes only a login Tavern saved, in a

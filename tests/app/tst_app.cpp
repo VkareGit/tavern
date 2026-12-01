@@ -2158,8 +2158,12 @@ private slots:
         QVERIFY(fixture.load());
         fixture.settle();
         QVERIFY(fixture.shown("tavernReleaseNotice"));
-        QCOMPARE(fixture.text("tavernReleaseText"), QString("A new version of Tavern is out."));
+        // The fake backend is a system package unless a test says otherwise:
+        // the package manager installs the new one, the button opens the
+        // release page.
+        QCOMPARE(fixture.text("tavernReleaseText"), QString("Tavern 0.10.0 is out. Install the new package with your package manager."));
         QCOMPARE(fixture.text("tavernReleaseGetButton"), QString("Get Tavern 0.10.0"));
+        QVERIFY(!fixture.shown("tavernUpdateButton"));
         // Play keeps its place and the focus; the notice sits below the
         // actions and above the version line.
         QVERIFY(fixture.item("primaryButton")->hasActiveFocus());
@@ -2194,10 +2198,181 @@ private slots:
         QVERIFY(fixture.settings().change(Settings::Field::TavernReleaseNotice, true).ok());
         QTRY_VERIFY(fixture.shown("tavernReleaseNotice"));
 
-        // An installed package never shows it.
+        // A Tavern that does not look (a build of the sources) never shows it.
         QCOMPARE(fixture.backend.apply({{"tavernRelease", QJsonObject{{"checks", false}, {"newer", "0.11.0"}}}}), QString());
         QTRY_VERIFY(!fixture.shown("tavernReleaseNotice"));
         QCOMPARE(fixture.backend.calls(), QStringList());
+    }
+
+    // The installed copy updates itself from the notice: offered, running
+    // with its progress and Cancel, cancelled, failed on the checksum with
+    // the details folded away, and done, which restarts Tavern. While it
+    // runs the game waits, and while the game runs it waits.
+    void tavernUpdatesItselfFromTheNotice()
+    {
+        Fixture fixture;
+        const QJsonObject ready{{"install", "Installed"}, {"login", "LoggedIn"}, {"installedVersion", "37.0.2.256589"},
+                                {"availableVersion", "37.0.2.256589"}};
+        const QJsonObject installed{{"kind", "InstalledCopy"}, {"version", "0.1.2"}, {"runningPath", "~/.local/lib/tavern/Tavern.AppImage"}};
+        QCOMPARE(fixture.backend.apply({{"set", ready}, {"thisTavern", installed}, {"tavernRelease", QJsonObject{{"newer", "0.1.3"}}}}),
+                 QString());
+        QVERIFY(fixture.load());
+        fixture.settle();
+
+        // Offered.
+        QVERIFY(fixture.shown("tavernReleaseNotice"));
+        QCOMPARE(fixture.text("tavernReleaseText"), QString("A new version of Tavern is out."));
+        QVERIFY(fixture.shown("tavernUpdateButton"));
+        QCOMPARE(fixture.text("tavernUpdateButton"), QString("Update Tavern to 0.1.3"));
+        QVERIFY(!fixture.shown("tavernReleaseGetButton"));
+        QVERIFY(fixture.item("primaryButton")->hasActiveFocus());
+        // Reached by the keyboard like every button: focused and Space.
+        QVERIFY(fixture.item("tavernUpdateButton")->property("activeFocusOnTab").toBool());
+        fixture.item("tavernUpdateButton")->forceActiveFocus(Qt::TabFocusReason);
+        fixture.key(Qt::Key_Space);
+        QTRY_COMPARE(fixture.backend.calls(), QStringList{"tavernUpdate"});
+
+        // Running: how much, how fast, and Cancel; the game waits.
+        QCOMPARE(fixture.backend.apply({{"tavernUpdate", QJsonObject{{"step", "Downloading"}, {"bytesDone", 52300000}, {"bytesTotal", 158620152},
+                                                                     {"bytesPerSecond", 8100000}}}}),
+                 QString());
+        QTRY_COMPARE(fixture.text("tavernReleaseText"), QString("Downloading Tavern 0.1.3: 52.3 MB of 158.6 MB, 8.1 MB/s"));
+        QVERIFY(fixture.shown("tavernUpdateCancelButton"));
+        QVERIFY(!fixture.shown("tavernUpdateButton"));
+        QVERIFY(!fixture.shown("tavernReleaseLaterButton"));
+        QVERIFY(!fixture.backend.allows(Backend::Action::Play));
+        QVERIFY(!fixture.backend.allows(Backend::Action::Verify));
+        QCOMPARE(fixture.text("primaryButton"), QString("Please wait…"));
+        QVERIFY(!fixture.item("primaryButton")->isEnabled());
+        QCOMPARE(fixture.backend.apply({{"tavernUpdate", QJsonObject{{"step", "Verifying"}}}}), QString());
+        QTRY_COMPARE(fixture.text("tavernReleaseText"), QString("Checking the download…"));
+        // Once the new Tavern installs itself there is nothing to cancel.
+        QCOMPARE(fixture.backend.apply({{"tavernUpdate", QJsonObject{{"step", "Installing"}}}}), QString());
+        QTRY_COMPARE(fixture.text("tavernReleaseText"), QString("Installing Tavern 0.1.3…"));
+        QVERIFY(!fixture.shown("tavernUpdateCancelButton"));
+        QCOMPARE(fixture.backend.apply({{"tavernUpdate", QJsonObject{{"step", "Downloading"}}}}), QString());
+
+        // Cancelled: said plainly, and offered again.
+        fixture.click("tavernUpdateCancelButton");
+        QCOMPARE(fixture.backend.calls(), (QStringList{"tavernUpdate", "cancelTavernUpdate"}));
+        QCOMPARE(fixture.backend.apply({{"tavernUpdate", QJsonObject{{"finish", "Cancelled"}}}}), QString());
+        QTRY_COMPARE(fixture.text("tavernReleaseText"), QString("The update was stopped. This version keeps working."));
+        QVERIFY(fixture.shown("tavernUpdateButton"));
+        QVERIFY(fixture.backend.allows(Backend::Action::Play));
+        QTRY_COMPARE(fixture.text("primaryButton"), QString("Play"));
+
+        // Failed on the checksum: one sentence, the details folded away.
+        fixture.click("tavernUpdateButton");
+        QCOMPARE(fixture.backend.apply({{"tavernUpdate", QJsonObject{{"finish", "Failed"}, {"kind", "checksum"},
+                                                                     {"detail", "Tavern-0.1.3-x86_64.AppImage has SHA-256 4c1e, SHA256SUMS says 77b0"}}}}),
+                 QString());
+        QTRY_COMPARE(fixture.text("tavernReleaseText"),
+                     QString("The download did not match the release, so it was deleted. This version keeps working."));
+        QVERIFY(!fixture.shown("tavernUpdateDetails"));
+        QVERIFY(fixture.shown("tavernUpdateRetryButton"));
+        fixture.click("tavernUpdateDetailsButton");
+        QTRY_VERIFY(fixture.shown("tavernUpdateDetails"));
+        QVERIFY(fixture.text("tavernUpdateDetails").contains("SHA256SUMS says 77b0"));
+        QCOMPARE(fixture.text("tavernUpdateDetailsButton"), QString("Hide details"));
+
+        // Done: it restarts by itself into the new version.
+        fixture.click("tavernUpdateRetryButton");
+        QCOMPARE(fixture.backend.calls().count("tavernUpdate"), 3);
+        QCOMPARE(fixture.backend.apply({{"tavernUpdate", QJsonObject{{"finish", "Done"}}}}), QString());
+        QTRY_COMPARE(fixture.text("tavernReleaseText"), QString("Tavern 0.1.3 is installed. Restarting…"));
+        QCOMPARE(fixture.backend.calls().last(), QString("restartTavern"));
+        QVERIFY(!fixture.shown("tavernUpdateButton"));
+        QVERIFY(!fixture.shown("tavernReleaseLaterButton"));
+        QVERIFY(!fixture.backend.allows(Backend::Action::Play));
+    }
+
+    // While the game runs (or is installed or checked) the button waits,
+    // and says why in one sentence.
+    void tavernUpdateWaitsForTheGame()
+    {
+        Fixture fixture;
+        const QJsonObject running{{"install", "Installed"}, {"login", "LoggedIn"}, {"game", "Running"}, {"installedVersion", "37.0.2.256589"},
+                                  {"availableVersion", "37.0.2.256589"}};
+        QCOMPARE(fixture.backend.apply({{"set", running},
+                                        {"thisTavern", QJsonObject{{"kind", "InstalledCopy"}, {"runningPath", "~/.local/lib/tavern/Tavern.AppImage"}}},
+                                        {"tavernRelease", QJsonObject{{"newer", "0.1.3"}}}}),
+                 QString());
+        QVERIFY(fixture.load());
+        fixture.settle();
+        QCOMPARE(fixture.text("tavernReleaseText"), QString("Tavern can update itself once the game is closed."));
+        QVERIFY(fixture.shown("tavernUpdateButton"));
+        QVERIFY(!fixture.item("tavernUpdateButton")->isEnabled());
+        fixture.backend.tavernUpdate()->start();
+        QCOMPARE(fixture.backend.calls(), QStringList());
+        QCOMPARE(fixture.backend.apply({{"set", QJsonObject{{"game", "Stopped"}, {"install", "Verifying"}}}}), QString());
+        QTRY_COMPARE(fixture.text("tavernReleaseText"), QString("Tavern can update itself once the game's download or check has finished."));
+        QCOMPARE(fixture.backend.apply({{"set", QJsonObject{{"install", "Installed"}}}}), QString());
+        QTRY_VERIFY(fixture.item("tavernUpdateButton")->isEnabled());
+        QCOMPARE(fixture.text("tavernReleaseText"), QString("A new version of Tavern is out."));
+    }
+
+    // A file run without installing: the sentence says where the new one
+    // goes; and Settings > About has the same button and progress.
+    void tavernUpdateBesideAndInTheSettings()
+    {
+        Fixture fixture;
+        const QJsonObject ready{{"install", "Installed"}, {"login", "LoggedIn"}, {"installedVersion", "37.0.2.256589"},
+                                {"availableVersion", "37.0.2.256589"}};
+        QCOMPARE(fixture.backend.apply({{"set", ready},
+                                        {"thisTavern", QJsonObject{{"kind", "File"}, {"runningPath", "~/Downloads/Tavern-0.1.2-x86_64.AppImage"}}},
+                                        {"tavernRelease", QJsonObject{{"newer", "0.1.3"}}}}),
+                 QString());
+        QVERIFY(fixture.load());
+        fixture.settle();
+        QCOMPARE(fixture.text("tavernReleaseText"),
+                 QString("Tavern 0.1.3 is out. Updating saves it next to this file, in ~/Downloads, and opens it from there; this file stays."));
+        fixture.key(Qt::Key_Comma, Qt::ControlModifier);
+        fixture.settle();
+        reveal(fixture, "tavernUpdateRow");
+        QVERIFY(fixture.shown("tavernUpdateRow"));
+        QCOMPARE(fixture.text("tavernUpdateSettingsButton"), QString("Update Tavern to 0.1.3"));
+        fixture.click("tavernUpdateSettingsButton");
+        QCOMPARE(fixture.backend.calls(), QStringList{"tavernUpdate"});
+        QCOMPARE(fixture.backend.apply({{"tavernUpdate", QJsonObject{{"step", "Downloading"}, {"bytesDone", 1000000}, {"bytesTotal", 158620152}}}}),
+                 QString());
+        QTRY_VERIFY(fixture.shown("tavernUpdateBar"));
+        QVERIFY(fixture.shown("tavernUpdateSettingsCancel"));
+        QCOMPARE(fixture.item("tavernUpdateRow")->property("description").toString(), QString("Downloading Tavern 0.1.3: 1.0 MB of 158.6 MB"));
+        QCOMPARE(fixture.backend.apply({{"tavernUpdate", QJsonObject{{"finish", "Failed"}, {"kind", "network"}, {"detail", "connection reset"}}}}),
+                 QString());
+        QTRY_VERIFY(fixture.shown("tavernUpdateError"));
+        QCOMPARE(fixture.text("tavernUpdateErrorTitle"), QString("Tavern could not download the new version. This version keeps working."));
+        QCOMPARE(fixture.backend.apply({{"tavernUpdate", QJsonObject{{"stage", "Done"}, {"step", "Restarting"}}}}), QString());
+        QTRY_COMPARE(fixture.item("tavernUpdateRow")->property("description").toString(),
+                     QString("Tavern 0.1.3 is saved next to this file. Opening it…"));
+    }
+
+    // A system package: the release page and one sentence, in the notice
+    // and in Settings; a build of the sources: no button.
+    void tavernUpdateForAPackageOrASourceBuild()
+    {
+        Fixture fixture;
+        const QJsonObject ready{{"install", "Installed"}, {"login", "LoggedIn"}, {"installedVersion", "37.0.2.256589"},
+                                {"availableVersion", "37.0.2.256589"}};
+        QCOMPARE(fixture.backend.apply({{"set", ready}, {"thisTavern", QJsonObject{{"kind", "Package"}}},
+                                        {"tavernRelease", QJsonObject{{"newer", "0.1.3"}}}}),
+                 QString());
+        QVERIFY(fixture.load());
+        fixture.settle();
+        QCOMPARE(fixture.text("tavernReleaseText"), QString("Tavern 0.1.3 is out. Install the new package with your package manager."));
+        QVERIFY(!fixture.shown("tavernUpdateButton"));
+        fixture.click("tavernReleaseGetButton");
+        QCOMPARE(fixture.backend.openedAddresses(),
+                 QList<QUrl>{QUrl(tavern::releasecheck::builtInProject().page.toString() + "/releases/tag/v0.1.3")});
+        fixture.backend.tavernUpdate()->start();
+        QCOMPARE(fixture.backend.calls(), QStringList());
+        fixture.key(Qt::Key_Comma, Qt::ControlModifier);
+        fixture.settle();
+        reveal(fixture, "tavernUpdateRow");
+        QVERIFY(fixture.shown("tavernReleaseSettingsGetButton"));
+        QVERIFY(!fixture.shown("tavernUpdateSettingsButton"));
+        QCOMPARE(fixture.backend.apply({{"thisTavern", QJsonObject{{"kind", "Source"}}}}), QString());
+        QTRY_VERIFY(!fixture.shown("tavernUpdateRow"));
     }
 
     void theClosedShopIsSaidOnceInTheSettings()
@@ -2320,7 +2495,7 @@ private slots:
         QCOMPARE(fixture.backend.apply({{"tavernRelease", QJsonObject{{"checks", false}}}}), QString());
         QTRY_VERIFY(!fixture.shown("tavernReleaseRow"));
         QVERIFY(fixture.shown("tavernReleasePackageRow"));
-        QVERIFY(fixture.item("tavernReleasePackageRow")->property("description").toString().contains("package manager"));
+        QVERIFY(fixture.item("tavernReleasePackageRow")->property("description").toString().contains("source code"));
     }
 
     void theReleaseSettingIsKeptInTheFile()
@@ -2475,7 +2650,7 @@ private slots:
         QFETCH(bool, smallest);
         QFETCH(bool, save);
         const QJsonArray states = readJson(sourceRoot + "/tests/app/states.json").value("states").toArray();
-        QCOMPARE(states.size(), 88);
+        QCOMPARE(states.size(), 95);
 
         Fixture fixture(language, accent);
         QVERIFY(fixture.load());
@@ -2521,9 +2696,14 @@ private slots:
             // state says otherwise.
             // And no newer Tavern, in a Tavern that looks for one, unless
             // the state says otherwise.
+            // Tavern's own update idle unless the state says otherwise.
+            QJsonObject update = state.value("tavernUpdate").toObject();
+            if (!update.contains("stage"))
+                update.insert("stage", "Idle");
             QJsonObject step{{"set", set}, {"folder", state.value("folder").toObject()},
                              {"tavernRelease", state.value("tavernRelease").toObject()},
-                             {"thisTavern", state.value("thisTavern").toObject()}};
+                             {"thisTavern", state.value("thisTavern").toObject()},
+                             {"tavernUpdate", update}};
             if (state.contains("error"))
                 step.insert("error", state.value("error"));
             if (state.contains("settings"))

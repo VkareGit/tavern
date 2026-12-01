@@ -426,6 +426,18 @@ ApplicationWindow {
     onFolderMissingChanged: Qt.callLater(focusPrimary)
     onLoginOpenChanged: Qt.callLater(focusPrimary)
     Component.onCompleted: Qt.callLater(focusPrimary)
+    // A button of the notice of a newer Tavern goes away as the update
+    // moves on (Cancel once the new Tavern installs itself, Try again once
+    // it runs): the focus it had goes back to the main action.
+    function keepFocus() {
+        const item = activeFocusItem
+        if (!item || item === contentItem || !item.visible || !item.enabled)
+            focusPrimary()
+    }
+    Connections {
+        target: backend.tavernUpdate
+        function onChanged() { Qt.callLater(win.keepFocus) }
+    }
 
     // Also inside the quit dialog, where Enter presses its focused button
     // (Quit, unless Tab moved to Stay); Controls buttons only take Space. On
@@ -810,7 +822,9 @@ ApplicationWindow {
                 elide: Text.ElideRight
             }
 
-            // A newer Tavern: a quiet line just above the version line.
+            // A newer Tavern: a quiet line just above the version line,
+            // with the button that updates Tavern, and its progress while
+            // it does.
             ReleaseNotice {
                 id: releaseNotice
                 objectName: "tavernReleaseNotice"
@@ -819,8 +833,8 @@ ApplicationWindow {
                 anchors.leftMargin: 48
                 anchors.bottomMargin: 12
                 maximumWidth: parent.width - 48 - 16
-                visible: backend.newerTavernVersion !== "" && !win.folderMissing && !updateNotice.visible
-                version: backend.newerTavernVersion
+                visible: (backend.newerTavernVersion !== "" || backend.tavernUpdate.stage !== TavernUpdate.Idle) && !win.folderMissing
+                         && !updateNotice.visible
                 onOpenRelease: backend.openTavernRelease()
                 // The notice goes, and with it the button that had the
                 // focus: the focus goes back to the main action.

@@ -1,0 +1,53 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Builds Tavern and runs only the tests of Tavern's own update (src/selfupdate,
+# tests/selfupdate) the way bin/test runs them, then the same under
+# AddressSanitizer and UndefinedBehaviorSanitizer. The tests ask a local
+# server only; nothing reaches the network. Exit status 0 only if both runs
+# pass.
+#
+#   tests/selfupdate/run [--dir DIR] [--no-sanitize]   (default build/selfupdate;
+#                                                        must be a work directory under build/)
+set -u
+
+ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
+DIR="$ROOT/build/selfupdate"
+SANITIZE=1
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --dir) DIR="$2"; shift 2 ;;
+        --no-sanitize) SANITIZE=0; shift ;;
+        *) echo "tests/selfupdate/run: unknown argument $1" >&2; exit 2 ;;
+    esac
+done
+case "$DIR" in
+    /*) ;;
+    *) DIR="$PWD/$DIR" ;;
+esac
+. "$ROOT/tools/workdir.sh"
+workdir_claim --by tests/selfupdate/run --within "$ROOT/build" "$DIR"
+DIR="$WORKDIR"
+mkdir -p "$DIR/logs"
+
+unset DISPLAY WAYLAND_DISPLAY
+export QT_QPA_PLATFORM=offscreen
+export TAVERN_TEST_ONLY="tst_selfupdate"
+failed=""
+
+echo "== 1. build and test"
+"$ROOT/bin/test" --dir "$DIR/normal" >"$DIR/logs/normal.log" 2>&1 || failed="$failed test"
+grep -E '^(FAIL|Totals|bin/test)' "$DIR/logs/normal.log"
+
+if [ "$SANITIZE" = 1 ]; then
+    echo "== 2. test with ASan and UBSan"
+    export ASAN_OPTIONS="detect_leaks=1:abort_on_error=1:strict_string_checks=1:detect_stack_use_after_return=1"
+    export UBSAN_OPTIONS="print_stacktrace=1:halt_on_error=1"
+    "$ROOT/bin/test" --dir "$DIR/sanitize" CONFIG+=tavern_sanitize >"$DIR/logs/sanitize.log" 2>&1 || failed="$failed sanitize"
+    grep -E '^(FAIL|Totals|bin/test)|Sanitizer|runtime error' "$DIR/logs/sanitize.log"
+fi
+
+if [ -n "$failed" ]; then
+    echo "tests/selfupdate/run: FAILED:$failed (logs in $DIR/logs)"
+    exit 1
+fi
+echo "tests/selfupdate/run: passed"

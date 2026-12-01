@@ -17,13 +17,38 @@ and what it stores on their computer.
   only when the game needs a Unity version Tavern has not installed yet.
 - **Battle.net's login page** and the sign-in providers it offers (Google,
   Apple and others), only while you log in.
-- **GitHub's API**, only from an AppImage: at most once a day, never in its
-  first seconds and never while it downloads or checks the game, to ask
-  whether a newer Tavern is out. The request carries no cookie and no
-  login, and names neither you nor your install, only Tavern's version.
-  Settings, About, "Tell me when a new version of Tavern is out" turns it
-  off. A Tavern that is not started from an AppImage never asks;
-  `tavern version --check` asks once, for any install.
+- **GitHub's API** (`https://api.github.com`), from an AppImage and from a
+  system package: at most once a day, never in its first seconds and never
+  while it downloads or checks the game, to ask whether a newer Tavern is
+  out. The request carries no cookie and no login, and names neither you
+  nor your install, only Tavern's version. Settings, About, "Tell me when a
+  new version of Tavern is out" turns it off. A Tavern built from the
+  sources never asks on its own; `tavern version --check` asks once, for
+  any install.
+- **Tavern's own GitHub release**, only when you press **Update Tavern**
+  (or run `tavern self-update`): the API answer above, then the release's
+  `SHA256SUMS` and `Tavern-<version>-x86_64.AppImage` from
+  `https://github.com/VkareGit/tavern/releases/download/v<version>/`,
+  which GitHub sends on to its file storage
+  (`https://release-assets.githubusercontent.com`, measured on 2026-12-01).
+  Tavern follows only HTTPS addresses on `github.com`, `api.github.com`
+  and hosts below `githubusercontent.com`, and refuses a file the release
+  names anywhere else. The requests carry no cookie and no login, only
+  Tavern's version as the User-Agent. A system package and a build of the
+  sources download nothing: the button opens the release page.
+
+### What the update's checksum does and does not prove
+
+The downloaded AppImage is checked against the line for its exact name in
+the release's `SHA256SUMS` before it is made runnable or started. A file
+that does not match, is cut short, or is not an AppImage is deleted, and the
+running Tavern stays as it was. The checksum comes from the same release
+as the file: it proves the file is the one the release holds, undamaged and
+not swapped on the way or in GitHub's storage. It does not prove who
+published the release: someone who controls Tavern's GitHub repository
+could publish a different file with a matching checksum. The update then
+hands over to the new file, which installs itself (`tavern self-install`),
+so a later version brings its own rules for where it goes.
 
 Nothing else is sent. Addresses such as the Battle.net shop or a release
 page open in your browser only when you press their button. The game
@@ -45,5 +70,8 @@ example free disk space and memory, which the game reports to Blizzard).
   never what you type.
 - **The login's field names**, written once after the first login in the
   window, never the token, in `$XDG_STATE_HOME/tavern`.
-- **Settings**, and for an AppImage when it last looked for a newer
-  Tavern. [files.md](files.md) lists every file and where it is.
+- **Settings**, and when Tavern last looked for a newer version.
+  While an update downloads, the new AppImage is kept in
+  `$XDG_CACHE_HOME/tavern/self-update` and removed when the update ends,
+  whether it worked or not. [files.md](files.md) lists every file and
+  where it is.

@@ -15,8 +15,8 @@
 // The API is reached over https only; plain http is accepted for a loopback
 // host, where the tests' local server answers (tests/net/testserver.h).
 //
-// The window's rules (the project's own, written for a Tavern that runs
-// from an AppImage, which nothing else updates): nothing is asked in the
+// The window's rules (the project's own, for a Tavern that runs from an
+// AppImage or is a system package): nothing is asked in the
 // first startDelay after start() or while the window is busy installing or
 // checking files; then at most once a day, with a longer wait after
 // failures (checkrecord.h). A failure is only logged (category

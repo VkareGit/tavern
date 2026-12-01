@@ -55,6 +55,13 @@
 //            removal ends that way, with the facts given; {"expect": ms}
 //            alone: the facts are being looked for, and the window waits
 //            for them at most ms milliseconds (ThisTavern::expectFacts)
+//   "tavernUpdate": {"stage": "Working", "step": "Downloading", "version": "0.2.0",
+//                    "bytesDone": n, "bytesTotal": n, "bytesPerSecond": n,
+//                    "kind": "checksum", "detail": "..."}
+//            updating Tavern itself (tavernupdate.h): the whole state when
+//            "stage" is given, else the step and the progress given; with
+//            "finish": "Done", "Failed" or "Cancelled" instead, the running
+//            update ends that way (Done notes the call "restartTavern")
 //   "tavernRelease": {"checks": true, "newer": "0.2.0"}
 //            what the window knows of a newer Tavern: whether this one looks
 //            (false: an installed package) and the version to offer ("" or
@@ -62,7 +69,8 @@
 //
 // Installing or updating Tavern runs the handler "selfInstall", removing it
 // "selfRemove" (calls() then also lists "selfRemoveWithGame" when the game
-// goes too).
+// goes too). Updating it to a newer release runs "tavernUpdate", its Cancel
+// "cancelTavernUpdate".
 //
 // The folder's requests run the handlers "checkFolder", "chooseFolder",
 // "keepFound", "moveFolder", "cancelMove", "forgetMove", "findMissing" and
@@ -167,6 +175,7 @@ private:
     void applyFolder(const QJsonObject &fields);
     static QString checkThisTavern(const QJsonValue &field);
     void applyThisTavern(const QJsonObject &fields);
+    void applyTavernUpdate(const QJsonObject &fields);
     void call(const QString &handler);
     void startTrack(const QString &name);
     void stopTrack(const QString &name);

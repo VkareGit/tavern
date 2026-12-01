@@ -17,7 +17,8 @@ namespace {
 const QStringList handlerNames{"start", "install", "verify", "cancelInstall", "logIn",
                                "cancelLogIn", "logOut", "play", "stop", "checkFolder", "chooseFolder",
                                "keepFound", "moveFolder", "cancelMove",
-                               "forgetMove", "findMissing", "replaceMissing", "selfInstall", "selfRemove"};
+                               "forgetMove", "findMissing", "replaceMissing", "selfInstall", "selfRemove",
+                               "tavernUpdate", "cancelTavernUpdate"};
 
 const QStringList folderTextKeys{"current", "proposed", "candidate", "candidatePath", "real", "foundFolder", "foundVersion",
                                  "failure", "failureDetail", "movedNote", "pendingWaitingFor", "pendingLeftBehind", "pendingDetail",
@@ -63,6 +64,10 @@ FakeBackend::FakeBackend(QObject *parent) : Backend(parent)
             m_calls.append("selfRemoveWithGame");
         call(work == ThisTavern::Work::Installing || work == ThisTavern::Work::Updating ? "selfInstall" : "selfRemove");
     });
+    // Updating Tavern itself runs "tavernUpdate", Cancel "cancelTavernUpdate";
+    // the restart that follows a done update is only noted.
+    tavernUpdate()->setWorker([this] { call("tavernUpdate"); }, [this] { call("cancelTavernUpdate"); });
+    connect(tavernUpdate(), &TavernUpdate::restartWanted, this, [this] { m_calls.append("restartTavern"); });
 }
 
 QStringList FakeBackend::gameLocales()
@@ -279,6 +284,30 @@ QString FakeBackend::checkStep(const QJsonValue &value)
         } else if (key == "thisTavern") {
             if (const QString wrong = checkThisTavern(field); !wrong.isEmpty())
                 return wrong;
+        } else if (key == "tavernUpdate") {
+            if (!field.isObject())
+                return "\"tavernUpdate\" is not an object";
+            const QJsonObject fields = field.toObject();
+            for (auto f = fields.begin(); f != fields.end(); ++f) {
+                const QString name = f.key();
+                bool ok = false;
+                if (name == "stage")
+                    ok = parseEnum<TavernUpdate::Stage>(f.value(), nullptr);
+                else if (name == "step")
+                    ok = parseEnum<TavernUpdate::Step>(f.value(), nullptr);
+                else if (name == "finish")
+                    ok = parseEnum<TavernUpdate::Stage>(f.value(), nullptr) && f.value().toString() != "Idle" && f.value().toString() != "Working";
+                else if (name == "bytesDone" || name == "bytesTotal" || name == "bytesPerSecond")
+                    ok = isCount(f.value());
+                else if (name == "version")
+                    ok = f.value().isString() && (f.value().toString().isEmpty() || releasecheck::parseVersion(f.value().toString()));
+                else if (name == "kind" || name == "detail")
+                    ok = f.value().isString();
+                else
+                    return QString("unknown field \"%1\" in tavernUpdate").arg(name);
+                if (!ok)
+                    return QString("bad value for tavernUpdate field \"%1\"").arg(name);
+            }
         } else if (key == "stop") {
             if (!field.isArray())
                 return "\"stop\" is not a list";
@@ -525,6 +554,8 @@ void FakeBackend::execute(const QJsonObject &step, Track *track)
     }
     if (step.contains("thisTavern"))
         applyThisTavern(step.value("thisTavern").toObject());
+    if (step.contains("tavernUpdate"))
+        applyTavernUpdate(step.value("tavernUpdate").toObject());
     if (step.contains("set"))
         applySet(step.value("set").toObject());
     if (step.contains("error")) {
@@ -671,6 +702,34 @@ void FakeBackend::applyThisTavern(const QJsonObject &fields)
     self->setState(stage, work, fields.value("failureDetail").toString(), leftAlone, fields.value("answered").toBool());
     if (fields.contains("canRemove"))
         self->setCanRemove(fields.value("canRemove").toBool());
+}
+
+// "finish": the running update ends that way (Done restarts); otherwise
+// the step, the progress and the end as given, each field not given as it
+// is now.
+void FakeBackend::applyTavernUpdate(const QJsonObject &fields)
+{
+    TavernUpdate *update = tavernUpdate();
+    if (fields.contains("bytesDone") || fields.contains("bytesTotal") || fields.contains("bytesPerSecond"))
+        update->setProgress(fields.value("bytesDone").toDouble(update->bytesDone()), fields.value("bytesTotal").toDouble(update->bytesTotal()),
+                            fields.value("bytesPerSecond").toDouble(update->bytesPerSecond()));
+    if (fields.contains("finish")) {
+        TavernUpdate::Stage stage = TavernUpdate::Stage::Failed;
+        parseEnum<TavernUpdate::Stage>(fields.value("finish"), &stage);
+        update->finished(stage, fields.value("kind").toString(), fields.value("detail").toString());
+        return;
+    }
+    if (fields.contains("stage")) {
+        TavernUpdate::Stage stage = update->stage();
+        TavernUpdate::Step step = update->step();
+        parseEnum<TavernUpdate::Stage>(fields.value("stage"), &stage);
+        parseEnum<TavernUpdate::Step>(fields.value("step"), &step);
+        update->setState(stage, step, fields.value("version").toString(), fields.value("kind").toString(), fields.value("detail").toString());
+    } else if (fields.contains("step")) {
+        TavernUpdate::Step step = update->step();
+        parseEnum<TavernUpdate::Step>(fields.value("step"), &step);
+        update->setStep(step);
+    }
 }
 
 } // namespace tavern::app

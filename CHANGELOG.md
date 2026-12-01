@@ -9,6 +9,32 @@ cannot be made before its section exists.
 
 ## Unreleased
 
+## 0.1.3 - 2026-12-01
+
+Updating to 0.1.3 itself is still done the old way: download the new
+AppImage and run it, or install the new package. From 0.1.3 on, later
+versions arrive through the button.
+
+### Added
+
+- Tavern updates itself. When a newer version is out, the notice on the
+  main page and Settings, About offer **Update Tavern**: Tavern downloads
+  the new AppImage from its GitHub release, checks it against the
+  release's SHA-256 sums, lets it install itself and restarts into it.
+  The window shows how much is downloaded and how fast, and Cancel leaves
+  the running version as it was. The same from a terminal:
+  `tavern self-update`.
+- Run from a downloaded AppImage that is not installed, the update saves
+  the new file next to the old one and opens it; the old file stays.
+- A Tavern installed as an Arch package now looks for new versions too
+  (the same once-a-day check, which Settings can turn off) and says to
+  install the new package; it never replaces itself.
+
+### Changed
+
+- Tavern does not update itself while the game runs or is being installed
+  or checked, and the game waits while Tavern updates.
+
 ## 0.1.2 - 2026-12-01
 
 ### Changed

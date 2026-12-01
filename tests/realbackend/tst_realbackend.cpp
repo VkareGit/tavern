@@ -28,6 +28,9 @@
 #include "releasewatch.h"
 #include "syntheticbuild.h"
 #include "tavernrelease.h"
+#include "tavernupdate.h"
+#include "updater.h"
+#include "selfinstall.h"
 #include "testpackages.h"
 #include "testserver.h"
 #include "theme.h"
@@ -1909,7 +1912,9 @@ private slots:
         QTRY_VERIFY(backend->idle());
     }
 
-    void anInstalledPackageNeverAsks()
+    // The program sets releaseChecks for an AppImage and a system package;
+    // without it (a build of the sources) nothing is asked.
+    void withoutReleaseChecksNothingIsAsked()
     {
         World world;
         const QByteArray path = "/" + releasecheck::latestReleasePath(releasecheck::builtInProject()).toLatin1();
@@ -1926,6 +1931,78 @@ private slots:
         QVERIFY(!backend->releaseWatch());
         QCOMPARE(world.server.hitCount(path), 0);
         QVERIFY(!QFileInfo::exists(world.root.filePath(QStringLiteral("state"))));
+        QTRY_VERIFY(backend->idle());
+    }
+
+    // The window's Update Tavern through the real engine (src/selfupdate),
+    // for a file run without installing it: the release's file, checked
+    // against its SHA256SUMS, lands next to the running one, the old file
+    // stays, and the window then waits to restart into the new one. The
+    // local server stands in for GitHub; the update's own tests
+    // (tests/selfupdate) cover the installed copy and every refusal.
+    void tavernUpdatesItselfThroughTheEngine()
+    {
+        World world;
+        const QString downloads = world.root.filePath(QStringLiteral("Downloads"));
+        QDir().mkpath(downloads);
+        QByteArray old("\x7f" "ELF\x02\x01\x01\x00" "AI\x02", 11);
+        old += QByteArray(2000, 'o');
+        QFile running(downloads + QStringLiteral("/Tavern-0.1.2-x86_64.AppImage"));
+        QVERIFY(running.open(QIODevice::WriteOnly));
+        running.write(old);
+        running.close();
+        QByteArray image("\x7f" "ELF\x02\x01\x01\x00" "AI\x02", 11);
+        image += QByteArray(300000, 'n');
+        const QString name = QStringLiteral("Tavern-0.1.3-x86_64.AppImage");
+        const QByteArray sums = QCryptographicHash::hash(image, QCryptographicHash::Sha256).toHex() + "  " + name.toUtf8() + '\n';
+        const QString repository = world.server.base().toString() + QStringLiteral("/acc/repo");
+        const QString base = repository + QStringLiteral("/releases/download/v0.1.3/");
+        const QJsonArray assets{QJsonObject{{"name", name}, {"size", double(image.size())}, {"browser_download_url", base + name}},
+                                QJsonObject{{"name", "SHA256SUMS"}, {"size", double(sums.size())}, {"browser_download_url", base + "SHA256SUMS"}}};
+        world.server.route("/repos/acc/repo/releases/latest",
+                           Script{200, QJsonDocument(QJsonObject{{"tag_name", "v0.1.3"}, {"assets", assets}}).toJson()});
+        world.server.route("/acc/repo/releases/download/v0.1.3/SHA256SUMS", Script{200, sums});
+        world.server.route("/acc/repo/releases/download/v0.1.3/" + name.toUtf8(), Script{200, image});
+
+        RealBackend::Options options = world.options();
+        options.selfInstall = true;
+        options.selfInstallPlaces = selfinstall::Places::under(world.root.filePath(QStringLiteral("home")));
+        selfinstall::Running file;
+        file.image = QFileInfo(running.fileName()).canonicalFilePath();
+        file.version = QStringLiteral("0.1.2");
+        file.program = file.image;
+        options.selfInstallRunning = file;
+        options.selfUpdate = true;
+        selfupdate::Origins origins;
+        origins.project = releasecheck::ProjectAddress{QUrl(repository), QStringLiteral("acc"), QStringLiteral("repo")};
+        origins.apiBase = world.server.base();
+        origins.loopbackHttp = true;
+        options.selfUpdateOrigins = origins;
+        options.selfUpdateWork = world.root.filePath(QStringLiteral("cache/self-update"));
+        // The test never quits the application: the restart stays pending.
+        options.restartDelay = std::chrono::hours(1);
+        auto backend = std::make_unique<RealBackend>(std::move(options));
+        backend->begin();
+        app::TavernUpdate *update = backend->tavernUpdate();
+        QTRY_COMPARE_WITH_TIMEOUT(update->mode(), app::TavernUpdate::Mode::Beside, 10000);
+        QCOMPARE(update->besideFolder(), locations::shownPath(QFileInfo(downloads).canonicalFilePath()));
+        update->setOffered(QStringLiteral("0.1.3"));
+        QSignalSpy restart(update, &app::TavernUpdate::restartWanted);
+        update->start();
+        QCOMPARE(update->stage(), app::TavernUpdate::Stage::Working);
+        QTRY_COMPARE_WITH_TIMEOUT(update->stage(), app::TavernUpdate::Stage::Done, 20000);
+        QCOMPARE(update->step(), app::TavernUpdate::Step::Restarting);
+        QCOMPARE(restart.size(), 1);
+        QCOMPARE(update->bytesDone(), double(image.size()));
+        QFile placed(downloads + u'/' + name);
+        QVERIFY(placed.open(QIODevice::ReadOnly));
+        QCOMPARE(placed.readAll(), image);
+        QVERIFY(QFileInfo(placed).isExecutable());
+        QVERIFY(running.open(QIODevice::ReadOnly));
+        QCOMPARE(running.readAll(), old);
+        QCOMPARE(QDir(world.root.filePath(QStringLiteral("cache/self-update"))).entryList(QDir::Files), QStringList());
+        // Meanwhile the game's actions wait.
+        QVERIFY(!backend->allows(Backend::Action::Install));
         QTRY_VERIFY(backend->idle());
     }
 

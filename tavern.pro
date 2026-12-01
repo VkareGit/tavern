@@ -4,7 +4,7 @@
 # the same tavern program: `tavern` or `tavern open` opens it.
 TEMPLATE = subdirs
 
-SUBDIRS = engine net fetch unity game launch install locations logincallback login loginplugin releasecheck selfinstall app cli tests
+SUBDIRS = engine net fetch unity game launch install locations logincallback login loginplugin releasecheck selfinstall selfupdate app cli tests
 
 engine.subdir = src/engine
 net.subdir = src/net
@@ -39,10 +39,13 @@ releasecheck.depends = engine net
 # A Tavern AppImage installing and removing itself (`self-install`).
 selfinstall.subdir = src/selfinstall
 selfinstall.depends = engine net fetch unity game launch install locations logincallback
+# Tavern updating itself from its newest release (`self-update`).
+selfupdate.subdir = src/selfupdate
+selfupdate.depends = engine net fetch unity game launch install locations logincallback releasecheck selfinstall
 app.subdir = src/app
-app.depends = engine net fetch unity game launch install locations releasecheck selfinstall
+app.depends = engine net fetch unity game launch install locations releasecheck selfinstall selfupdate
 cli.subdir = src/cli
 # loginplugin: not linked, but built with the program, which loads it.
 cli.depends = engine install locations launch app logincallback loginplugin
 tests.subdir = tests
-tests.depends = engine net fetch unity game launch install locations logincallback login loginplugin releasecheck selfinstall app cli
+tests.depends = engine net fetch unity game launch install locations logincallback login loginplugin releasecheck selfinstall selfupdate app cli

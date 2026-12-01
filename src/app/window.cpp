@@ -45,6 +45,7 @@ void prepareEngine(QQmlEngine &engine, Backend &backend, Theme &theme, Translato
         qmlRegisterUncreatableType<Settings>("Tavern", 1, 0, "Settings", "settings belong to the backend");
         qmlRegisterUncreatableType<FolderState>("Tavern", 1, 0, "FolderState", "the folder state belongs to the backend");
         qmlRegisterUncreatableType<ThisTavern>("Tavern", 1, 0, "ThisTavern", "how Tavern is installed belongs to the backend");
+        qmlRegisterUncreatableType<TavernUpdate>("Tavern", 1, 0, "TavernUpdate", "updating Tavern belongs to the backend");
         qmlRegisterUncreatableMetaObject(SettingsIssue::staticMetaObject, "Tavern", 1, 0, "SettingsIssue",
                                          "issues come from the settings");
         qmlRegisterUncreatableMetaObject(SettingsValues::staticMetaObject, "Tavern", 1, 0, "SettingsValues",

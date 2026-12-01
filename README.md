@@ -40,7 +40,7 @@ instead, install it, start Tavern from your app launcher and go on with
 step 3:
 
 ```sh
-sudo pacman -U tavern-0.1.2-1-x86_64.pkg.tar.zst
+sudo pacman -U tavern-0.1.3-1-x86_64.pkg.tar.zst
 ```
 
 **2. Run it, and install Tavern.** In your file manager, open the file's
@@ -49,8 +49,8 @@ double-click it. Or in a terminal:
 
 ```sh
 cd ~/Downloads
-chmod +x Tavern-0.1.2-x86_64.AppImage
-./Tavern-0.1.2-x86_64.AppImage
+chmod +x Tavern-0.1.3-x86_64.AppImage
+./Tavern-0.1.3-x86_64.AppImage
 ```
 
 Press **Install Tavern on this computer**: Tavern joins your applications
@@ -160,9 +160,9 @@ options, and a command to start the game through (for example `gamescope`).
   Fedora 45.
 - Tavern talks to Blizzard's servers for the game and the login (and to
   Google or Apple if you sign in with them), to Unity's servers for the
-  game's Linux player, and, from the AppImage, once a day to GitHub to see
-  whether a newer Tavern is out. Nothing else is sent; see
-  [docs/privacy.md](docs/privacy.md).
+  game's Linux player, and once a day to GitHub to see whether a newer
+  Tavern is out (and, when you press **Update Tavern**, to download it).
+  Nothing else is sent; see [docs/privacy.md](docs/privacy.md).
 
 ## Questions
 
@@ -180,9 +180,16 @@ and does not read or change the game's memory
 `tavern folder` prints it.
 
 **How do I update?** The game updates when you press Play. For Tavern
-itself, the AppImage tells you when a new version is out: download the new
-file and run it, and it offers to update the installed Tavern. On Arch,
-install the new package file with `sudo pacman -U`.
+itself, a line at the foot of the window tells you when a new version is
+out: press **Update Tavern**. Tavern downloads the new version from its
+GitHub release, checks it against the release's checksums, installs it
+and restarts in it; your game, login and settings stay as they are. The
+same in a terminal: `tavern self-update`. Run from a downloaded file you
+did not install, the new file is saved next to the old one and opens from
+there. On Arch, the window says when a new package is out: install it with
+`sudo pacman -U`, as in step 1. Tavern 0.1.2 and older cannot update
+themselves yet: download the new AppImage and run it once, and it offers
+to update the installed Tavern.
 
 **How do I remove it?** Settings, About, **Remove Tavern from this
 computer…** asks whether to keep the game. On Arch, `sudo pacman -R tavern`

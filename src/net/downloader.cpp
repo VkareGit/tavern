@@ -388,7 +388,8 @@ void Downloader::startAttempt(Job &job, Slot &slot)
     }
 
     QNetworkRequest request(a.url);
-    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, m_settings.redirectAllowed ? QNetworkRequest::UserVerifiedRedirectPolicy
+                                                                                               : QNetworkRequest::NoLessSafeRedirectPolicy);
     request.setMaximumRedirectsAllowed(m_settings.maxRedirects);
     // Plain HTTP/1.1: the CDN speaks it (every recorded response), and one connection per
     // request keeps the timers' meaning simple.
@@ -447,12 +448,26 @@ void Downloader::startAttempt(Job &job, Slot &slot)
             j->attempt->stallTimer->start();
         }
     });
-    // A redirect means a new connection, possibly to another host.
-    connect(a.reply, &QNetworkReply::redirected, this, [this, id] {
-        if (Job *j = this->job(id); j && j->attempt) {
-            j->attempt->stallTimer->stop();
-            j->attempt->connectTimer->start();
+    // A redirect means a new connection, possibly to another host. With
+    // redirectAllowed the address is judged first (and never from https to
+    // http): Qt's UserVerifiedRedirectPolicy follows it only after
+    // redirectAllowed() is emitted (QNetworkReply documentation).
+    connect(a.reply, &QNetworkReply::redirected, this, [this, id](const QUrl &to) {
+        Job *j = this->job(id);
+        if (!j || !j->attempt)
+            return;
+        if (m_settings.redirectAllowed) {
+            const QUrl target = j->attempt->url.resolved(to);
+            const bool lessSafe = j->attempt->url.scheme() == QLatin1String("https") && target.scheme() != QLatin1String("https");
+            if (lessSafe || !m_settings.redirectAllowed(target)) {
+                failAttempt(*j, NetError::HttpError,
+                            QStringLiteral("redirected to %1, which is not allowed").arg(target.toString(QUrl::RemoveQuery | QUrl::RemoveUserInfo).left(200)));
+                return;
+            }
+            emit j->attempt->reply->redirectAllowed();
         }
+        j->attempt->stallTimer->stop();
+        j->attempt->connectTimer->start();
     });
     connect(a.reply, &QNetworkReply::metaDataChanged, this, [this, id] { onMetaData(id); });
     connect(a.reply, &QNetworkReply::readyRead, this, [this, id] { onReadyRead(id); });

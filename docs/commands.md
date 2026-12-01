@@ -28,6 +28,7 @@ tavern logout               # remove the saved Battle.net login
 tavern store status         # what the download store holds (also prune, verify)
 tavern version              # Tavern's version
 tavern version --check      # whether a newer Tavern is out
+tavern self-update          # update Tavern to the newest release (what the window's Update Tavern does)
 tavern self-status          # how this Tavern is installed (package, installed from the AppImage, or a file)
 tavern self-install         # from an AppImage: install it on this computer, or update the installed copy
 tavern self-uninstall [--remove-game]  # remove the Tavern installed from an AppImage (keeps the game by default)
@@ -39,7 +40,7 @@ Options every command takes:
 
 | Option | What |
 | --- | --- |
-| `--json` | the result as one JSON object; `install` and `verify` print one object per line as they go, the result last |
+| `--json` | the result as one JSON object; `install`, `verify` and `self-update` print one object per line as they go, the result last |
 | `--help` | the same as `tavern help` |
 | `--version` | the same as `tavern version` |
 
@@ -83,7 +84,7 @@ instead of Blizzard's or Unity's; `tavern help` lists them.
 | --- | --- |
 | 0 | done |
 | 1 | an error, written to standard error (with `--json` as `{"error": ...}`, plus `"kind"` where the error has one) |
-| 130 | `install`, `verify` or `status` stopped by Ctrl+C or SIGTERM |
+| 130 | `install`, `verify`, `status` or `self-update` stopped by Ctrl+C or SIGTERM |
 
 Some commands say more through their status:
 
@@ -91,6 +92,7 @@ Some commands say more through their status:
 | --- | --- |
 | `tavern login --status` | 0 a login is saved and can be read for you, 3 none is saved, 4 something is there the game would not read for you |
 | `tavern version --check` | 0 this is the newest, 3 a newer one is out (its version and release page are printed), 1 the check failed |
+| `tavern self-update` | 0 updated, or already the newest; 3 a newer one is out that this Tavern does not put in place itself (a system package: install the new package; a build of the sources: build it), with the release page printed; 1 failed or refused, nothing changed (`"kind"`: `busy`, `network`, `release`, `address`, `too-large`, `no-space`, `checksum`, `not-appimage`, `io`, `install`, `usage`); 130 stopped, nothing changed |
 | `tavern selftest` | 0 passed, 1 failed, 2 inconclusive |
 
 ## Stopping and slow downloads
@@ -99,11 +101,31 @@ Ctrl+C (or SIGTERM) stops `install`, `verify` and `status` cleanly: every
 download is cancelled, the game folder stays as it was, the command says it
 was stopped on request and ends with status 130, and the next run continues
 where it stopped. A second Ctrl+C ends it at once, which is just as safe.
+`self-update` stops the same way, with the running Tavern as it was and its
+partial download deleted; the next run downloads it again from the start.
 
 Downloads never wait without end: a connection that goes silent for 20
 seconds, or brings less than about 1 kB/s on average over 30 seconds, is
 dropped and tried again on another server, and a download that broke after
 its first 64 KiB goes on from the byte it reached instead of starting over.
+
+## Updating Tavern itself
+
+`tavern self-update` does what the window's **Update Tavern** does
+([packaging.md](packaging.md#the-appimage) has every step): it asks GitHub
+for the newest release, downloads its AppImage and `SHA256SUMS`, checks the
+one against the other, and lets the new AppImage install itself over the
+installed copy (run from a file that is not installed, it saves the new
+file next to it instead). It refuses while the game runs, is installed or
+is checked from the Tavern folder. With `--json` it prints `phase` events
+(`check`, `download`, `verify`, `install`), `progress` events while it
+downloads (`bytes`, `bytesTotal`, `bytesPerSecond`) and a `result` object
+last, whose `result` is `updated`, `up-to-date` or `manual`, with the
+`version` running, the `latest` release, its `page` and, after an update,
+the `program` to start from now on. `--api-url` and `--repository-url` are
+testing aids that point it at a local server instead of GitHub.
+
+## Progress
 
 `install` and `verify` print their progress as they go: what is downloaded,
 and while files are checked, how many were compared by size and time and how

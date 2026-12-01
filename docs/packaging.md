@@ -16,7 +16,7 @@ From a release, install the package file with pacman, which also brings in
 what it depends on:
 
 ```sh
-sudo pacman -U tavern-0.1.2-1-x86_64.pkg.tar.zst
+sudo pacman -U tavern-0.1.3-1-x86_64.pkg.tar.zst
 ```
 
 From a checkout, `bin/install` builds `tavern-<version>-1-x86_64.pkg.tar.zst`
@@ -45,9 +45,13 @@ package installs:
 | `/usr/share/licenses/tavern/LICENSE` | the licence |
 
 `sudo pacman -R tavern` removes only those files; [files.md](files.md#removing-everything)
-lists what stays and how to remove it. A Tavern installed as a package never
-looks for a newer Tavern itself: a new release's package file, installed
-the same way, updates it. `tavern version --check` asks once.
+lists what stays and how to remove it. A Tavern installed as a package
+looks for a newer Tavern once a day, as the AppImage does (below), but never
+replaces itself: that needs the administrator's password, which Tavern does
+not ask for. When there is one, the window says to install the new package
+and its button opens the release page; a new release's package file,
+installed the same way, updates it. `tavern self-update` says the same in a
+terminal (exit status 3), and `tavern version --check` asks once.
 
 ## The AppImage
 
@@ -62,9 +66,9 @@ fontconfig, freetype, ALSA), and FUSE to mount itself, or
 
 ```sh
 sha256sum -c --ignore-missing SHA256SUMS       # optional: the file is the one released
-chmod +x Tavern-0.1.2-x86_64.AppImage
-./Tavern-0.1.2-x86_64.AppImage                 # the window
-./Tavern-0.1.2-x86_64.AppImage status          # any command, without a display
+chmod +x Tavern-0.1.3-x86_64.AppImage
+./Tavern-0.1.3-x86_64.AppImage                 # the window
+./Tavern-0.1.3-x86_64.AppImage status          # any command, without a display
 ```
 
 On its first run the window offers **Install Tavern on this computer**
@@ -100,16 +104,48 @@ works: the login view's **Send browser logins to Tavern** button writes the
 login's entry and D-Bus service file with the image's path into your data
 folder ([login.md](login.md)).
 
-An AppImage does not update itself, so a Tavern started from one asks the
-project's page on GitHub once a day, never in its first seconds and never
-while it downloads or checks the game, whether a newer version is out. The
-request names neither you nor your install. When there is one, the main
-window shows a quiet line with **Get Tavern X.Y.Z**, which opens the release
-page in your browser (download the new file and run it: it offers to
-update the installed copy), and **Not now**, which hides it until the next
-version. A failed check says nothing and is tried again a day later (then
-less often). Settings, About, "Tell me when a new version of Tavern is out"
-turns it off.
+A Tavern started from an AppImage asks the project's page on GitHub once a
+day, never in its first seconds and never while it downloads or checks the
+game, whether a newer version is out. The request names neither you nor
+your install. When there is one, the main window shows a quiet line with
+**Update Tavern to X.Y.Z** and **Not now**, which hides it until the next
+version; Settings, About has the same button. A failed check says nothing
+and is tried again a day later (then less often). Settings, About, "Tell
+me when a new version of Tavern is out" turns it off.
+
+**Update Tavern** (or `tavern self-update` in a terminal) does this, and
+waits while the game runs or is being installed or checked:
+
+1. It asks GitHub's API for the latest release and takes it only when it is
+   newer than this Tavern (and than the installed copy): never an older or
+   the same version, never a draft or a pre-release.
+2. It downloads the release's `SHA256SUMS` and
+   `Tavern-<version>-x86_64.AppImage` into
+   `$XDG_CACHE_HOME/tavern/self-update`, the AppImage first as a `.part`
+   file that nobody can run, from `<repository>/releases/download/v<version>/`
+   and the storage host GitHub sends it to (HTTPS only, `github.com`,
+   `api.github.com` and hosts below `githubusercontent.com`; a file the
+   release names anywhere else is refused unread), each of exactly the size
+   the release names and the AppImage at most 512 MiB.
+3. It checks the AppImage's SHA-256 against the line for its exact name in
+   `SHA256SUMS`, and that it starts like an AppImage. Only then does the
+   file lose `.part` and become runnable; a mismatch, a missing line or a
+   short file deletes it and changes nothing.
+4. The installed copy: the new file installs itself (`self-install`), so a
+   later version brings its own rules for where it goes, and the window
+   restarts into it. A file run without installing ("Just run it this
+   time"): the new file is saved next to it under its release name and
+   opened from there; the old file stays, because Tavern never deletes a
+   file you put somewhere yourself.
+
+Cancel, Ctrl+C or a lost network stop it at any point before step 4 with
+the running Tavern as it was and the partial file deleted; the next try
+starts the download over. The game, the login, the settings and the Tavern
+folder are never touched. The checksum comes from the same release as the
+file, so it catches a damaged or swapped download, not a release published
+by someone who controls the repository ([privacy.md](privacy.md)). Tavern
+0.1.2 and older have no such button: download the new AppImage and run it
+once, and it offers to update the installed copy.
 
 To build one:
 
@@ -134,8 +170,8 @@ all read it there. What changed in each release is in
 ```sh
 bin/readme-screenshots --online  # first: the README's pictures as the window is now; --online also
                                  # refreshes the login step's picture from Battle.net's real page
-bin/release 0.1.2 --dry-run      # try it: build every release file from HEAD into build/release/0.1.2
-bin/release 0.1.2                # on a clean tree: check, build, and print the git commands that publish it
+bin/release 0.1.3 --dry-run      # try it: build every release file from HEAD into build/release/0.1.3
+bin/release 0.1.3                # on a clean tree: check, build, and print the git commands that publish it
 packaging/ci/try-gate            # run the check workflow's gate here, in a fresh Arch system
 ```
 
@@ -168,7 +204,7 @@ are ready if that changes: `tavern` (the latest release) and `tavern-git`
 ```sh
 packaging/aur/generate           # write the AUR recipes (bin/check's aur stage checks them)
 packaging/aur/clean-build        # build both in a clean Arch system and run namcap, no root needed
-packaging/aur/archive-sum 0.1.2  # after a tag is published: the SHA-256 of GitHub's source archive
+packaging/aur/archive-sum 0.1.3  # after a tag is published: the SHA-256 of GitHub's source archive
 ```
 
 The `tavern` recipe builds from GitHub's "Source code (tar.gz)" of the tag;

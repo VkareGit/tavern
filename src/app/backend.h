@@ -50,6 +50,7 @@
 #include "folderstate.h"
 #include "settings.h"
 #include "thistavern.h"
+#include "tavernupdate.h"
 
 #include <QList>
 #include <QObject>
@@ -110,8 +111,9 @@ class Backend : public QObject {
     // Tavern's own version, for the About block.
     Q_PROPERTY(QString tavernVersion READ tavernVersion CONSTANT)
     // A newer Tavern (src/releasecheck). tavernReleaseChecks: whether this
-    // Tavern looks for one at all: only when it runs from an AppImage,
-    // which nothing else updates; a package is updated by the system.
+    // Tavern looks for one at all: when it runs from an AppImage or is a
+    // system package (which then says to install the new package), not
+    // when it was built from the sources.
     // newerTavernVersion: the version to offer, "" when there is none, the
     // setting is off, or "Not now" was pressed for it.
     Q_PROPERTY(bool tavernReleaseChecks READ tavernReleaseChecks NOTIFY tavernReleaseChanged)
@@ -119,6 +121,10 @@ class Backend : public QObject {
     // How this Tavern is installed, and installing it from its AppImage or
     // removing it again (thistavern.h).
     Q_PROPERTY(tavern::app::ThisTavern *thisTavern READ thisTavern CONSTANT)
+    // Updating this Tavern to the newer one (tavernupdate.h): its mode
+    // follows thisTavern, the offered version newerTavernVersion; while it
+    // runs, the game's actions wait.
+    Q_PROPERTY(tavern::app::TavernUpdate *tavernUpdate READ tavernUpdate CONSTANT)
 
 public:
     enum class InstallState { Unknown, NotInstalled, Installing, Installed, UpdateAvailable, Verifying };
@@ -183,6 +189,7 @@ public:
     Settings *settings() const { return m_settings; }
     FolderState *folder() const { return m_folder; }
     ThisTavern *thisTavern() const { return m_thisTavern; }
+    TavernUpdate *tavernUpdate() const { return m_tavernUpdate; }
     virtual QString tavernVersion() const = 0;
     virtual bool loginAvailable() const { return true; }
     virtual QUrl loginComponent() const { return {}; }
@@ -273,6 +280,7 @@ protected:
 private:
     bool installBusy() const;
     void updateMoveAllowed();
+    void followTavernUpdate();
 
     InstallState m_install = InstallState::Unknown;
     LoginState m_login = LoginState::LoggedOut;
@@ -285,6 +293,7 @@ private:
     Settings *m_settings = nullptr;
     FolderState *m_folder = nullptr;
     ThisTavern *m_thisTavern = nullptr;
+    TavernUpdate *m_tavernUpdate = nullptr;
     bool m_folderBlocked = false;
     bool m_releaseChecks = false;
     QString m_newerVersion;

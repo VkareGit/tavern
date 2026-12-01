@@ -11,6 +11,9 @@ LIBS += -L$$TAVERN_APP_DIR -ltavernapp
 PRE_TARGETDEPS += $$TAVERN_APP_DIR/libtavernapp.a
 QT += gui qml quick quickcontrols2
 
+# Updating Tavern itself (before the release check and the self-install it calls).
+include($$TAVERN_ROOT/src/selfupdate/selfupdate.pri)
+
 # The window's notice of a newer Tavern.
 include($$TAVERN_ROOT/src/releasecheck/releasecheck.pri)
 

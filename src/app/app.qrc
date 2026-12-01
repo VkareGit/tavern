@@ -38,6 +38,8 @@
         <file>qml/InstallStep.qml</file>
         <file>qml/UpdateNotice.qml</file>
         <file>qml/ThisTavernRow.qml</file>
+        <file>qml/TavernUpdateRow.qml</file>
+        <file>qml/TavernUpdateWords.qml</file>
         <file>qml/RemoveTavernDialog.qml</file>
         <file>i18n/en.json</file>
         <file>i18n/pl.json</file>

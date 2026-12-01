@@ -1040,8 +1040,9 @@ Item {
                     }
                 }
                 // New versions of Tavern: a Tavern started from an AppImage
-                // looks for them itself; an installed package is updated by
-                // the system, so it only says so.
+                // or installed as a system package looks for them; one built
+                // from the sources does not, so it only says how it is
+                // updated.
                 SettingRow {
                     objectName: "tavernReleaseRow"
                     visible: backend.tavernReleaseChecks
@@ -1058,8 +1059,10 @@ Item {
                     objectName: "tavernReleasePackageRow"
                     visible: !backend.tavernReleaseChecks
                     label: qsTr("New versions of Tavern")
-                    description: qsTr("Your system's package manager keeps this Tavern up to date.")
+                    description: qsTr("This Tavern was built from source code and does not look for new versions.")
                 }
+                // A newer Tavern, and updating to it.
+                TavernUpdateRow {}
                 // How this Tavern is installed; installing or removing it.
                 ThisTavernRow {
                     onRemoveAsked: removeTavernDialog.open()

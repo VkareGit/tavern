@@ -43,6 +43,8 @@
 #include "realbackend.h"
 #include "releasewatch.h"
 #include "selfinstallcommands.h"
+#include "selfupdatecommands.h"
+#include "selfinstall.h"
 #include "tokenfile.h"
 #include "version.h"
 #include "weblogin.h"
@@ -340,12 +342,17 @@ int openWindow(int argc, char **argv)
         login->prepareProcess();
     else
         std::fprintf(stderr, "tavern: logging in is not available: %s\n", qPrintable(loginError));
-    // Only a Tavern that runs from an AppImage looks for a newer version:
-    // nothing else updates it. A package is updated by the system.
-    options->releaseChecks = !tavern::login::runningAppImage().isEmpty();
+    // A Tavern that runs from an AppImage looks for a newer version, and so
+    // does a system package, whose window then says to install the new
+    // package; a build of the sources does not.
+    options->releaseChecks = !tavern::login::runningAppImage().isEmpty()
+                          || tavern::selfinstall::fromSystemPackage(tavern::selfinstall::Running::fromProcess().program);
     // How this Tavern is installed, and the offer to install it from its
     // AppImage (src/selfinstall).
     options->selfInstall = true;
+    // Updating it to a newer release with the window's button
+    // (src/selfupdate).
+    options->selfUpdate = true;
     auto shared = std::make_shared<tavern::app::RealBackend::Options>(std::move(*options));
     tavern::app::LoginLibrary *library = login.get();
     return tavern::app::runWindow(
@@ -406,7 +413,7 @@ int main(int argc, char *argv[])
     std::vector<tavern::ExtraCommand> commands;
     for (const auto &list : {tavern::install::installCommands(), tavern::launch::launchCommands(),
                              tavern::locations::folderCommands(), std::span<const tavern::ExtraCommand>(loginCommands),
-                             tavern::selfinstall::selfInstallCommands(),
+                             tavern::selfinstall::selfInstallCommands(), tavern::selfupdate::selfUpdateCommands(),
                              std::span<const tavern::ExtraCommand>(openCommand)})
         commands.insert(commands.end(), list.begin(), list.end());
     return tavern::runCommandLine(prepared.arguments, out, err, commands, runVersionCheck);

@@ -21,9 +21,11 @@
 #include <QByteArray>
 #include <QByteArrayView>
 #include <QString>
+#include <QUrl>
 #include <QtGlobal>
 
 #include <chrono>
+#include <functional>
 #include <memory>
 #include <optional>
 
@@ -128,6 +130,11 @@ struct Settings {
     qint64 maxMemoryBytes = qint64(64) * 1024 * 1024;
     // Redirects followed per attempt (never from https to http).
     int maxRedirects = 3;
+    // When set, every address a redirect leads to is shown to it first, and
+    // the redirect is followed only when it says true; otherwise the attempt
+    // fails as HttpError without a connection to that address (Tavern's
+    // own update asks only the hosts it measured, src/selfupdate).
+    std::function<bool(const QUrl &)> redirectAllowed;
     // The speed floor. The stall timer alone lets a server that
     // sends one byte just before each stallTimeout hold a request for
     // cap * stallTimeout. So the body of every attempt must also keep an

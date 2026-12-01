@@ -10,6 +10,7 @@ HEADERS += \
     $$PWD/realbackend.h \
     $$PWD/settings.h \
     $$PWD/settingsfile.h \
+    $$PWD/tavernupdate.h \
     $$PWD/theme.h \
     $$PWD/thistavern.h \
     $$PWD/translator.h \
@@ -25,6 +26,7 @@ SOURCES += \
     $$PWD/realbackend.cpp \
     $$PWD/settings.cpp \
     $$PWD/settingsfile.cpp \
+    $$PWD/tavernupdate.cpp \
     $$PWD/theme.cpp \
     $$PWD/thistavern.cpp \
     $$PWD/translator.cpp \
