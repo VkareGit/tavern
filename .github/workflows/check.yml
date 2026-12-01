@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# The gate on every push and pull request. Each step is a thin call into a
-# script that also runs locally: packaging/ci/try-gate runs the "gate" job's
-# recipe in Arch's bootstrap system, without the service.
+# The gate on every pull request, and by hand (Actions, "Run workflow"); a
+# push to main is checked before it is made, with the same bin/check. Each
+# step is a thin call into a script that also runs locally:
+# packaging/ci/try-gate runs the "gate" job's recipe in Arch's bootstrap
+# system, without the service.
 #
 # gate: the whole bin/check on Arch Linux (the system Tavern is developed
 #   on, with a current Qt 6 and Qt WebEngine; Ubuntu's hosted runners carry
@@ -17,9 +19,8 @@
 name: check
 
 on:
-  push:
-    branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read

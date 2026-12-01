@@ -176,7 +176,7 @@ loose objects, written by the script, since Blizzard's is not recorded).
 | `bin/` | scripts: `build`, `test`, `check`, `fuzz`, `install`, `package-appimage`, `release`, `readme-screenshots`, `check-doc-links`, `compare-install`, `reference-manifest`, `record-fixtures`, `watch-game-version` |
 | `pkgbuild/` | the Arch package: `PKGBUILD` and `tavern.desktop` |
 | `packaging/` | the AppImage for other distributions, the AUR recipes (`packaging/aur`), and the version and the project's address (`packaging/project.env`) |
-| `.github/workflows/` | the gate on every push and pull request (in an archlinux container; `packaging/ci/try-gate --like-docker` runs it here under the container's conditions), and the release of a tag |
+| `.github/workflows/` | the gate on every pull request and by hand (in an archlinux container; `packaging/ci/try-gate --like-docker` runs it here under the container's conditions), and the release of a tag |
 | `docs/` | these pages; `docs/screenshots/` holds the README's pictures and their definition |
 | `design/` | the icon set and the illustrations, drawn for Tavern |
 | `tavern.pro` | top-level qmake project: the engine, the command line, the tests |
