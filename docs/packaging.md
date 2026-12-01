@@ -16,7 +16,7 @@ From a release, install the package file with pacman, which also brings in
 what it depends on:
 
 ```sh
-sudo pacman -U tavern-0.1.0-1-x86_64.pkg.tar.zst
+sudo pacman -U tavern-0.1.1-1-x86_64.pkg.tar.zst
 ```
 
 From a checkout, `bin/install` builds `tavern-<version>-1-x86_64.pkg.tar.zst`
@@ -62,9 +62,9 @@ fontconfig, freetype, ALSA), and FUSE to mount itself, or
 
 ```sh
 sha256sum -c --ignore-missing SHA256SUMS       # optional: the file is the one released
-chmod +x Tavern-0.1.0-x86_64.AppImage
-./Tavern-0.1.0-x86_64.AppImage                 # the window
-./Tavern-0.1.0-x86_64.AppImage status          # any command, without a display
+chmod +x Tavern-0.1.1-x86_64.AppImage
+./Tavern-0.1.1-x86_64.AppImage                 # the window
+./Tavern-0.1.1-x86_64.AppImage status          # any command, without a display
 ```
 
 On its first run the window offers **Install Tavern on this computer**
@@ -134,8 +134,8 @@ all read it there. What changed in each release is in
 ```sh
 bin/readme-screenshots --online  # first: the README's pictures as the window is now; --online also
                                  # refreshes the login step's picture from Battle.net's real page
-bin/release 0.1.0 --dry-run      # try it: build every release file from HEAD into build/release/0.1.0
-bin/release 0.1.0                # on a clean tree: check, build, and print the git commands that publish it
+bin/release 0.1.1 --dry-run      # try it: build every release file from HEAD into build/release/0.1.1
+bin/release 0.1.1                # on a clean tree: check, build, and print the git commands that publish it
 packaging/ci/try-gate            # run the check workflow's gate here, in a fresh Arch system
 ```
 
@@ -168,7 +168,7 @@ are ready if that changes: `tavern` (the latest release) and `tavern-git`
 ```sh
 packaging/aur/generate           # write the AUR recipes (bin/check's aur stage checks them)
 packaging/aur/clean-build        # build both in a clean Arch system and run namcap, no root needed
-packaging/aur/archive-sum 0.1.0  # after a tag is published: the SHA-256 of GitHub's source archive
+packaging/aur/archive-sum 0.1.1  # after a tag is published: the SHA-256 of GitHub's source archive
 ```
 
 The `tavern` recipe builds from GitHub's "Source code (tar.gz)" of the tag;

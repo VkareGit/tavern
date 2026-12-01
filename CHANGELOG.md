@@ -9,6 +9,14 @@ cannot be made before its section exists.
 
 ## Unreleased
 
+## 0.1.1 - 2026-12-01
+
+### Fixed
+
+- Hearthstone 37.2, released on 2026-12-01, could not be installed or
+  updated: Tavern said "This game version is not supported yet". The
+  stand-ins for the game's macOS-only libraries now cover that version.
+
 ## 0.1.0 - 2026-11-30
 
 The first release.

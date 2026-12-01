@@ -1,7 +1,7 @@
 {
  "assemblies_read": 127,
  "errors": [],
- "import_count": 747,
+ "import_count": 748,
  "imports": [
   {
    "assembly": "AppsFlyer.dll",
@@ -10386,6 +10386,50 @@
     "return": {
      "kind": "primitive",
      "type": "int"
+    }
+   }
+  },
+  {
+   "assembly": "Blizzard.T5.NativeApis.dll",
+   "entry_point": "T5_RequestAgeSignals",
+   "flags": {
+    "callconv": "Winapi",
+    "charset": "NotSpec",
+    "no_mangle": false,
+    "set_last_error": false
+   },
+   "module": "NativeApiMac",
+   "signature": {
+    "params": [
+     {
+      "kind": "primitive",
+      "name": "requestId",
+      "type": "long"
+     },
+     {
+      "kind": "primitive",
+      "name": "firstAgeGate",
+      "type": "int"
+     },
+     {
+      "kind": "primitive",
+      "name": "secondAgeGate",
+      "type": "int"
+     },
+     {
+      "kind": "primitive",
+      "name": "thirdAgeGate",
+      "type": "int"
+     },
+     {
+      "kind": "class",
+      "name": "callback",
+      "type": "Blizzard.T5.NativeApis.NativeAgeSignalCallbacksApple/OnAgeSignals"
+     }
+    ],
+    "return": {
+     "kind": "primitive",
+     "type": "void"
     }
    }
   },
@@ -20969,7 +21013,8 @@
     "T5_GetDiskSpaceAvailableBytes",
     "T5_GetDiskSpaceUsedBytes",
     "T5_GetSystemMemoryAvailableBytes",
-    "T5_Initialize"
+    "T5_Initialize",
+    "T5_RequestAgeSignals"
    ]
   },
   "OSXWindowManagement": {
@@ -22493,6 +22538,28 @@
      "marshal": {
       "native": "FunctionPtr"
      },
+     "name": "onFilePlan",
+     "type": "Tact.BuildUpdateFilePlanFunc"
+    },
+    {
+     "name": "onFilePlanUserData",
+     "type": "IntPtr"
+    },
+    {
+     "marshal": {
+      "native": "FunctionPtr"
+     },
+     "name": "onUsableFiles",
+     "type": "Tact.BuildUpdateUsableFilesFunc"
+    },
+    {
+     "name": "onUsableFilesUserData",
+     "type": "IntPtr"
+    },
+    {
+     "marshal": {
+      "native": "FunctionPtr"
+     },
      "name": "onLooseFileDelete",
      "type": "Tact.BuildUpdateLooseFileDeleteFunc"
     },
@@ -22630,6 +22697,10 @@
     },
     {
      "name": "maxActiveDownloads",
+     "type": "uint"
+    },
+    {
+     "name": "buildUpdateUsableFileStatusIntervalMs",
      "type": "uint"
     },
     {
