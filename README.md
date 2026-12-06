@@ -40,7 +40,7 @@ instead, install it, start Tavern from your app launcher and go on with
 step 3:
 
 ```sh
-sudo pacman -U tavern-0.1.3-1-x86_64.pkg.tar.zst
+sudo pacman -U tavern-0.1.4-1-x86_64.pkg.tar.zst
 ```
 
 **2. Run it, and install Tavern.** In your file manager, open the file's
@@ -49,8 +49,8 @@ double-click it. Or in a terminal:
 
 ```sh
 cd ~/Downloads
-chmod +x Tavern-0.1.3-x86_64.AppImage
-./Tavern-0.1.3-x86_64.AppImage
+chmod +x Tavern-0.1.4-x86_64.AppImage
+./Tavern-0.1.4-x86_64.AppImage
 ```
 
 Press **Install Tavern on this computer**: Tavern joins your applications

@@ -9,6 +9,8 @@ cannot be made before its section exists.
 
 ## Unreleased
 
+## 0.1.4 - 2026-12-06
+
 ### Added
 
 - **Check for Tavern updates** in Settings, About asks right away whether
