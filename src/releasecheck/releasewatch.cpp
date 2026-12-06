@@ -12,6 +12,7 @@
 #include <QLoggingCategory>
 
 #include <algorithm>
+#include <utility>
 
 Q_LOGGING_CATEGORY(lcRelease, "tavern.releasecheck")
 
@@ -84,6 +85,57 @@ Result<LatestRelease> checkNow(const CheckSettings &settings)
     return readOutcome(net::fetch(downloader, latestReleaseRequest(settings.project)), settings.project);
 }
 
+namespace {
+
+// When the record's last check ended, by hand or daily.
+QDateTime lastEnd(const CheckRecord &record)
+{
+    if (!record.lastHandFailure.isValid())
+        return record.lastAttempt;
+    if (!record.lastAttempt.isValid())
+        return record.lastHandFailure;
+    return std::max(record.lastAttempt, record.lastHandFailure);
+}
+
+void logAnswer(const Result<LatestRelease> &answer, const char *who)
+{
+    if (!answer)
+        qCInfo(lcRelease).noquote() << who << "check failed:" << answer.error().message;
+    else if (answer->version)
+        qCInfo(lcRelease).noquote() << who << "check: the latest release is" << answer->version->text();
+    else
+        qCInfo(lcRelease).noquote() << who << "check: no release offered:" << answer->notOffered;
+}
+
+} // namespace
+
+HandAnswer checkByHandNow(const HandCheckOptions &options)
+{
+    const QString path = options.recordPath.isEmpty() ? defaultRecordPath() : options.recordPath;
+    const QDateTime now = (options.now.isValid() ? options.now : QDateTime::currentDateTimeUtc()).toUTC();
+    QString why;
+    const CheckRecord record = loadCheckRecord(path, &why);
+    if (!why.isEmpty())
+        qCInfo(lcRelease).noquote() << "checking without the last check's record:" << why;
+    if (auto recent = recentHandAnswer(record, options.running, now))
+        return *recent;
+    const auto answer = checkNow(options.check);
+    logAnswer(answer, "the hand");
+    HandAnswer hand;
+    CheckRecord next;
+    if (answer) {
+        hand = handAnswerFor(*answer, options.running);
+        next = afterHandAnswer(record, *answer, options.running, now);
+    } else {
+        hand.detail = answer.error().message;
+        next = afterHandFailure(record, now);
+    }
+    const QString error = saveCheckRecord(path, next);
+    if (!error.isEmpty())
+        qCInfo(lcRelease).noquote() << "the check's record was not saved:" << error;
+    return hand;
+}
+
 ReleaseWatch::ReleaseWatch(Options options, QObject *parent) : QObject(parent), m_options(std::move(options))
 {
     if (m_options.recordPath.isEmpty())
@@ -124,9 +176,13 @@ void ReleaseWatch::setEnabled(bool enabled)
         return;
     m_enabled = enabled;
     if (!enabled && m_downloader) {
-        // Dropped unanswered; the record stays as it was.
-        delete m_downloader;
-        m_downloader = nullptr;
+        // Dropped unanswered, the record staying as it was; unless a check
+        // by hand waits for it, which is not the switch's.
+        m_daily = false;
+        if (!m_byHand) {
+            delete m_downloader;
+            m_downloader = nullptr;
+        }
     }
     schedule();
 }
@@ -186,35 +242,93 @@ void ReleaseWatch::onTimer()
 
 void ReleaseWatch::begin()
 {
-    const CheckSettings &settings = m_options.check;
     ++m_started;
-    if (!apiBaseAllowed(settings.apiBase)) {
-        qCInfo(lcRelease).noquote() << "not asking" << settings.apiBase.toString() << "(not https)";
+    if (!send()) {
         commit(afterFailure(m_record, now()));
         emit checkFinished(false);
         return;
     }
+    m_daily = true;
+}
+
+bool ReleaseWatch::send()
+{
+    const CheckSettings &settings = m_options.check;
+    if (!apiBaseAllowed(settings.apiBase)) {
+        qCInfo(lcRelease).noquote() << "not asking" << settings.apiBase.toString() << "(not https)";
+        return false;
+    }
     m_downloader = new net::Downloader({settings.apiBase}, settings.network, this);
     connect(m_downloader, &net::Downloader::finished, this, [this](net::RequestId, const net::Outcome &outcome) { finish(outcome); });
     m_downloader->enqueue(latestReleaseRequest(settings.project));
+    return true;
+}
+
+// Another Tavern (`tavern self-check`, a second window) may have checked
+// since the record was read; its answer counts when it is the later one.
+void ReleaseWatch::loadLaterRecord()
+{
+    const CheckRecord onDisk = loadCheckRecord(m_options.recordPath);
+    const QDateTime diskEnd = lastEnd(onDisk);
+    const QDateTime ownEnd = lastEnd(m_record);
+    if (diskEnd.isValid() && (!ownEnd.isValid() || diskEnd > ownEnd)) {
+        m_record = onDisk;
+        updateOffered();
+    }
+}
+
+std::optional<HandAnswer> ReleaseWatch::checkByHand()
+{
+    if (m_byHand)
+        return std::nullopt;
+    if (m_downloader) {
+        // The daily check's request is under way: its answer is the one.
+        m_byHand = true;
+        return std::nullopt;
+    }
+    loadLaterRecord();
+    if (auto recent = recentHandAnswer(m_record, m_options.running, now())) {
+        qCInfo(lcRelease).noquote() << "checked less than a minute ago: the same answer, nothing asked";
+        return recent;
+    }
+    ++m_started;
+    m_timer.stop();
+    if (!send()) {
+        commit(afterHandFailure(m_record, now()));
+        emit checkFinished(false);
+        HandAnswer failed;
+        failed.detail = QStringLiteral("'%1' is not an https address").arg(m_options.check.apiBase.toString().left(200));
+        return failed;
+    }
+    m_byHand = true;
+    return std::nullopt;
 }
 
 void ReleaseWatch::finish(const net::Outcome &outcome)
 {
     m_downloader->deleteLater();
     m_downloader = nullptr;
+    const bool daily = std::exchange(m_daily, false);
+    const bool byHand = std::exchange(m_byHand, false);
     const auto answer = readOutcome(outcome, m_options.check.project);
+    logAnswer(answer, byHand ? "the hand" : "the daily");
     if (answer) {
-        if (answer->version)
-            qCInfo(lcRelease).noquote() << "the latest release is" << answer->version->text();
-        else
-            qCInfo(lcRelease).noquote() << "no release offered:" << answer->notOffered;
-        commit(afterAnswer(m_record, *answer, now()));
+        commit(byHand ? afterHandAnswer(m_record, *answer, m_options.running, now()) : afterAnswer(m_record, *answer, now()));
     } else {
-        qCInfo(lcRelease).noquote() << "the check failed, the next one waits longer:" << answer.error().message;
-        commit(afterFailure(m_record, now()));
+        // A daily failure makes the next daily check wait longer; one by
+        // hand alone does not.
+        CheckRecord record = daily ? afterFailure(m_record, now()) : m_record;
+        commit(byHand ? afterHandFailure(record, now()) : record);
     }
     emit checkFinished(answer.ok());
+    if (byHand) {
+        HandAnswer hand;
+        if (answer)
+            hand = handAnswerFor(*answer, m_options.running);
+        else
+            hand.detail = answer.error().message;
+        emit handCheckFinished(hand);
+    }
 }
 
 void ReleaseWatch::commit(const CheckRecord &record)

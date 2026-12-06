@@ -27,6 +27,8 @@
 #include <QTest>
 #include <QTimeZone>
 
+#include <tuple>
+
 using namespace tavern;
 using namespace tavern::releasecheck;
 using tavern::test::Script;
@@ -783,6 +785,300 @@ private slots:
         process.start(QStringLiteral(TAVERN_BINARY), {"version", "--check", "--api-url", "http://api.github.com"});
         QVERIFY(process.waitForFinished(10000));
         QCOMPARE(process.exitCode(), 1);
+    }
+
+    // ---- the check by hand ("Check for Tavern updates", `tavern self-check`)
+
+    void aFailureByHandIsRecordedApart()
+    {
+        CheckRecord record;
+        record.lastAttempt = QDateTime(QDate(2026, 11, 30), QTime(12, 0), QTimeZone::UTC);
+        record.latest = ReleaseVersion{0, 2, 0};
+        record.lastHandFailure = record.lastAttempt.addSecs(300);
+        const QByteArray bytes = serializeCheckRecord(record);
+        QVERIFY(bytes.contains("\"lastHandFailure\": \"2026-11-30T12:05:00Z\""));
+        QCOMPARE(*parseCheckRecord(bytes), record);
+        // A record of an earlier Tavern, without the field, still reads.
+        QVERIFY(!parseCheckRecord(R"({"format": 1, "failures": 0})")->lastHandFailure.isValid());
+        QVERIFY(!parseCheckRecord(R"({"format": 1, "lastHandFailure": "yesterday"})").ok());
+    }
+
+    void theLastAnswerIsGivenAgainForAMinute()
+    {
+        const ReleaseVersion running{0, 1, 0};
+        const QDateTime now(QDate(2026, 11, 30), QTime(12, 0), QTimeZone::UTC);
+        CheckRecord record;
+        QVERIFY(!recentHandAnswer(record, running, now));
+        // A good answer 59 seconds ago is given again; at 60 it is not.
+        record.lastAttempt = now.addSecs(-59);
+        record.latest = ReleaseVersion{0, 2, 0};
+        auto again = recentHandAnswer(record, running, now);
+        QVERIFY(again && again->reused);
+        QCOMPARE(again->kind, HandAnswer::Kind::Newer);
+        QCOMPARE(again->latest, record.latest);
+        record.lastAttempt = now.addSecs(-60);
+        QVERIFY(!recentHandAnswer(record, running, now));
+        // This version: the newest.
+        record.lastAttempt = now.addSecs(-10);
+        record.latest = running;
+        QCOMPARE(recentHandAnswer(record, running, now)->kind, HandAnswer::Kind::Newest);
+        // A daily check that failed.
+        record.failures = 1;
+        QCOMPARE(recentHandAnswer(record, running, now)->kind, HandAnswer::Kind::Failed);
+        // A failure by hand after the good answer.
+        record.failures = 0;
+        record.lastHandFailure = now.addSecs(-5);
+        QCOMPARE(recentHandAnswer(record, running, now)->kind, HandAnswer::Kind::Failed);
+        // A time after now (the clock was set back) never counts.
+        record = CheckRecord{};
+        record.lastAttempt = now.addSecs(30);
+        QVERIFY(!recentHandAnswer(record, running, now));
+    }
+
+    void byHandItAsksAlsoWhenSwitchedOff()
+    {
+        Watched w;
+        w.server.route(latestPath, Script{200, answer(QStringLiteral("v0.2.0"))});
+        w.watch->setEnabled(false);
+        QSignalSpy hand(w.watch.get(), &ReleaseWatch::handCheckFinished);
+        w.watch->start();
+        // Also before start() it would ask; the switch is not touched.
+        QVERIFY(!w.watch->checkByHand());
+        QVERIFY(w.watch->checkingByHand());
+        QVERIFY(QTest::qWaitFor([&] { return hand.count() == 1; }, 5000));
+        const auto found = hand.at(0).at(0).value<HandAnswer>();
+        QCOMPARE(found.kind, HandAnswer::Kind::Newer);
+        QCOMPARE(found.latest, (std::optional<ReleaseVersion>(ReleaseVersion{0, 2, 0})));
+        QVERIFY(!found.reused);
+        QCOMPARE(w.watch->offered()->text(), QStringLiteral("0.2.0"));
+        QCOMPARE(w.onDisk().lastAttempt, w.now);
+        // Still switched off: nothing is asked on the days after.
+        w.now = w.now.addDays(3);
+        QTest::qWait(150);
+        QCOMPARE(w.server.hitCount(latestPath), 1);
+    }
+
+    void quickPressesSendOneRequest()
+    {
+        Watched w;
+        Script slow{200, answer(QStringLiteral("v0.2.0"))};
+        slow.headerDelayMs = 300;
+        w.server.route(latestPath, slow);
+        w.watch->setEnabled(false);
+        QSignalSpy hand(w.watch.get(), &ReleaseWatch::handCheckFinished);
+        w.watch->start();
+        // Pressed five times while the answer is on its way.
+        for (int press = 0; press < 5; ++press)
+            QVERIFY(!w.watch->checkByHand());
+        QVERIFY(QTest::qWaitFor([&] { return hand.count() == 1; }, 5000));
+        QTest::qWait(100);
+        QCOMPARE(hand.count(), 1);
+        QCOMPARE(w.server.hitCount(latestPath), 1);
+        // Pressed again within the minute: the same answer at once.
+        const QDateTime answeredAt = w.now;
+        for (const int seconds : {0, 30, 59}) {
+            w.now = answeredAt.addSecs(seconds);
+            const auto again = w.watch->checkByHand();
+            QVERIFY(again && again->reused);
+            QCOMPARE(again->kind, HandAnswer::Kind::Newer);
+        }
+        QCOMPARE(w.server.hitCount(latestPath), 1);
+        QCOMPARE(w.watch->checksStarted(), 1);
+        // A minute after the answer: asked again.
+        w.now = answeredAt.addSecs(60);
+        QVERIFY(!w.watch->checkByHand());
+        QVERIFY(QTest::qWaitFor([&] { return hand.count() == 2; }, 5000));
+        QCOMPARE(w.server.hitCount(latestPath), 2);
+    }
+
+    void aGoodAnswerByHandIsTheDaysCheck()
+    {
+        Watched w;
+        w.server.route(latestPath, Script{200, answer(QStringLiteral("v0.2.0"))});
+        // Checked by the schedule two days ago; due now, but the switch is
+        // off until after the check by hand.
+        CheckRecord earlier;
+        earlier.lastAttempt = w.now.addDays(-2);
+        QCOMPARE(saveCheckRecord(w.state.filePath("tavern/release-check.json"), earlier), QString());
+        w.make();
+        w.watch->setEnabled(false);
+        QSignalSpy hand(w.watch.get(), &ReleaseWatch::handCheckFinished);
+        QSignalSpy finished(w.watch.get(), &ReleaseWatch::checkFinished);
+        w.watch->start();
+        QVERIFY(!w.watch->checkByHand());
+        QVERIFY(QTest::qWaitFor([&] { return hand.count() == 1; }, 5000));
+        w.watch->setEnabled(true);
+        QCOMPARE(w.watch->nextCheck(), w.now.addDays(1));
+        w.now = w.now.addSecs(23 * 3600);
+        QTest::qWait(150);
+        QCOMPARE(w.server.hitCount(latestPath), 1);
+        // The daily check works as before.
+        w.now = w.now.addSecs(3600);
+        QVERIFY(w.finished(finished, 2));
+        QCOMPARE(w.server.hitCount(latestPath), 2);
+    }
+
+    void aFailureByHandLeavesTheDailyCheckAlone()
+    {
+        Watched w;
+        w.server.route(latestPath, Script{503, "busy"});
+        CheckRecord earlier;
+        earlier.lastAttempt = w.now.addSecs(-3600);
+        earlier.latest = ReleaseVersion{0, 2, 0};
+        QCOMPARE(saveCheckRecord(w.state.filePath("tavern/release-check.json"), earlier), QString());
+        w.make();
+        QSignalSpy hand(w.watch.get(), &ReleaseWatch::handCheckFinished);
+        w.watch->start();
+        const QDateTime due = w.watch->nextCheck();
+        QVERIFY(!w.watch->checkByHand());
+        QVERIFY(QTest::qWaitFor([&] { return hand.count() == 1; }, 5000));
+        const auto failed = hand.at(0).at(0).value<HandAnswer>();
+        QCOMPARE(failed.kind, HandAnswer::Kind::Failed);
+        QVERIFY(!failed.detail.isEmpty());
+        // The daily schedule, its failures and what is offered stay.
+        QCOMPARE(w.onDisk().failures, 0);
+        QCOMPARE(w.onDisk().lastAttempt, earlier.lastAttempt);
+        QCOMPARE(w.onDisk().lastHandFailure, w.now);
+        QCOMPARE(w.watch->nextCheck(), due);
+        QCOMPARE(w.watch->offered()->text(), QStringLiteral("0.2.0"));
+        // Within the minute: the failure again, nothing asked.
+        const int asked = w.server.hitCount(latestPath);
+        w.now = w.now.addSecs(20);
+        const auto again = w.watch->checkByHand();
+        QVERIFY(again && again->reused);
+        QCOMPARE(again->kind, HandAnswer::Kind::Failed);
+        QCOMPARE(w.server.hitCount(latestPath), asked);
+    }
+
+    void byHandNotNowIsForgotten()
+    {
+        Watched w;
+        w.server.route(latestPath, Script{200, answer(QStringLiteral("v0.2.0"))});
+        CheckRecord earlier;
+        earlier.lastAttempt = w.now.addSecs(-3600);
+        earlier.latest = ReleaseVersion{0, 2, 0};
+        earlier.dismissed = ReleaseVersion{0, 2, 0};
+        QCOMPARE(saveCheckRecord(w.state.filePath("tavern/release-check.json"), earlier), QString());
+        w.make();
+        QSignalSpy hand(w.watch.get(), &ReleaseWatch::handCheckFinished);
+        w.watch->start();
+        QVERIFY(!w.watch->offered());
+        QVERIFY(!w.watch->checkByHand());
+        QVERIFY(QTest::qWaitFor([&] { return hand.count() == 1; }, 5000));
+        QCOMPARE(w.watch->offered()->text(), QStringLiteral("0.2.0"));
+        QVERIFY(!w.onDisk().dismissed);
+    }
+
+    void aPressDuringTheDailyRequestWaitsForIt()
+    {
+        Watched w;
+        Script slow{200, answer(QStringLiteral("v0.2.0"))};
+        slow.headerDelayMs = 300;
+        w.server.route(latestPath, slow);
+        QSignalSpy hand(w.watch.get(), &ReleaseWatch::handCheckFinished);
+        QSignalSpy finished(w.watch.get(), &ReleaseWatch::checkFinished);
+        w.watch->start();
+        QVERIFY(QTest::qWaitFor([&] { return w.watch->checking(); }, 5000));
+        QVERIFY(!w.watch->checkByHand());
+        // Switching off now does not drop the request the press waits for.
+        w.watch->setEnabled(false);
+        QVERIFY(QTest::qWaitFor([&] { return hand.count() == 1; }, 5000));
+        QCOMPARE(finished.count(), 1);
+        QCOMPARE(w.server.hitCount(latestPath), 1);
+        QCOMPARE(hand.at(0).at(0).value<HandAnswer>().kind, HandAnswer::Kind::Newer);
+    }
+
+    // `tavern self-check` keeps the same rules, in the same record.
+    void theSelfCheckCommandAsksAtMostOnceAMinute()
+    {
+        TestServer server;
+        QVERIFY(server.listen());
+        const auto v = *parseVersion(QString::fromLatin1(tavern::version));
+        const ReleaseVersion next{v.major, v.minor + 1, 0};
+        server.route(latestPath, Script{200, answer(next.tag())});
+        QTemporaryDir home;
+        const auto run = [&](QStringList arguments) {
+            QProcess process;
+            process.setProcessEnvironment(throwawayHome(home));
+            process.start(QStringLiteral(TAVERN_BINARY), QStringList{"self-check", "--api-url", server.base().toString()} + arguments);
+            const bool ended = process.waitForStarted(10000)
+                            // The server answers from this thread, so the
+                            // wait spins its loop.
+                            && QTest::qWaitFor([&] { return process.state() == QProcess::NotRunning; }, 60000);
+            return std::tuple{ended ? process.exitCode() : -1, QString::fromUtf8(process.readAllStandardOutput()),
+                              QString::fromUtf8(process.readAllStandardError())};
+        };
+        auto [exit, out, err] = run({"--json"});
+        QCOMPARE(exit, 3);
+        QJsonObject result = QJsonDocument::fromJson(out.toUtf8()).object();
+        QCOMPARE(result.value("version").toString(), QString::fromLatin1(tavern::version));
+        QCOMPARE(result.value("newer").toBool(), true);
+        QCOMPARE(result.value("latest").toString(), next.text());
+        QCOMPARE(result.value("page").toString(), builtInProject().page.toString() + "/releases/tag/" + next.tag());
+        QCOMPARE(result.value("asked").toBool(), true);
+        QCOMPARE(server.hitCount(latestPath), 1);
+        // Remembered where the window keeps it.
+        const CheckRecord record = loadCheckRecord(home.filePath("state/tavern/release-check.json"));
+        QCOMPARE(record.latest, (std::optional<ReleaseVersion>(next)));
+        QVERIFY(record.lastAttempt.isValid());
+
+        // Again at once: the same answer, nothing asked.
+        std::tie(exit, out, err) = run({"--json"});
+        QCOMPARE(exit, 3);
+        result = QJsonDocument::fromJson(out.toUtf8()).object();
+        QCOMPARE(result.value("asked").toBool(), false);
+        QCOMPARE(result.value("latest").toString(), next.text());
+        std::tie(exit, out, err) = run({});
+        QCOMPARE(exit, 3);
+        QCOMPARE(out, QStringLiteral("Tavern %1 is out: %2/releases/tag/%3\n(the answer of the check less than a minute ago; nothing was asked)\n")
+                          .arg(next.text(), builtInProject().page.toString(), next.tag()));
+        QCOMPARE(server.hitCount(latestPath), 1);
+
+        // A minute later it asks again; a failure says so, and is given
+        // again within the minute without asking.
+        CheckRecord older = record;
+        older.lastAttempt = record.lastAttempt.addSecs(-61);
+        QCOMPARE(saveCheckRecord(home.filePath("state/tavern/release-check.json"), older), QString());
+        server.route(latestPath, Script{503, "busy"});
+        std::tie(exit, out, err) = run({"--json"});
+        QCOMPARE(exit, 1);
+        QJsonObject error = QJsonDocument::fromJson(err.toUtf8()).object();
+        QVERIFY(error.value("error").toString().startsWith("could not check for a newer Tavern"));
+        QVERIFY(error.value("error").toString().endsWith("try again later"));
+        QCOMPARE(error.value("kind").toString(), QStringLiteral("network"));
+        QCOMPARE(error.value("asked").toBool(), true);
+        const int asked = server.hitCount(latestPath);
+        QVERIFY(asked >= 2);
+        std::tie(exit, out, err) = run({"--json"});
+        QCOMPARE(exit, 1);
+        error = QJsonDocument::fromJson(err.toUtf8()).object();
+        QCOMPARE(error.value("asked").toBool(), false);
+        QCOMPARE(server.hitCount(latestPath), asked);
+        // The failure left the good answer and the daily schedule alone.
+        QCOMPARE(loadCheckRecord(home.filePath("state/tavern/release-check.json")).latest, (std::optional<ReleaseVersion>(next)));
+        QCOMPARE(loadCheckRecord(home.filePath("state/tavern/release-check.json")).failures, 0);
+    }
+
+    void theSelfCheckCommandSaysTheNewest()
+    {
+        TestServer server;
+        QVERIFY(server.listen());
+        server.route(latestPath, Script{200, answer(QStringLiteral("v") + QString::fromLatin1(tavern::version))});
+        QTemporaryDir home;
+        QProcess process;
+        process.setProcessEnvironment(throwawayHome(home));
+        process.start(QStringLiteral(TAVERN_BINARY), {"self-check", "--api-url", server.base().toString()});
+        QVERIFY(process.waitForStarted(10000));
+        QVERIFY(QTest::qWaitFor([&] { return process.state() == QProcess::NotRunning; }, 60000));
+        QCOMPARE(process.exitCode(), 0);
+        QCOMPARE(QString::fromUtf8(process.readAllStandardOutput()),
+                 QStringLiteral("tavern %1 is the newest version\n").arg(QString::fromLatin1(tavern::version)));
+        // Plain http to another machine is refused before anything is sent.
+        process.start(QStringLiteral(TAVERN_BINARY), {"self-check", "--api-url", "http://api.github.com", "--json"});
+        QVERIFY(process.waitForFinished(10000));
+        QCOMPARE(process.exitCode(), 1);
+        QCOMPARE(QJsonDocument::fromJson(process.readAllStandardError()).object().value("kind").toString(), QStringLiteral("usage"));
+        QCOMPARE(server.hitCount(latestPath), 1);
     }
 
     void aHostilePageFromTheServerIsNotOffered()

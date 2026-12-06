@@ -32,6 +32,20 @@ Result<std::optional<ReleaseVersion>> versionField(const QJsonObject &object, co
     return std::optional<ReleaseVersion>(version);
 }
 
+// A time; invalid when the field is missing. Only the form
+// serializeCheckRecord writes: ISO 8601 in UTC to the second, "Z" at the end.
+Result<QDateTime> timeField(const QJsonObject &object, const char *name)
+{
+    const QJsonValue value = object.value(QLatin1String(name));
+    if (value.isUndefined())
+        return QDateTime();
+    const QString text = value.toString();
+    const QDateTime time = QDateTime::fromString(text, Qt::ISODate).toUTC();
+    if (!value.isString() || !time.isValid() || time.toString(Qt::ISODate) != text)
+        return malformed(QStringLiteral("%1 is not a UTC time").arg(QLatin1String(name)));
+    return time;
+}
+
 } // namespace
 
 QString defaultRecordPath()
@@ -55,15 +69,10 @@ Result<CheckRecord> parseCheckRecord(QByteArrayView bytes)
         return malformed(QStringLiteral("not format 1"));
 
     CheckRecord record;
-    const QJsonValue attempt = object.value(QLatin1String("lastAttempt"));
-    if (!attempt.isUndefined()) {
-        // Only the form serializeCheckRecord writes: ISO 8601 in UTC to the
-        // second, "Z" at the end.
-        const QString text = attempt.toString();
-        record.lastAttempt = QDateTime::fromString(text, Qt::ISODate).toUTC();
-        if (!attempt.isString() || !record.lastAttempt.isValid() || record.lastAttempt.toString(Qt::ISODate) != text)
-            return malformed(QStringLiteral("lastAttempt is not a UTC time"));
-    }
+    auto attempt = timeField(object, "lastAttempt");
+    if (!attempt)
+        return attempt.error();
+    record.lastAttempt = *attempt;
     const QJsonValue failures = object.value(QLatin1String("failures"));
     if (!failures.isUndefined()) {
         const double count = failures.toDouble(-1);
@@ -79,6 +88,10 @@ Result<CheckRecord> parseCheckRecord(QByteArrayView bytes)
     if (!dismissed)
         return dismissed.error();
     record.dismissed = *dismissed;
+    auto handFailure = timeField(object, "lastHandFailure");
+    if (!handFailure)
+        return handFailure.error();
+    record.lastHandFailure = *handFailure;
     return record;
 }
 
@@ -92,6 +105,8 @@ QByteArray serializeCheckRecord(const CheckRecord &record)
         object.insert(QStringLiteral("latest"), record.latest->text());
     if (record.dismissed)
         object.insert(QStringLiteral("dismissed"), record.dismissed->text());
+    if (record.lastHandFailure.isValid())
+        object.insert(QStringLiteral("lastHandFailure"), record.lastHandFailure.toUTC().toString(Qt::ISODate));
     return QJsonDocument(object).toJson(QJsonDocument::Indented);
 }
 
@@ -160,6 +175,7 @@ CheckRecord afterAnswer(CheckRecord record, const LatestRelease &answer, const Q
     record.lastAttempt = now.toUTC();
     record.failures = 0;
     record.latest = answer.version;
+    record.lastHandFailure = QDateTime();
     return record;
 }
 
@@ -168,6 +184,53 @@ CheckRecord afterFailure(CheckRecord record, const QDateTime &now)
     record.lastAttempt = now.toUTC();
     record.failures = std::min(record.failures + 1, 1000);
     return record;
+}
+
+CheckRecord afterHandAnswer(CheckRecord record, const LatestRelease &answer, const ReleaseVersion &running, const QDateTime &now)
+{
+    record = afterAnswer(std::move(record), answer, now);
+    if (answer.version && *answer.version > running)
+        record.dismissed = std::nullopt;
+    return record;
+}
+
+CheckRecord afterHandFailure(CheckRecord record, const QDateTime &now)
+{
+    record.lastHandFailure = now.toUTC();
+    return record;
+}
+
+HandAnswer handAnswerFor(const LatestRelease &answer, const ReleaseVersion &running)
+{
+    HandAnswer hand;
+    hand.latest = answer.version;
+    hand.kind = answer.version && *answer.version > running ? HandAnswer::Kind::Newer : HandAnswer::Kind::Newest;
+    return hand;
+}
+
+std::optional<HandAnswer> recentHandAnswer(const CheckRecord &record, const ReleaseVersion &running, const QDateTime &now)
+{
+    const auto recent = [&now](const QDateTime &time) {
+        if (!time.isValid() || time > now)
+            return false;
+        return time.secsTo(now) < std::chrono::duration_cast<std::chrono::seconds>(handCheckReuse).count();
+    };
+    HandAnswer hand;
+    hand.reused = true;
+    // The later of the two ends is the last answer.
+    if (recent(record.lastHandFailure) && (!record.lastAttempt.isValid() || record.lastHandFailure >= record.lastAttempt)) {
+        hand.kind = HandAnswer::Kind::Failed;
+        return hand;
+    }
+    if (!recent(record.lastAttempt))
+        return std::nullopt;
+    if (record.failures > 0) {
+        hand.kind = HandAnswer::Kind::Failed;
+        return hand;
+    }
+    hand.latest = record.latest;
+    hand.kind = record.latest && *record.latest > running ? HandAnswer::Kind::Newer : HandAnswer::Kind::Newest;
+    return hand;
 }
 
 std::optional<ReleaseVersion> versionToOffer(const CheckRecord &record, const ReleaseVersion &running)

@@ -2,7 +2,11 @@
 #pragma once
 
 // Asking whether a newer Tavern is out, once on request (`tavern version
-// --check`) or now and then for the window (ReleaseWatch).
+// --check`), now and then for the window (ReleaseWatch), or by hand: the
+// window's "Check for Tavern updates" (ReleaseWatch::checkByHand) and
+// `tavern self-check` (checkByHandNow), under the same rules
+// (checkrecord.h: a good answer counts as the day's check, and within a
+// minute of the last check its answer is given again without asking).
 //
 // The request is one GET of the latest release (tavernrelease.h) through
 // the download layer (src/net: timeouts, a size cap, no redirect from https
@@ -66,6 +70,21 @@ Result<LatestRelease> readOutcome(const net::Outcome &outcome, const ProjectAddr
 // One check, waiting for its answer (a QCoreApplication must exist).
 Result<LatestRelease> checkNow(const CheckSettings &settings);
 
+struct HandCheckOptions {
+    CheckSettings check;
+    // Empty: defaultRecordPath().
+    QString recordPath;
+    ReleaseVersion running = runningVersion();
+    // Invalid: the wall clock.
+    QDateTime now;
+};
+
+// One check by hand, waiting for its answer (a QCoreApplication must
+// exist): the last answer again when the last check ended less than
+// handCheckReuse ago, else a request; the record is read and written as
+// the window's would be (checkrecord.h).
+HandAnswer checkByHandNow(const HandCheckOptions &options);
+
 class ReleaseWatch : public QObject {
     Q_OBJECT
 
@@ -103,6 +122,15 @@ public:
     QUrl offeredPage() const;
     // "Not now": the offered version is not offered again; a newer one is.
     void dismiss();
+    // A check asked for by hand: also while switched off, before start()
+    // and while the window is busy. The answer at once when the last check
+    // ended less than handCheckReuse ago (nothing is sent) or the address
+    // is refused; otherwise nothing, and handCheckFinished() follows. A
+    // second call while one runs, or while the daily check's request is
+    // under way, sends nothing more: that request's answer is the one given.
+    std::optional<HandAnswer> checkByHand();
+    // Whether a check by hand waits for its answer.
+    bool checkingByHand() const { return m_byHand; }
 
     const CheckRecord &record() const { return m_record; }
     QString recordPath() const { return m_options.recordPath; }
@@ -116,12 +144,18 @@ signals:
     void offeredChanged();
     // A check ended (well or not) and the record was written.
     void checkFinished(bool ok);
+    // A check by hand that waited for its request ended; follows
+    // checkFinished().
+    void handCheckFinished(const tavern::releasecheck::HandAnswer &answer);
 
 private:
     QDateTime now() const;
     void schedule();
     void onTimer();
     void begin();
+    // Sends the request; false when the address is refused.
+    bool send();
+    void loadLaterRecord();
     void finish(const net::Outcome &outcome);
     void commit(const CheckRecord &record);
     void updateOffered();
@@ -136,6 +170,10 @@ private:
     std::chrono::steady_clock::time_point m_startedAt{};
     bool m_running = false;
     bool m_enabled = true;
+    // Who waits for the request in flight: the schedule, a check by hand,
+    // or both.
+    bool m_daily = false;
+    bool m_byHand = false;
     int m_started = 0;
 };
 

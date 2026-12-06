@@ -891,6 +891,8 @@ void RealBackend::startReleaseWatch()
         setTavernRelease(true, offered ? offered->text() : QString(), m_releaseWatch->offeredPage());
     };
     connect(m_releaseWatch.get(), &releasecheck::ReleaseWatch::offeredChanged, this, show);
+    connect(m_releaseWatch.get(), &releasecheck::ReleaseWatch::handCheckFinished, this,
+            [this](const releasecheck::HandAnswer &answer) { showHandAnswer(answer); });
     connect(settings(), &Settings::changed, this, [this] { m_releaseWatch->setEnabled(settings()->tavernReleaseNotice()); });
     m_releaseWatch->start();
     show();
@@ -905,6 +907,34 @@ void RealBackend::tavernReleaseDismissed(const QString &)
 {
     if (m_releaseWatch)
         m_releaseWatch->dismiss();
+}
+
+// "Check for Tavern updates" (releasewatch.h checkByHand): the engine's
+// answer at once, or Checking until its request ends.
+void RealBackend::startTavernCheck()
+{
+    if (!m_releaseWatch)
+        return;
+    if (const auto answer = m_releaseWatch->checkByHand())
+        showHandAnswer(*answer);
+    else
+        setTavernCheck(TavernCheck::Asking);
+}
+
+void RealBackend::showHandAnswer(const releasecheck::HandAnswer &answer)
+{
+    using Kind = releasecheck::HandAnswer::Kind;
+    switch (answer.kind) {
+    case Kind::Newer:
+        setTavernCheck(TavernCheck::Newer, answer.latest ? answer.latest->text() : QString());
+        return;
+    case Kind::Newest:
+        setTavernCheck(TavernCheck::Newest);
+        return;
+    case Kind::Failed:
+        setTavernCheck(TavernCheck::Failed);
+        return;
+    }
 }
 
 void RealBackend::applyWhere(const Where &where)

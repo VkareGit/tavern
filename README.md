@@ -138,10 +138,11 @@ options, and a command to start the game through (for example `gamescope`).
 <!-- end picture:settings-folder -->
 
 <!-- picture:settings-this-tavern -->
-![The About section of Settings with numbered marks on the switch that looks for a newer Tavern and the button that removes Tavern from this computer](docs/screenshots/settings-this-tavern.png)
+![The About section of Settings with numbered marks on the switch that looks for a newer Tavern, the button that looks right away and the button that removes Tavern from this computer](docs/screenshots/settings-this-tavern.png)
 
 1. **Tell me when a new version of Tavern is out**: once a day, the AppImage asks GitHub whether there is one.
-2. **Remove Tavern from this computer…** asks whether to keep the game, then removes exactly what the install wrote.
+2. **Check for Tavern updates** asks right away, also with the switch off, and says in one sentence whether a new version is out.
+3. **Remove Tavern from this computer…** asks whether to keep the game, then removes exactly what the install wrote.
 <!-- end picture:settings-this-tavern -->
 
 ## Good to know
@@ -161,7 +162,8 @@ options, and a command to start the game through (for example `gamescope`).
 - Tavern talks to Blizzard's servers for the game and the login (and to
   Google or Apple if you sign in with them), to Unity's servers for the
   game's Linux player, and once a day to GitHub to see whether a newer
-  Tavern is out (and, when you press **Update Tavern**, to download it).
+  Tavern is out (also when you press **Check for Tavern updates**, and,
+  when you press **Update Tavern**, to download it).
   Nothing else is sent; see [docs/privacy.md](docs/privacy.md).
 
 ## Questions
@@ -186,7 +188,11 @@ GitHub release, checks it against the release's checksums, installs it
 and restarts in it; your game, login and settings stay as they are. The
 same in a terminal: `tavern self-update`. Run from a downloaded file you
 did not install, the new file is saved next to the old one and opens from
-there. On Arch, the window says when a new package is out: install it with
+there. To look right away, press **Check for Tavern updates** in
+Settings, About (in a terminal, `tavern self-check`): it says whether a
+new version is out, also when the daily check is off, and a new one shows
+with its **Update Tavern** button. On Arch, the window says when a new
+package is out, and its button opens the release page: install it with
 `sudo pacman -U`, as in step 1. Tavern 0.1.2 and older cannot update
 themselves yet: download the new AppImage and run it once, and it offers
 to update the installed Tavern.

@@ -64,13 +64,17 @@
 //            update ends that way (Done notes the call "restartTavern")
 //   "tavernRelease": {"checks": true, "newer": "0.2.0"}
 //            what the window knows of a newer Tavern: whether this one looks
-//            (false: an installed package) and the version to offer ("" or
+//            (false: a build of the sources) and the version to offer ("" or
 //            missing: none); each field not given at its default
+//   "tavernCheck": {"state": "Newer", "version": "0.2.0"}
+//            the check by hand ("Check for Tavern updates", backend.h
+//            tavernCheck): its state ({} or no "state": Idle) and, for
+//            Newer, the version that is out
 //
 // Installing or updating Tavern runs the handler "selfInstall", removing it
 // "selfRemove" (calls() then also lists "selfRemoveWithGame" when the game
 // goes too). Updating it to a newer release runs "tavernUpdate", its Cancel
-// "cancelTavernUpdate".
+// "cancelTavernUpdate". "Check for Tavern updates" runs "checkTavern".
 //
 // The folder's requests run the handlers "checkFolder", "chooseFolder",
 // "keepFound", "moveFolder", "cancelMove", "forgetMove", "findMissing" and
@@ -152,6 +156,7 @@ protected:
     void writeSettings(const SettingsValues &values) override;
     void openAddress(const QUrl &url) override;
     void tavernReleaseDismissed(const QString &version) override;
+    void startTavernCheck() override;
     void checkFolder(const QString &path, FolderState::Purpose purpose) override;
     void chooseFolder(const QString &path) override;
     void keepEarlierInstall() override;

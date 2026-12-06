@@ -14,6 +14,8 @@
 //   Log out            game::removeTokenFile
 //   first run, folder  locations::resolve, checkFolder, chooseFolder,
 //                      moveFolder        (tavern folder)
+//   Check for Tavern   releasecheck::ReleaseWatch::checkByHand
+//   updates                              (tavern self-check)
 //
 // Threads. The window's thread never waits on the network or the disk:
 //  - the engine thread runs one long job at a time (the status check, an
@@ -245,9 +247,11 @@ protected:
     void replaceMissingFolder(const QString &path) override;
     void openAddress(const QUrl &url) override;
     void tavernReleaseDismissed(const QString &version) override;
+    void startTavernCheck() override;
 
 private:
     void startReleaseWatch();
+    void showHandAnswer(const releasecheck::HandAnswer &answer);
     void startSelfInstall();
     void startSelfUpdate();
 

@@ -64,11 +64,12 @@
         {"number": 2, "items": ["moveFolderButton"], "side": "left", "text": "**Move…** puts it somewhere else, on the same disk or another one, without downloading the game again."}
       ] },
     { "file": "settings-this-tavern", "state": "settings-this-tavern-installed",
-      "alt": "The About section of Settings with numbered marks on the switch that looks for a newer Tavern and the button that removes Tavern from this computer",
+      "alt": "The About section of Settings with numbered marks on the switch that looks for a newer Tavern, the button that looks right away and the button that removes Tavern from this computer",
       "crop": {"left": 120, "right": 840, "around": ["thisTavernRow", "tavernReleaseRow"], "margin": 16},
       "callouts": [
         {"number": 1, "items": ["tavernReleaseSwitch"], "side": "left", "text": "**Tell me when a new version of Tavern is out**: once a day, the AppImage asks GitHub whether there is one."},
-        {"number": 2, "items": ["thisTavernRemove"], "side": "left", "text": "**Remove Tavern from this computer…** asks whether to keep the game, then removes exactly what the install wrote."}
+        {"number": 2, "items": ["tavernCheckButton"], "side": "left", "text": "**Check for Tavern updates** asks right away, also with the switch off, and says in one sentence whether a new version is out."},
+        {"number": 3, "items": ["thisTavernRemove"], "side": "left", "text": "**Remove Tavern from this computer…** asks whether to keep the game, then removes exactly what the install wrote."}
       ] }
   ]
 }

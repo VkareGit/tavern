@@ -9,6 +9,18 @@ cannot be made before its section exists.
 
 ## Unreleased
 
+### Added
+
+- **Check for Tavern updates** in Settings, About asks right away whether
+  a newer Tavern is out, also when the once-a-day check is switched off,
+  and says in one sentence what it found: a new version with its number,
+  that you have the newest Tavern, or that the check did not work. A new
+  version shows with the same notice and **Update Tavern** button as
+  before (on Arch, the button that opens the release page); nothing is
+  downloaded until you press it. The answer counts as the day's check, and
+  a second press within a minute shows it again without asking. The same
+  from a terminal: `tavern self-check`.
+
 ## 0.1.3 - 2026-12-01
 
 Updating to 0.1.3 itself is still done the old way: download the new

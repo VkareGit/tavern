@@ -18,7 +18,7 @@ const QStringList handlerNames{"start", "install", "verify", "cancelInstall", "l
                                "cancelLogIn", "logOut", "play", "stop", "checkFolder", "chooseFolder",
                                "keepFound", "moveFolder", "cancelMove",
                                "forgetMove", "findMissing", "replaceMissing", "selfInstall", "selfRemove",
-                               "tavernUpdate", "cancelTavernUpdate"};
+                               "tavernUpdate", "cancelTavernUpdate", "checkTavern"};
 
 const QStringList folderTextKeys{"current", "proposed", "candidate", "candidatePath", "real", "foundFolder", "foundVersion",
                                  "failure", "failureDetail", "movedNote", "pendingWaitingFor", "pendingLeftBehind", "pendingDetail",
@@ -281,6 +281,21 @@ QString FakeBackend::checkStep(const QJsonValue &value)
                     return QString("unknown field \"%1\" in tavernRelease").arg(r.key());
                 }
             }
+        } else if (key == "tavernCheck") {
+            if (!field.isObject())
+                return "\"tavernCheck\" is not an object";
+            const QJsonObject check = field.toObject();
+            for (auto c = check.begin(); c != check.end(); ++c) {
+                if (c.key() == "state") {
+                    if (!parseEnum<TavernCheck>(c.value(), nullptr))
+                        return "\"state\" in tavernCheck is not a state of the check";
+                } else if (c.key() == "version") {
+                    if (!c.value().isString() || (!c.value().toString().isEmpty() && !releasecheck::parseVersion(c.value().toString())))
+                        return "\"version\" in tavernCheck is not a version X.Y.Z";
+                } else {
+                    return QString("unknown field \"%1\" in tavernCheck").arg(c.key());
+                }
+            }
         } else if (key == "thisTavern") {
             if (const QString wrong = checkThisTavern(field); !wrong.isEmpty())
                 return wrong;
@@ -529,6 +544,11 @@ void FakeBackend::tavernReleaseDismissed(const QString &version)
     setTavernRelease(tavernReleaseChecks(), {}, {});
 }
 
+void FakeBackend::startTavernCheck()
+{
+    call("checkTavern");
+}
+
 void FakeBackend::checkFolder(const QString &, FolderState::Purpose) { call("checkFolder"); }
 void FakeBackend::chooseFolder(const QString &) { call("chooseFolder"); }
 void FakeBackend::keepEarlierInstall() { call("keepFound"); }
@@ -551,6 +571,13 @@ void FakeBackend::execute(const QJsonObject &step, Track *track)
         const auto version = releasecheck::parseVersion(release.value("newer").toString());
         setTavernRelease(release.value("checks").toBool(true), version ? version->text() : QString(),
                          version ? releasecheck::releasePage(releasecheck::builtInProject(), *version) : QUrl());
+    }
+    if (step.contains("tavernCheck")) {
+        const QJsonObject check = step.value("tavernCheck").toObject();
+        TavernCheck state = TavernCheck::Idle;
+        if (check.contains("state"))
+            parseEnum<TavernCheck>(check.value("state"), &state);
+        setTavernCheck(state, check.value("version").toString());
     }
     if (step.contains("thisTavern"))
         applyThisTavern(step.value("thisTavern").toObject());

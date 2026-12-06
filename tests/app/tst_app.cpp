@@ -2375,6 +2375,88 @@ private slots:
         QTRY_VERIFY(!fixture.shown("tavernUpdateRow"));
     }
 
+    // "Check for Tavern updates" in Settings > About, with the daily check
+    // switched off: the button waits while the check runs (a second press
+    // asks nothing), then one sentence says what was found; a newer
+    // version brings the same row and notice as the daily check, a
+    // package's button opens the release page, and the switch stays off.
+    void checkingForTavernUpdatesByHand()
+    {
+        Fixture fixture;
+        const QJsonObject ready{{"install", "Installed"}, {"login", "LoggedIn"}, {"installedVersion", "37.0.2.256589"},
+                                {"availableVersion", "37.0.2.256589"}};
+        QCOMPARE(fixture.backend.load(QJsonObject{
+                     {"checkTavern", QJsonArray{QJsonObject{{"tavernCheck", QJsonObject{{"state", "Asking"}}}},
+                                                QJsonObject{{"after", 400},
+                                                            {"tavernRelease", QJsonObject{{"newer", "0.2.0"}}},
+                                                            {"tavernCheck", QJsonObject{{"state", "Newer"}, {"version", "0.2.0"}}}}}}}),
+                 QString());
+        QCOMPARE(fixture.backend.apply({{"set", ready},
+                                        {"tavernRelease", QJsonObject{{"checks", true}}},
+                                        {"settings", QJsonObject{{"values", QJsonObject{{"tavernReleaseNotice", false}}}}}}),
+                 QString());
+        QVERIFY(fixture.load());
+        fixture.key(Qt::Key_Comma, Qt::ControlModifier);
+        QTRY_VERIFY(fixture.shown("settingsPage"));
+        reveal(fixture, "tavernCheckButton");
+        QVERIFY(fixture.shown("tavernCheckRow"));
+        QCOMPARE(fixture.item("tavernCheckRow")->property("label").toString(), QString("Is there a new version?"));
+        QCOMPARE(fixture.item("tavernCheckRow")->property("description").toString(),
+                 QString("Tavern asks GitHub right away, also when the daily check is off."));
+        QCOMPARE(fixture.text("tavernCheckButton"), QString("Check for Tavern updates"));
+        QVERIFY(fixture.item("tavernCheckButton")->isEnabled());
+        QVERIFY(!fixture.shown("tavernUpdateRow"));
+
+        // Reached by the keyboard like every button: focused and Space.
+        QVERIFY(fixture.item("tavernCheckButton")->property("activeFocusOnTab").toBool());
+        fixture.item("tavernCheckButton")->forceActiveFocus(Qt::TabFocusReason);
+        fixture.key(Qt::Key_Space);
+        QTRY_COMPARE(fixture.backend.calls(), QStringList{"checkTavern"});
+        QTRY_COMPARE(fixture.text("tavernCheckButton"), QString("Checking…"));
+        QVERIFY(!fixture.item("tavernCheckButton")->isEnabled());
+        QCOMPARE(fixture.item("tavernCheckRow")->property("label").toString(), QString("Looking for a new version…"));
+        QCOMPARE(fixture.item("tavernCheckRow")->property("description").toString(), QString());
+        // While it runs, more presses ask nothing.
+        fixture.backend.checkTavernNow();
+        fixture.click("tavernCheckButton");
+        QCOMPARE(fixture.backend.calls(), QStringList{"checkTavern"});
+
+        // A newer version: said with its number, and the row below offers
+        // it as the daily check's find would, with the switch still off.
+        QTRY_COMPARE(fixture.item("tavernCheckRow")->property("label").toString(), QString("A new version is out: Tavern 0.2.0."));
+        QVERIFY(fixture.item("tavernCheckButton")->isEnabled());
+        QCOMPARE(fixture.text("tavernCheckButton"), QString("Check for Tavern updates"));
+        QCOMPARE(fixture.backend.newerTavernVersion(), QString("0.2.0"));
+        QVERIFY(!fixture.settings().tavernReleaseNotice());
+        QVERIFY(fixture.backend.writtenSettings().isEmpty());
+        reveal(fixture, "tavernUpdateRow");
+        QVERIFY(fixture.shown("tavernUpdateRow"));
+        QCOMPARE(fixture.text("tavernReleaseSettingsGetButton"), QString("Get Tavern 0.2.0"));
+        // Nothing is fetched until that button is pressed; a package's
+        // opens the release page.
+        QVERIFY(fixture.backend.openedAddresses().isEmpty());
+        fixture.click("tavernReleaseSettingsGetButton");
+        QCOMPARE(fixture.backend.openedAddresses(),
+                 QList<QUrl>{QUrl(tavern::releasecheck::builtInProject().page.toString() + "/releases/tag/v0.2.0")});
+        QCOMPARE(fixture.backend.calls(), QStringList{"checkTavern"});
+
+        // The other answers, in one sentence each.
+        QCOMPARE(fixture.backend.apply({{"tavernCheck", QJsonObject{{"state", "Newest"}}}, {"tavernRelease", QJsonObject{{"newer", ""}}}}),
+                 QString());
+        QTRY_COMPARE(fixture.item("tavernCheckRow")->property("label").toString(), QString("You have the newest Tavern."));
+        QTRY_VERIFY(!fixture.shown("tavernUpdateRow"));
+        QCOMPARE(fixture.backend.apply({{"tavernCheck", QJsonObject{{"state", "Failed"}}}}), QString());
+        QTRY_COMPARE(fixture.item("tavernCheckRow")->property("label").toString(),
+                     QString("Tavern could not check for a new version. Try again later."));
+        QVERIFY(fixture.item("tavernCheckButton")->isEnabled());
+
+        // A Tavern built from the sources does not look: no button.
+        QCOMPARE(fixture.backend.apply({{"tavernRelease", QJsonObject{{"checks", false}}}}), QString());
+        QTRY_VERIFY(!fixture.shown("tavernCheckRow"));
+        fixture.backend.checkTavernNow();
+        QCOMPARE(fixture.backend.calls(), QStringList{"checkTavern"});
+    }
+
     void theClosedShopIsSaidOnceInTheSettings()
     {
         Fixture fixture;
@@ -2650,7 +2732,7 @@ private slots:
         QFETCH(bool, smallest);
         QFETCH(bool, save);
         const QJsonArray states = readJson(sourceRoot + "/tests/app/states.json").value("states").toArray();
-        QCOMPARE(states.size(), 95);
+        QCOMPARE(states.size(), 100);
 
         Fixture fixture(language, accent);
         QVERIFY(fixture.load());
@@ -2696,14 +2778,16 @@ private slots:
             // state says otherwise.
             // And no newer Tavern, in a Tavern that looks for one, unless
             // the state says otherwise.
-            // Tavern's own update idle unless the state says otherwise.
+            // Tavern's own update idle, and no check by hand asked, unless
+            // the state says otherwise.
             QJsonObject update = state.value("tavernUpdate").toObject();
             if (!update.contains("stage"))
                 update.insert("stage", "Idle");
             QJsonObject step{{"set", set}, {"folder", state.value("folder").toObject()},
                              {"tavernRelease", state.value("tavernRelease").toObject()},
                              {"thisTavern", state.value("thisTavern").toObject()},
-                             {"tavernUpdate", update}};
+                             {"tavernUpdate", update},
+                             {"tavernCheck", state.value("tavernCheck").toObject()}};
             if (state.contains("error"))
                 step.insert("error", state.value("error"));
             if (state.contains("settings"))

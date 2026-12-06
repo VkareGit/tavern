@@ -28,6 +28,7 @@ tavern logout               # remove the saved Battle.net login
 tavern store status         # what the download store holds (also prune, verify)
 tavern version              # Tavern's version
 tavern version --check      # whether a newer Tavern is out
+tavern self-check           # the same, as the window's Check for Tavern updates does (counts as its daily check)
 tavern self-update          # update Tavern to the newest release (what the window's Update Tavern does)
 tavern self-status          # how this Tavern is installed (package, installed from the AppImage, or a file)
 tavern self-install         # from an AppImage: install it on this computer, or update the installed copy
@@ -92,6 +93,7 @@ Some commands say more through their status:
 | --- | --- |
 | `tavern login --status` | 0 a login is saved and can be read for you, 3 none is saved, 4 something is there the game would not read for you |
 | `tavern version --check` | 0 this is the newest, 3 a newer one is out (its version and release page are printed), 1 the check failed |
+| `tavern self-check` | the same: 0 this is the newest, 3 a newer one is out (its version and release page are printed), 1 the check failed (`"kind"`: `network`, or `usage`) |
 | `tavern self-update` | 0 updated, or already the newest; 3 a newer one is out that this Tavern does not put in place itself (a system package: install the new package; a build of the sources: build it), with the release page printed; 1 failed or refused, nothing changed (`"kind"`: `busy`, `network`, `release`, `address`, `too-large`, `no-space`, `checksum`, `not-appimage`, `io`, `install`, `usage`); 130 stopped, nothing changed |
 | `tavern selftest` | 0 passed, 1 failed, 2 inconclusive |
 
@@ -110,6 +112,19 @@ dropped and tried again on another server, and a download that broke after
 its first 64 KiB goes on from the byte it reached instead of starting over.
 
 ## Updating Tavern itself
+
+`tavern self-check` asks GitHub whether a newer Tavern is out, as the
+window's **Check for Tavern updates** button in Settings, About does, and
+keeps the same rules: it asks whether or not the window's daily check is
+switched on; a good answer is written where the window keeps its daily
+check (`$XDG_STATE_HOME/tavern/release-check.json`), so the window does not
+ask again that day; and within a minute of the last check, by hand or
+daily, it prints that check's answer without asking again. A failure is
+not counted against the daily check. With `--json` it prints the `version`
+running, whether a `newer` one is out, the `latest` release and its `page`,
+and `asked`: false when the answer is the last check's. `version --check`
+asks every time and writes nothing. `--api-url` is a testing aid that
+points either at a local server instead of GitHub.
 
 `tavern self-update` does what the window's **Update Tavern** does
 ([packaging.md](packaging.md#the-appimage) has every step): it asks GitHub

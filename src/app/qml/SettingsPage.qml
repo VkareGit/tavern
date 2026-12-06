@@ -1055,6 +1055,43 @@ Item {
                         Accessible.name: qsTr("Tell me when a new version of Tavern is out")
                     }
                 }
+                // "Check for Tavern updates": asks right away, also with the
+                // switch above off, and says the answer in one sentence. A
+                // newer version then shows in the row below and in the
+                // notice on the main page, as when the daily check finds
+                // it; nothing is downloaded until its button is pressed. A
+                // second press within a minute gives the same answer
+                // without asking again (src/releasecheck).
+                SettingRow {
+                    id: tavernCheckRow
+                    objectName: "tavernCheckRow"
+                    readonly property bool checking: backend.tavernCheck === Backend.Asking
+                    visible: backend.tavernReleaseChecks
+                    label: {
+                        switch (backend.tavernCheck) {
+                        case Backend.Asking:
+                            return qsTr("Looking for a new version…")
+                        case Backend.Newer:
+                            return qsTr("A new version is out: Tavern %1.").arg(backend.tavernCheckVersion)
+                        case Backend.Newest:
+                            return qsTr("You have the newest Tavern.")
+                        case Backend.Failed:
+                            return qsTr("Tavern could not check for a new version. Try again later.")
+                        }
+                        return qsTr("Is there a new version?")
+                    }
+                    description: backend.tavernCheck === Backend.Idle
+                                 ? qsTr("Tavern asks GitHub right away, also when the daily check is off.") : ""
+                    ActionButton {
+                        objectName: "tavernCheckButton"
+                        enabled: !tavernCheckRow.checking
+                        text: tavernCheckRow.checking ? qsTr("Checking…") : qsTr("Check for Tavern updates")
+                        iconName: "update"
+                        Accessible.name: qsTr("Check for Tavern updates")
+                        Accessible.description: tavernCheckRow.label
+                        onClicked: backend.checkTavernNow()
+                    }
+                }
                 SettingRow {
                     objectName: "tavernReleasePackageRow"
                     visible: !backend.tavernReleaseChecks

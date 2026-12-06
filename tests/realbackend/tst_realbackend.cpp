@@ -30,6 +30,7 @@
 #include "tavernrelease.h"
 #include "tavernupdate.h"
 #include "updater.h"
+#include "version.h"
 #include "selfinstall.h"
 #include "testpackages.h"
 #include "testserver.h"
@@ -56,6 +57,7 @@
 #include <QRandomGenerator>
 #include <QSignalSpy>
 #include <QTemporaryDir>
+#include <QTimeZone>
 #include <QScopeGuard>
 #include <QtTest>
 
@@ -2031,6 +2033,87 @@ private slots:
         QVERIFY(backend->settings()->change(Settings::Field::TavernReleaseNotice, true).ok());
         QTRY_COMPARE_WITH_TIMEOUT(backend->newerTavernVersion(), QString("99.0.0"), 10000);
         QCOMPARE(world.server.hitCount(path), 1);
+        QTRY_VERIFY(backend->idle());
+    }
+
+    // "Check for Tavern updates" in the real window on the real engine, with
+    // the daily check switched off: the press asks the local server at
+    // once while the button waits, the answer offers the newer version and
+    // leaves the switch off, presses within the next minute send nothing,
+    // and the good answer counts as the day's check once the switch is on.
+    void checkingByHandAsksAtMostOnceAMinute()
+    {
+        World world;
+        const QByteArray path = "/" + releasecheck::latestReleasePath(releasecheck::builtInProject()).toLatin1();
+        Script slow{200, R"({"tag_name": "v99.0.0"})"};
+        slow.headerDelayMs = 800;
+        world.server.route(path, slow);
+        QDir().mkpath(QFileInfo(world.settingsPath()).absolutePath());
+        QFile settings(world.settingsPath());
+        QVERIFY(settings.open(QIODevice::WriteOnly));
+        settings.write(R"({"format": 1, "tavernReleaseNotice": false})");
+        settings.close();
+        QDateTime now(QDate(2026, 12, 6), QTime(12, 0), QTimeZone::UTC);
+        RealBackend::Options options = world.options();
+        options.releaseChecks = true;
+        options.releaseWatch.check.apiBase = world.server.base();
+        options.releaseWatch.recordPath = world.root.filePath(QStringLiteral("state/tavern/release-check.json"));
+        options.releaseWatch.startDelay = std::chrono::milliseconds(0);
+        options.releaseWatch.longestSleep = std::chrono::milliseconds(50);
+        options.releaseWatch.clock = [&now] { return now; };
+        auto backend = std::make_unique<RealBackend>(std::move(options));
+        backend->begin();
+        Window window;
+        QVERIFY(window.load(*backend));
+        QTRY_VERIFY(backend->releaseWatch());
+        QTRY_VERIFY(backend->tavernReleaseChecks());
+        QTest::qWait(300);
+        QCOMPARE(world.server.hitCount(path), 0);
+
+        QTest::keyClick(window.window, Qt::Key_Comma, Qt::ControlModifier);
+        QTRY_VERIFY(window.item("settingsPage") && window.item("settingsPage")->isVisible());
+        QQuickItem *button = window.item("tavernCheckButton");
+        QVERIFY(button && button->isVisible());
+        QVERIFY(QMetaObject::invokeMethod(window.item("settingsPage"), "reveal", Q_ARG(QVariant, QVariant::fromValue(button))));
+        QTest::qWait(500);
+        window.click("tavernCheckButton");
+        QTRY_COMPARE(backend->tavernCheck(), Backend::TavernCheck::Asking);
+        QVERIFY(!button->isEnabled());
+        QCOMPARE(window.text("tavernCheckButton"), QString("Checking…"));
+        // While it waits, presses send nothing more.
+        window.click("tavernCheckButton");
+        backend->checkTavernNow();
+        QTRY_COMPARE_WITH_TIMEOUT(backend->tavernCheck(), Backend::TavernCheck::Newer, 10000);
+        QCOMPARE(world.server.hitCount(path), 1);
+        QCOMPARE(backend->tavernCheckVersion(), QString("99.0.0"));
+        QCOMPARE(window.item("tavernCheckRow")->property("label").toString(), QString("A new version is out: Tavern 99.0.0."));
+        QVERIFY(button->isEnabled());
+        // Offered as the daily check's find would be, with the switch off.
+        QCOMPARE(backend->newerTavernVersion(), QString("99.0.0"));
+        QVERIFY(!backend->settings()->tavernReleaseNotice());
+
+        // Within the minute: the same answer, nothing asked.
+        now = now.addSecs(50);
+        window.click("tavernCheckButton");
+        QTest::qWait(300);
+        QCOMPARE(backend->tavernCheck(), Backend::TavernCheck::Newer);
+        QCOMPARE(world.server.hitCount(path), 1);
+        // After it, asked again: now this Tavern is the newest.
+        world.server.route(path, Script{200, QByteArray("{\"tag_name\": \"v") + tavern::version + "\"}"});
+        now = now.addSecs(15);
+        window.click("tavernCheckButton");
+        QTRY_COMPARE_WITH_TIMEOUT(backend->tavernCheck(), Backend::TavernCheck::Newest, 10000);
+        QCOMPARE(world.server.hitCount(path), 2);
+        QCOMPARE(window.item("tavernCheckRow")->property("label").toString(), QString("You have the newest Tavern."));
+        QCOMPARE(backend->newerTavernVersion(), QString());
+
+        // The good answer was the day's check: switched on, the daily
+        // check waits for tomorrow, then asks as before.
+        QVERIFY(backend->settings()->change(Settings::Field::TavernReleaseNotice, true).ok());
+        QTest::qWait(400);
+        QCOMPARE(world.server.hitCount(path), 2);
+        now = now.addDays(1);
+        QTRY_COMPARE_WITH_TIMEOUT(world.server.hitCount(path), 2 + 1, 10000);
         QTRY_VERIFY(backend->idle());
     }
 

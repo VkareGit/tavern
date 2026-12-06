@@ -272,6 +272,69 @@ int runVersionCheck(const tavern::CommandContext &context)
     return newer ? 3 : 0;
 }
 
+// --- tavern self-check ---------------------------------------------------------
+
+// What Settings > About's "Check for Tavern updates" does, from a terminal
+// (releasewatch.h checkByHandNow): asks now, also when the window's daily
+// check is off; a good answer counts as that check's for the day, and
+// within a minute of the last check, by hand or daily, its answer is given
+// again without asking. Exit 0 this one is the newest, 3 a newer one is
+// out, 1 the check failed.
+int runSelfCheck(const tavern::CommandContext &context)
+{
+    namespace rc = tavern::releasecheck;
+    rc::HandCheckOptions options;
+    const QStringList &arguments = context.arguments;
+    for (qsizetype i = 0; i < arguments.size(); ++i) {
+        if (arguments.at(i) == QLatin1String("--api-url") && i + 1 < arguments.size() && !arguments.at(i + 1).startsWith(u'-')) {
+            options.check.apiBase = QUrl(arguments.at(++i), QUrl::StrictMode);
+            if (!rc::apiBaseAllowed(options.check.apiBase))
+                return tavern::commandFailed(context, QStringLiteral("'--api-url' must be an https address, or http to this machine"),
+                                             QJsonObject{{QStringLiteral("kind"), QStringLiteral("usage")}});
+        } else {
+            return tavern::commandFailed(context, QStringLiteral("'self-check' does not take '%1'; run 'tavern help'").arg(arguments.at(i)),
+                                         QJsonObject{{QStringLiteral("kind"), QStringLiteral("usage")}});
+        }
+    }
+    const rc::HandAnswer answer = rc::checkByHandNow(options);
+    const QString running = options.running.text();
+    if (answer.kind == rc::HandAnswer::Kind::Failed) {
+        const QString message = answer.reused
+                                  ? QStringLiteral("could not check for a newer Tavern less than a minute ago; try again later")
+                                  : QStringLiteral("could not check for a newer Tavern: %1; try again later").arg(answer.detail);
+        return tavern::commandFailed(context, message,
+                                     QJsonObject{{QStringLiteral("kind"), QStringLiteral("network")}, {QStringLiteral("asked"), !answer.reused}});
+    }
+    const bool newer = answer.kind == rc::HandAnswer::Kind::Newer;
+    QJsonObject json{{QStringLiteral("name"), QStringLiteral("tavern")},
+                     {QStringLiteral("version"), running},
+                     {QStringLiteral("newer"), newer},
+                     {QStringLiteral("latest"), answer.latest ? QJsonValue(answer.latest->text()) : QJsonValue()},
+                     {QStringLiteral("asked"), !answer.reused}};
+    if (answer.latest)
+        json.insert(QStringLiteral("page"), rc::releasePage(options.check.project, *answer.latest).toString());
+    QString text = newer ? QStringLiteral("Tavern %1 is out: %2\n")
+                               .arg(answer.latest->text(), rc::releasePage(options.check.project, *answer.latest).toString())
+                         : QStringLiteral("tavern %1 is the newest version\n").arg(running);
+    if (answer.reused)
+        text += QStringLiteral("(the answer of the check less than a minute ago; nothing was asked)\n");
+    tavern::commandSucceeded(context, json, text);
+    return newer ? 3 : 0;
+}
+
+constexpr tavern::CommandOption selfCheckOptions[] = {
+    {QLatin1StringView("--api-url"), QLatin1StringView("URL"),
+     QLatin1StringView("testing aid: this GitHub API instead of api.github.com (https, or http to this machine)")},
+};
+
+constexpr tavern::ExtraCommand selfCheckCommand[] = {
+    {QLatin1StringView("self-check"),
+     QLatin1StringView("Ask now whether a newer Tavern is out, as Settings > About's \"Check for Tavern updates\" does: the answer "
+                       "counts as the window's daily check, and within a minute of the last check it is given again without "
+                       "asking; exit 0 this one is the newest, 3 a newer one is out, 1 the check failed"),
+     runSelfCheck, selfCheckOptions},
+};
+
 bool wantsWindow(int argc, char **argv)
 {
     return argc < 2 || QByteArray(argv[1]) == "open";
@@ -414,7 +477,7 @@ int main(int argc, char *argv[])
     for (const auto &list : {tavern::install::installCommands(), tavern::launch::launchCommands(),
                              tavern::locations::folderCommands(), std::span<const tavern::ExtraCommand>(loginCommands),
                              tavern::selfinstall::selfInstallCommands(), tavern::selfupdate::selfUpdateCommands(),
-                             std::span<const tavern::ExtraCommand>(openCommand)})
+                             std::span<const tavern::ExtraCommand>(selfCheckCommand), std::span<const tavern::ExtraCommand>(openCommand)})
         commands.insert(commands.end(), list.begin(), list.end());
     return tavern::runCommandLine(prepared.arguments, out, err, commands, runVersionCheck);
 }

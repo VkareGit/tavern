@@ -123,7 +123,7 @@ places are used as they are.
 | --- | --- | --- |
 | Settings, and which folder is the Tavern folder | `$XDG_CONFIG_HOME/tavern/settings.json` (`~/.config/tavern`) | `--settings` |
 | The login's field names, written once after the first login in the window (never the token) | `$XDG_STATE_HOME/tavern/login-callback-shape.json` (`~/.local/state/tavern`) | |
-| When Tavern last looked for a newer version, what it found, and the version "Not now" was pressed for | `$XDG_STATE_HOME/tavern/release-check.json` | |
+| When Tavern last looked for a newer version (also by hand, with **Check for Tavern updates** or `tavern self-check`), what it found, and the version "Not now" was pressed for | `$XDG_STATE_HOME/tavern/release-check.json` | |
 | A newer Tavern while **Update Tavern** downloads and checks it; empty again when the update ends | `$XDG_CACHE_HOME/tavern/self-update` (`~/.cache/tavern`) | |
 | A Tavern installed from its AppImage: the copy, and the record of every file it wrote ([packaging.md](packaging.md#the-appimage)) | `~/.local/lib/tavern/Tavern.AppImage`, `$XDG_STATE_HOME/tavern/self-install.json` | |
 | Stand-in libraries | `stubs/` next to the program: `build/stubs` in a checkout, `/usr/lib/tavern/stubs` from the Arch package | `--stand-ins` |

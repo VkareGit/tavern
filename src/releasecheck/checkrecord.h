@@ -13,19 +13,33 @@
 //     "lastAttempt": "2026-11-30T12:00:00Z",
 //     "failures": 0,
 //     "latest": "0.2.0",
-//     "dismissed": "0.2.0"
+//     "dismissed": "0.2.0",
+//     "lastHandFailure": "2026-11-30T12:05:00Z"
 //   }
 //
 // "lastAttempt" is when a check last ended, well or not; "failures" how
 // many checks in a row failed since the last good one; "latest" the version
 // the last good answer named (missing: none offered); "dismissed" the
-// newest version "Not now" was pressed for. A file that cannot be read
-// counts as no file: the worst that does is one check too early.
+// newest version "Not now" was pressed for; "lastHandFailure" when a check
+// asked for by hand last failed (missing: none since the last good answer).
+// A file that cannot be read counts as no file: the worst that does is one
+// check too early. A Tavern that does not know a field ignores it.
 //
 // The rule (the project's own): at most one check a day. After a failure
 // the next one comes a day later too, and each further failure in a row
 // doubles the wait, up to a week, so a machine without the network, or an
 // address that keeps refusing, is asked less and less often.
+//
+// A check asked for by hand (Settings > About, "Check for Tavern updates",
+// and `tavern self-check`; the project's own rules): it asks at once,
+// whether or not the daily check is on and whatever its schedule says. Its
+// good answer is recorded as the daily check's would be, so the daily check
+// does not ask again for a day; its failure only sets lastHandFailure and
+// leaves the daily schedule and its count of failures as they were. Within
+// handCheckReuse of the end of the last check, by hand or daily, the last
+// answer is given again without asking, so quick clicks send nothing. A
+// good answer by hand that names a newer version also forgets "Not now":
+// the person asked, so the version is offered again.
 
 #include "result.h"
 #include "tavernrelease.h"
@@ -46,6 +60,8 @@ inline constexpr qint64 maxRecordBytes = 4096;
 
 inline constexpr std::chrono::hours checkInterval{24};
 inline constexpr std::chrono::hours longestWait{24 * 7};
+// How long the last answer is given again to a check by hand.
+inline constexpr std::chrono::seconds handCheckReuse{60};
 
 struct CheckRecord {
     // UTC; invalid: never checked.
@@ -53,6 +69,8 @@ struct CheckRecord {
     int failures = 0;
     std::optional<ReleaseVersion> latest;
     std::optional<ReleaseVersion> dismissed;
+    // UTC; invalid: no check by hand failed since the last good answer.
+    QDateTime lastHandFailure;
 
     bool operator==(const CheckRecord &) const = default;
 };
@@ -78,6 +96,32 @@ QDateTime nextCheckDue(const CheckRecord &record, const QDateTime &now);
 // answer, or failed.
 CheckRecord afterAnswer(CheckRecord record, const LatestRelease &answer, const QDateTime &now);
 CheckRecord afterFailure(CheckRecord record, const QDateTime &now);
+
+// The same for a check asked for by hand (the rules above).
+CheckRecord afterHandAnswer(CheckRecord record, const LatestRelease &answer, const ReleaseVersion &running, const QDateTime &now);
+CheckRecord afterHandFailure(CheckRecord record, const QDateTime &now);
+
+// What a check by hand found.
+struct HandAnswer {
+    enum class Kind { Newer, Newest, Failed };
+    Kind kind = Kind::Failed;
+    // Newer: the version that is out. Newest: the latest release, when the
+    // answer named one that is offered.
+    std::optional<ReleaseVersion> latest;
+    // True: no request was sent; this is the answer of a check that ended
+    // less than handCheckReuse ago.
+    bool reused = false;
+    // Failed: why, in English, for the log and the command's details; empty
+    // for a reused failure.
+    QString detail;
+};
+
+// The answer of the last check, when it ended less than handCheckReuse
+// before `now` (never when its time lies after `now`: the clock was set
+// back); nothing otherwise.
+std::optional<HandAnswer> recentHandAnswer(const CheckRecord &record, const ReleaseVersion &running, const QDateTime &now);
+// The answer a check by hand gives for a release.
+HandAnswer handAnswerFor(const LatestRelease &answer, const ReleaseVersion &running);
 
 // The version the window offers: the latest one known, when it is newer
 // than `running` and than the one dismissed.

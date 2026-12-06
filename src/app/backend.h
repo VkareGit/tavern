@@ -115,9 +115,18 @@ class Backend : public QObject {
     // system package (which then says to install the new package), not
     // when it was built from the sources.
     // newerTavernVersion: the version to offer, "" when there is none, the
-    // setting is off, or "Not now" was pressed for it.
+    // setting is off (unless the check by hand below found it), or "Not
+    // now" was pressed for it.
     Q_PROPERTY(bool tavernReleaseChecks READ tavernReleaseChecks NOTIFY tavernReleaseChanged)
     Q_PROPERTY(QString newerTavernVersion READ newerTavernVersion NOTIFY tavernReleaseChanged)
+    // The check by hand, Settings > About's "Check for Tavern updates"
+    // (src/releasecheck, ReleaseWatch::checkByHand): Idle before the
+    // first, Asking while it waits for its answer (the button waits too),
+    // then what it found; tavernCheckVersion is the version that is out
+    // when it is Newer. An answer given again within a minute of the last
+    // check (nothing asked) looks the same.
+    Q_PROPERTY(TavernCheck tavernCheck READ tavernCheck NOTIFY tavernCheckChanged)
+    Q_PROPERTY(QString tavernCheckVersion READ tavernCheckVersion NOTIFY tavernCheckChanged)
     // How this Tavern is installed, and installing it from its AppImage or
     // removing it again (thistavern.h).
     Q_PROPERTY(tavern::app::ThisTavern *thisTavern READ thisTavern CONSTANT)
@@ -156,6 +165,8 @@ public:
     Q_ENUM(Action)
     enum class ProgressStage { Transfer, Checking, Hashing };
     Q_ENUM(ProgressStage)
+    enum class TavernCheck { Idle, Asking, Newer, Newest, Failed };
+    Q_ENUM(TavernCheck)
 
     struct Progress {
         qint64 bytesDone = 0;
@@ -198,6 +209,8 @@ public:
     virtual bool vsyncSupported() const { return true; }
     bool tavernReleaseChecks() const { return m_releaseChecks; }
     QString newerTavernVersion() const;
+    TavernCheck tavernCheck() const { return m_tavernCheck; }
+    QString tavernCheckVersion() const { return m_tavernCheckVersion; }
     // The newer version's release page; empty when none is offered.
     QUrl newerTavernPage() const;
 
@@ -221,6 +234,10 @@ public:
     Q_INVOKABLE void openTavernReleases();
     // "Not now": the offered version is not offered again; a newer one is.
     Q_INVOKABLE void dismissTavernRelease();
+    // "Check for Tavern updates": asks now whether a newer Tavern is out.
+    // Ignored while a check by hand runs, and by a Tavern that does not
+    // look for new versions (tavernReleaseChecks).
+    Q_INVOKABLE void checkTavernNow();
     // Battle.net's shop for Hearthstone, in the system's browser: the shop
     // inside the game stays closed under Tavern (stubs/behaviour.toml says
     // why), so this is where a purchase is made instead.
@@ -233,6 +250,7 @@ signals:
     void progressChanged();
     void errorChanged();
     void tavernReleaseChanged();
+    void tavernCheckChanged();
 
 protected:
     // The work itself, called only by run() and only when allows() said yes.
@@ -276,6 +294,11 @@ protected:
     virtual void openAddress(const QUrl &url) = 0;
     // "Not now" was pressed for `version`; the subclass remembers it.
     virtual void tavernReleaseDismissed(const QString &version) = 0;
+    // The check by hand, called only by checkTavernNow(); the subclass
+    // reports through setTavernCheck(): Asking while it waits, then the
+    // answer (at once when no request is needed).
+    virtual void startTavernCheck() = 0;
+    void setTavernCheck(TavernCheck state, const QString &version = {});
 
 private:
     bool installBusy() const;
@@ -298,6 +321,8 @@ private:
     bool m_releaseChecks = false;
     QString m_newerVersion;
     QUrl m_newerPage;
+    TavernCheck m_tavernCheck = TavernCheck::Idle;
+    QString m_tavernCheckVersion;
 };
 
 } // namespace tavern::app

@@ -199,7 +199,7 @@ private slots:
                                      QStringLiteral("install"), QStringLiteral("verify"), QStringLiteral("status"), QStringLiteral("launch"),
                                      QStringLiteral("selftest"), QStringLiteral("folder"), QStringLiteral("login"), QStringLiteral("logout"),
                                      QStringLiteral("self-install"), QStringLiteral("self-uninstall"), QStringLiteral("self-status"),
-                                     QStringLiteral("self-update"), QStringLiteral("open")}));
+                                     QStringLiteral("self-update"), QStringLiteral("self-check"), QStringLiteral("open")}));
     }
 
     // `tavern logout` removes only a login Tavern saved, in a
@@ -248,7 +248,7 @@ private slots:
     void everyCommandReportsErrorsAsJson_data()
     {
         QTest::addColumn<QStringList>("arguments");
-        for (const char *command : {"plan", "store", "install", "verify", "status", "launch", "selftest", "folder"})
+        for (const char *command : {"plan", "store", "install", "verify", "status", "launch", "selftest", "folder", "self-check"})
             QTest::newRow(command) << QStringList{QString::fromLatin1(command), QStringLiteral("--no-such-option"), QStringLiteral("--json")};
         QTest::newRow("version") << QStringList{QStringLiteral("version"), QStringLiteral("now"), QStringLiteral("--json")};
         QTest::newRow("launch without a game") << QStringList{QStringLiteral("launch"), QStringLiteral("--check"), QStringLiteral("--game-dir"),

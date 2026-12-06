@@ -51,7 +51,9 @@ replaces itself: that needs the administrator's password, which Tavern does
 not ask for. When there is one, the window says to install the new package
 and its button opens the release page; a new release's package file,
 installed the same way, updates it. `tavern self-update` says the same in a
-terminal (exit status 3), and `tavern version --check` asks once.
+terminal (exit status 3), and `tavern version --check` asks once. Settings,
+About, **Check for Tavern updates** asks right away, and with a new version
+out its button leads to the release page as well.
 
 ## The AppImage
 
@@ -111,7 +113,14 @@ your install. When there is one, the main window shows a quiet line with
 **Update Tavern to X.Y.Z** and **Not now**, which hides it until the next
 version; Settings, About has the same button. A failed check says nothing
 and is tried again a day later (then less often). Settings, About, "Tell
-me when a new version of Tavern is out" turns it off.
+me when a new version of Tavern is out" turns it off. **Check for Tavern
+updates** below it asks right away, also while the switch is off, and says
+in one sentence whether a new version is out, this one is the newest, or
+the check did not work; a newer version then shows with its **Update
+Tavern** button as above, and nothing is downloaded until that is pressed.
+Its good answer counts as the day's check, and a second press within a
+minute shows the same answer without asking again (`tavern self-check` in
+a terminal).
 
 **Update Tavern** (or `tavern self-update` in a terminal) does this, and
 waits while the game runs or is being installed or checked:

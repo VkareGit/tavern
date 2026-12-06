@@ -22,9 +22,13 @@ and what it stores on their computer.
   while it downloads or checks the game, to ask whether a newer Tavern is
   out. The request carries no cookie and no login, and names neither you
   nor your install, only Tavern's version. Settings, About, "Tell me when a
-  new version of Tavern is out" turns it off. A Tavern built from the
-  sources never asks on its own; `tavern version --check` asks once, for
-  any install.
+  new version of Tavern is out" turns it off. Settings, About, **Check for
+  Tavern updates** asks the same right away when you press it, also while
+  that switch is off; pressed again within a minute it shows the last
+  answer and asks nothing. `tavern self-check` does the same in a
+  terminal. A Tavern built from the sources never asks on its own;
+  `tavern version --check` and `tavern self-check` ask once, for any
+  install.
 - **Tavern's own GitHub release**, only when you press **Update Tavern**
   (or run `tavern self-update`): the API answer above, then the release's
   `SHA256SUMS` and `Tavern-<version>-x86_64.AppImage` from

@@ -89,7 +89,8 @@ void Backend::followTavernUpdate()
 
 QString Backend::newerTavernVersion() const
 {
-    return m_releaseChecks && m_settings->tavernReleaseNotice() ? m_newerVersion : QString();
+    const bool shown = m_settings->tavernReleaseNotice() || m_tavernCheck == TavernCheck::Newer;
+    return m_releaseChecks && shown ? m_newerVersion : QString();
 }
 
 QUrl Backend::newerTavernPage() const
@@ -141,6 +142,27 @@ void Backend::dismissTavernRelease()
     if (version.isEmpty())
         return;
     tavernReleaseDismissed(version);
+}
+
+void Backend::checkTavernNow()
+{
+    if (!m_releaseChecks || m_tavernCheck == TavernCheck::Asking)
+        return;
+    startTavernCheck();
+}
+
+void Backend::setTavernCheck(TavernCheck state, const QString &version)
+{
+    const QString shownVersion = state == TavernCheck::Newer ? version : QString();
+    if (state == m_tavernCheck && shownVersion == m_tavernCheckVersion)
+        return;
+    const QString offeredBefore = newerTavernVersion();
+    m_tavernCheck = state;
+    m_tavernCheckVersion = shownVersion;
+    emit tavernCheckChanged();
+    // A newer version found by hand shows even with the setting off.
+    if (newerTavernVersion() != offeredBefore)
+        emit tavernReleaseChanged();
 }
 
 void Backend::setTavernRelease(bool checks, const QString &version, const QUrl &page)
