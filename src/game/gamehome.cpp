@@ -64,6 +64,11 @@ QString join(const QString &root, const char *relative)
 
 } // namespace
 
+GameStatus makePrivateDirectories(const QString &path)
+{
+    return makeDirectories(path);
+}
+
 GameDirectories gameDirectoriesUnder(const QString &homeRoot)
 {
     const QString root = QDir::cleanPath(homeRoot);

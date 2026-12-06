@@ -56,10 +56,12 @@ ApplicationWindow {
 
     function actionLabel(action) {
         switch (action) {
-        case Backend.LogIn: return qsTr("Log in")
+        // After the game refused the saved login: log in again, or try the
+        // saved login once more.
+        case Backend.LogIn: return win.loginRefused ? qsTr("Log in again") : qsTr("Log in")
         case Backend.Install: return qsTr("Install")
         case Backend.Update: return qsTr("Update")
-        case Backend.Play: return qsTr("Play")
+        case Backend.Play: return win.loginRefused ? qsTr("Play anyway") : qsTr("Play")
         case Backend.Stop: return qsTr("Stop")
         case Backend.Cancel: return qsTr("Cancel")
         case Backend.Verify: return qsTr("Check files")
@@ -133,6 +135,9 @@ ApplicationWindow {
     }
     readonly property bool updating: backend.installState === Backend.Installing && backend.installedVersion !== ""
     readonly property bool gameUp: backend.gameState !== Backend.Stopped
+    // The game refused the saved login (backend.h loginRefused); said only
+    // while that login is still the saved one.
+    readonly property bool loginRefused: backend.loginRefused && backend.loginState === Backend.LoggedIn
 
     function headline() {
         if (folderMissing)
@@ -154,6 +159,8 @@ ApplicationWindow {
         case Backend.LoggedOut: return qsTr("Log in to play")
         case Backend.LoggingIn: return qsTr("Logging in…")
         }
+        if (win.loginRefused)
+            return qsTr("Log in again to play")
         return qsTr("Ready to play")
     }
 
@@ -181,6 +188,8 @@ ApplicationWindow {
         case Backend.LoggedOut: return qsTr("Hearthstone is installed. Log in with your Battle.net account to start playing.")
         case Backend.LoggingIn: return qsTr("Finish logging in on the Battle.net page.")
         }
+        if (win.loginRefused)
+            return qsTr("Battle.net did not accept your saved login the last time the game started.")
         return qsTr("Everything is set. Have a good game!")
     }
 
@@ -203,7 +212,7 @@ ApplicationWindow {
     function loginChip() {
         switch (backend.loginState) {
         case Backend.LoggingIn: return qsTr("Logging in")
-        case Backend.LoggedIn: return qsTr("Logged in")
+        case Backend.LoggedIn: return win.loginRefused ? qsTr("Login not accepted") : qsTr("Logged in")
         }
         return qsTr("Not logged in")
     }
@@ -307,7 +316,9 @@ ApplicationWindow {
     // The order secondary actions are offered in; the main action is never
     // repeated there, and
     // the error card's own fix is not repeated either.
-    readonly property var secondaryActions: [Backend.LogIn, Backend.Verify, Backend.LogOut].filter(
+    // Play is here only when it is not the main action and still allowed:
+    // after the game refused the saved login, beside "Log in again".
+    readonly property var secondaryActions: [Backend.Play, Backend.LogIn, Backend.Verify, Backend.LogOut].filter(
         action => action !== win.primary && win.allowed(action) && !(action === Backend.Verify && win.errorFix === "verify"))
 
     readonly property var shortcutEntries: [
@@ -639,7 +650,7 @@ ApplicationWindow {
                     StatusChip {
                         objectName: "loginStatus"
                         text: win.loginChip()
-                        ready: backend.loginState === Backend.LoggedIn
+                        ready: backend.loginState === Backend.LoggedIn && !win.loginRefused
                         busy: backend.loginState === Backend.LoggingIn
                     }
                 }

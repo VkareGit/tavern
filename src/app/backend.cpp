@@ -38,6 +38,7 @@ Backend::Backend(QObject *parent)
         if (blocked != m_folderBlocked) {
             m_folderBlocked = blocked;
             emit stateChanged();
+            emit gameLogsChanged();
         }
     });
     // The setting hides or shows the notice of a newer Tavern.
@@ -175,6 +176,46 @@ void Backend::setTavernRelease(bool checks, const QString &version, const QUrl &
     emit tavernReleaseChanged();
 }
 
+bool Backend::netLogChangeable() const
+{
+    return !m_folderBlocked && (m_netLog == NetLog::Off || m_netLog == NetLog::On);
+}
+
+void Backend::setNetLog(bool on)
+{
+    if (!netLogChangeable() || (m_netLog == NetLog::On) == on)
+        return;
+    changeNetLog(on);
+}
+
+void Backend::openLogsFolder()
+{
+    if (m_logsFolder.isEmpty() || m_folderBlocked)
+        return;
+    showLogsFolder();
+}
+
+void Backend::changeNetLog(bool) {}
+void Backend::showLogsFolder() {}
+
+void Backend::setLoginRefused(bool refused)
+{
+    if (refused == m_loginRefused)
+        return;
+    m_loginRefused = refused;
+    emit stateChanged();
+}
+
+void Backend::setGameLogs(NetLog state, const QString &folder, const QString &shown)
+{
+    if (state == m_netLog && folder == m_logsFolder && shown == m_logsFolderShown)
+        return;
+    m_netLog = state;
+    m_logsFolder = folder;
+    m_logsFolderShown = shown;
+    emit gameLogsChanged();
+}
+
 void Backend::checkFolder(const QString &, FolderState::Purpose) {}
 void Backend::chooseFolder(const QString &) {}
 void Backend::keepEarlierInstall() {}
@@ -252,7 +293,9 @@ Backend::Action Backend::primaryAction() const
     case LoginState::LoggedIn:
         break;
     }
-    return Action::Play;
+    // The game refused the saved login: logging in again comes first, and
+    // Play stays beside it.
+    return m_loginRefused ? Action::LogIn : Action::Play;
 }
 
 bool Backend::allows(Action action) const
@@ -276,7 +319,7 @@ bool Backend::allows(Action action) const
     case Action::Cancel:
         return installBusy() || m_login == LoginState::LoggingIn;
     case Action::LogIn:
-        return stopped && m_login == LoginState::LoggedOut;
+        return stopped && (m_login == LoginState::LoggedOut || (m_login == LoginState::LoggedIn && m_loginRefused));
     case Action::LogOut:
         return stopped && m_login == LoginState::LoggedIn;
     case Action::Play:

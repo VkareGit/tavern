@@ -193,6 +193,8 @@ QString FakeBackend::checkSet(const QJsonObject &set)
             ok = value.isString();
         else if (key == "progressStage")
             ok = parseEnum<ProgressStage>(value, nullptr);
+        else if (key == "loginRefused")
+            ok = value.isBool();
         else if (counts.contains(key))
             ok = isCount(value);
         else
@@ -279,6 +281,21 @@ QString FakeBackend::checkStep(const QJsonValue &value)
                         return "\"newer\" in tavernRelease is not a version X.Y.Z";
                 } else {
                     return QString("unknown field \"%1\" in tavernRelease").arg(r.key());
+                }
+            }
+        } else if (key == "gameLogs") {
+            if (!field.isObject())
+                return "\"gameLogs\" is not an object";
+            const QJsonObject logs = field.toObject();
+            for (auto l = logs.begin(); l != logs.end(); ++l) {
+                if (l.key() == "netLog") {
+                    if (!parseEnum<NetLog>(l.value(), nullptr))
+                        return "\"netLog\" in gameLogs is not a state of the switch";
+                } else if (l.key() == "folder") {
+                    if (!l.value().isString())
+                        return "\"folder\" in gameLogs is not text";
+                } else {
+                    return QString("unknown field \"%1\" in gameLogs").arg(l.key());
                 }
             }
         } else if (key == "tavernCheck") {
@@ -408,6 +425,9 @@ void FakeBackend::setLoginProvider(std::unique_ptr<LoginProvider> provider)
         return;
     connect(m_login.get(), &LoginProvider::finished, this, [this](const LoginOutcome &outcome) {
         setLoginState(outcome.end == LoginOutcome::End::LoggedIn ? LoginState::LoggedIn : LoginState::LoggedOut);
+        // A new login is not the one the game refused.
+        if (outcome.end == LoginOutcome::End::LoggedIn)
+            setLoginRefused(false);
         if (outcome.end == LoginOutcome::End::Failed && !outcome.explained)
             reportError(ErrorKind::Login, outcome.message);
     });
@@ -549,6 +569,17 @@ void FakeBackend::startTavernCheck()
     call("checkTavern");
 }
 
+void FakeBackend::changeNetLog(bool on)
+{
+    setGameLogs(on ? NetLog::On : NetLog::Off, logsFolder(), logsFolderShown());
+    call(on ? "netLogOn" : "netLogOff");
+}
+
+void FakeBackend::showLogsFolder()
+{
+    call("openLogs");
+}
+
 void FakeBackend::checkFolder(const QString &, FolderState::Purpose) { call("checkFolder"); }
 void FakeBackend::chooseFolder(const QString &) { call("chooseFolder"); }
 void FakeBackend::keepEarlierInstall() { call("keepFound"); }
@@ -578,6 +609,12 @@ void FakeBackend::execute(const QJsonObject &step, Track *track)
         if (check.contains("state"))
             parseEnum<TavernCheck>(check.value("state"), &state);
         setTavernCheck(state, check.value("version").toString());
+    }
+    if (step.contains("gameLogs")) {
+        const QJsonObject logs = step.value("gameLogs").toObject();
+        NetLog state = NetLog::Unknown;
+        parseEnum<NetLog>(logs.value("netLog"), &state);
+        setGameLogs(state, logs.value("folder").toString());
     }
     if (step.contains("thisTavern"))
         applyThisTavern(step.value("thisTavern").toObject());
@@ -645,6 +682,8 @@ void FakeBackend::applySet(const QJsonObject &set)
     setInstallState(install);
     setLoginState(login);
     setGameState(game);
+    if (set.contains("loginRefused"))
+        setLoginRefused(set.value("loginRefused").toBool());
 }
 
 QString FakeBackend::checkThisTavern(const QJsonValue &field)

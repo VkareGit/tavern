@@ -58,6 +58,9 @@ struct ExitReport {
     // The signal that ended it (SIGTERM, SIGKILL, SIGSEGV...), 0 if none.
     int signal = 0;
     qint64 runtimeMs = 0;
+    // When the process started, in milliseconds since the epoch (the wall
+    // clock), so the game's own logs of this run can be told from older ones.
+    qint64 startedAtMs = 0;
     // stop() had to escalate to SIGKILL.
     bool killed = false;
     QString playerLog;

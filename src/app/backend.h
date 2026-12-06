@@ -70,6 +70,11 @@ class Backend : public QObject {
     Q_PROPERTY(Action primaryAction READ primaryAction NOTIFY stateChanged)
     Q_PROPERTY(QList<int> allowedActions READ allowedActions NOTIFY stateChanged)
     Q_PROPERTY(bool quitNeedsConfirmation READ quitNeedsConfirmation NOTIFY stateChanged)
+    // Battle.net did not accept the saved login when the game last started
+    // (src/game/loginlog.h): the next step is to log in again (primaryAction
+    // LogIn), and Play stays allowed, so a false alarm never keeps anyone
+    // from the game. False again once the saved login changes.
+    Q_PROPERTY(bool loginRefused READ loginRefused NOTIFY stateChanged)
 
     // Progress of the running install, update or verify. Doubles, because QML
     // numbers are doubles and 2^53 bytes is far beyond any game.
@@ -127,6 +132,17 @@ class Backend : public QObject {
     // check (nothing asked) looks the same.
     Q_PROPERTY(TavernCheck tavernCheck READ tavernCheck NOTIFY tavernCheckChanged)
     Q_PROPERTY(QString tavernCheckVersion READ tavernCheckVersion NOTIFY tavernCheckChanged)
+    // The detailed network log switch (src/game/gamelogs.h): Unknown until
+    // the game's home has been looked at (and with no Tavern folder), then
+    // Off, On, or Foreign: the game has a logging setup of its own, which
+    // Tavern leaves alone (the switch cannot be used then).
+    Q_PROPERTY(NetLog netLog READ netLog NOTIFY gameLogsChanged)
+    // Where Tavern keeps the logs of each game; empty while unknown. The
+    // shown form starts with ~ for the home folder.
+    Q_PROPERTY(QString logsFolder READ logsFolder NOTIFY gameLogsChanged)
+    Q_PROPERTY(QString logsFolderShown READ logsFolderShown NOTIFY gameLogsChanged)
+    // Whether setNetLog() would do anything now.
+    Q_PROPERTY(bool netLogChangeable READ netLogChangeable NOTIFY gameLogsChanged)
     // How this Tavern is installed, and installing it from its AppImage or
     // removing it again (thistavern.h).
     Q_PROPERTY(tavern::app::ThisTavern *thisTavern READ thisTavern CONSTANT)
@@ -167,6 +183,8 @@ public:
     Q_ENUM(ProgressStage)
     enum class TavernCheck { Idle, Asking, Newer, Newest, Failed };
     Q_ENUM(TavernCheck)
+    enum class NetLog { Unknown, Off, On, Foreign };
+    Q_ENUM(NetLog)
 
     struct Progress {
         qint64 bytesDone = 0;
@@ -210,6 +228,10 @@ public:
     bool tavernReleaseChecks() const { return m_releaseChecks; }
     QString newerTavernVersion() const;
     TavernCheck tavernCheck() const { return m_tavernCheck; }
+    bool loginRefused() const { return m_loginRefused; }
+    NetLog netLog() const { return m_netLog; }
+    QString logsFolder() const { return m_logsFolder; }
+    QString logsFolderShown() const { return m_logsFolderShown.isEmpty() ? m_logsFolder : m_logsFolderShown; }
     QString tavernCheckVersion() const { return m_tavernCheckVersion; }
     // The newer version's release page; empty when none is offered.
     QUrl newerTavernPage() const;
@@ -244,6 +266,12 @@ public:
     Q_INVOKABLE void openShop();
     static QUrl shopPage();
     QUrl releasesPage() const;
+    // The detailed network log on or off; ignored while the switch cannot
+    // be used (no folder, a move, the game's own setup, not looked at yet).
+    Q_INVOKABLE void setNetLog(bool on);
+    bool netLogChangeable() const;
+    // The folder of the logs, in the system's file manager.
+    Q_INVOKABLE void openLogsFolder();
 
 signals:
     void stateChanged();
@@ -251,6 +279,7 @@ signals:
     void errorChanged();
     void tavernReleaseChanged();
     void tavernCheckChanged();
+    void gameLogsChanged();
 
 protected:
     // The work itself, called only by run() and only when allows() said yes.
@@ -299,6 +328,12 @@ protected:
     // answer (at once when no request is needed).
     virtual void startTavernCheck() = 0;
     void setTavernCheck(TavernCheck state, const QString &version = {});
+    // The game's logs: the subclass switches the log (and reports the state
+    // after it through setGameLogs()) and opens the folder.
+    virtual void changeNetLog(bool on);
+    virtual void showLogsFolder();
+    void setLoginRefused(bool refused);
+    void setGameLogs(NetLog state, const QString &folder, const QString &shown = {});
 
 private:
     bool installBusy() const;
@@ -323,6 +358,10 @@ private:
     QUrl m_newerPage;
     TavernCheck m_tavernCheck = TavernCheck::Idle;
     QString m_tavernCheckVersion;
+    bool m_loginRefused = false;
+    NetLog m_netLog = NetLog::Unknown;
+    QString m_logsFolder;
+    QString m_logsFolderShown;
 };
 
 } // namespace tavern::app

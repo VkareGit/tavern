@@ -550,6 +550,11 @@ private slots:
         QVERIFY(writeFile(folder + QStringLiteral("/hearthstone/Bin/game.bin"), "game"));
         QVERIFY(writeFile(folder + QStringLiteral("/store/.tavern-store"), "{}"));
         QVERIFY(writeFile(folder + QStringLiteral("/game-home/save.txt"), "save"));
+        // The logs Tavern keeps, its log.config and its login record.
+        QVERIFY(writeFile(folder + QStringLiteral("/game-home/.local/state/tavern/player-20261206-175117-000.log"), "log"));
+        QVERIFY(writeFile(folder + QStringLiteral("/game-home/Library/Preferences/Blizzard/Hearthstone/log.config"),
+                          "[GameNetLogger]\nLogLevel=1\nFilePrinting=true\nConsolePrinting=false\nScreenPrinting=false\n"));
+        QVERIFY(writeFile(world.places.stateHome + QStringLiteral("/tavern/game-login.json"), R"({"format": 1, "lastGame": "refused"})"));
         QVERIFY(writeFile(folder + QStringLiteral("/my notes.txt"), "mine"));
         QVERIFY(writeFile(world.places.configHome + QStringLiteral("/tavern/settings.json"),
                           QJsonDocument(QJsonObject{{"tavernFolder", folder}, {"tavernFolderId", id}}).toJson()));

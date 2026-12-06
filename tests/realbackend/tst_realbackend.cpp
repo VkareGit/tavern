@@ -14,6 +14,7 @@
 #include "backend.h"
 #include "canceltoken.h"
 #include "fakesite.h"
+#include "gamelogs.h"
 #include "gameoptions.h"
 #include "installlock.h"
 #include "installstate.h"
@@ -206,6 +207,22 @@ if [ "$FAKE_GAME" = fail ]; then
     echo "fake game: failing at once"
     exit 3
 fi
+# A run that ends by itself after its login: the game's Login.log (in its
+# working directory, as the game writes it) says the saved login was
+# refused or taken, and Unity's Player.log is written where it goes.
+if [ "$FAKE_GAME" = refused ] || [ "$FAKE_GAME" = accepted ]; then
+    d=Logs/Hearthstone_$(date +%Y_%m_%d_%H_%M_%S)
+    mkdir -p "$d"
+    if [ "$FAKE_GAME" = refused ]; then
+        printf 'I 17:51:21.6 Beginning processing login challenges\nI 17:51:22.6 LoginService LoginService.UpdateStatus:Success\nI 17:51:22.8 Multiple attempts likely failed with same auth token, clearing authentication data\nE 17:51:22.9 Failed to get token to respond to login challenge\n' > "$d/Login.log"
+    else
+        printf 'I 17:51:21.6 Beginning processing login challenges\nI 17:51:22.6 LoginService LoginService.UpdateStatus:Success\nI 17:51:22.8 We are now logged in, stopping processing challenges\n' > "$d/Login.log"
+    fi
+    p="$XDG_CONFIG_HOME/unity3d/Blizzard Entertainment/Hearthstone"
+    mkdir -p "$p" && echo "fake game: its player log" > "$p/Player.log"
+    sleep 2
+    exit 0
+fi
 echo "fake game: running"
 if [ "$FAKE_GAME" = stubborn ]; then
     while :; do sleep 1; done
@@ -319,6 +336,7 @@ struct World {
         options.earlyExitMs = 1500;
         options.stopGrace = std::chrono::milliseconds(2000);
         options.pollMs = 100;
+        options.loginRecord = root.filePath(QStringLiteral("state/tavern/game-login.json"));
         return options;
     }
 
@@ -1344,6 +1362,126 @@ private slots:
     // The login seam without the login library (a program that could not
     // load libtavern-login.so): "Log in" says that logging in is not
     // available, and a token saved elsewhere counts.
+    // The game refused the saved login: after the game the window says so
+    // and offers to log in again, with Play still beside it; the fact
+    // survives a restart, a later game that logs in undoes it, and so does
+    // a new login. The run's Player.log is kept.
+    void aRefusedLoginIsSaidAfterTheGame()
+    {
+        World world;
+        auto backend = world.backend();
+        std::optional<Window> window;
+        window.emplace();
+        QVERIFY(window->load(*backend));
+        QTRY_COMPARE_WITH_TIMEOUT(backend->installState(), Backend::InstallState::NotInstalled, 10000);
+        QVERIFY(backend->run(Backend::Action::Install));
+        QTRY_COMPARE_WITH_TIMEOUT(backend->installState(), Backend::InstallState::Installed, 20000);
+        QVERIFY(world.logIn());
+        QTRY_COMPARE(backend->loginState(), Backend::LoginState::LoggedIn);
+        QTRY_COMPARE(window->text("primaryButton"), QString("Play"));
+        QVERIFY(!backend->loginRefused());
+
+        QVERIFY(backend->settings()->change(Settings::Field::Environment, "FAKE_GAME=refused").ok());
+        QVERIFY(backend->run(Backend::Action::Play));
+        QTRY_COMPARE_WITH_TIMEOUT(backend->gameState(), Backend::GameState::Running, 20000);
+        QTRY_COMPARE_WITH_TIMEOUT(backend->gameState(), Backend::GameState::Stopped, 20000);
+        QTRY_VERIFY_WITH_TIMEOUT(backend->loginRefused(), 10000);
+        QCOMPARE(backend->errorKind(), Backend::ErrorKind::NoError);
+        QCOMPARE(backend->loginState(), Backend::LoginState::LoggedIn);
+        QCOMPARE(backend->primaryAction(), Backend::Action::LogIn);
+        QVERIFY(backend->allows(Backend::Action::Play));
+        QTRY_COMPARE(window->text("headline"), QString("Log in again to play"));
+        QCOMPARE(window->text("detail"), QString("Battle.net did not accept your saved login the last time the game started."));
+        QCOMPARE(window->text("primaryButton"), QString("Log in again"));
+        QVERIFY(window->item("playButton") && window->item("playButton")->isVisible());
+        QCOMPARE(window->text("playButton"), QString("Play anyway"));
+        // The saved login was left as it was.
+        QVERIFY(game::tokenFilePresent(world.game()));
+        // The run's Player.log, kept beside the game's output.
+        const QStringList copies = QDir(world.home() + "/.local/state/tavern").entryList({QStringLiteral("player-*.log")}, QDir::Files);
+        QCOMPARE(copies.size(), 1);
+        QCOMPARE(readFile(world.home() + "/.local/state/tavern/" + copies.first()), QByteArray("fake game: its player log\n"));
+        // Nothing of the login log in Tavern's record.
+        QVERIFY(!readFile(world.root.filePath(QStringLiteral("state/tavern/game-login.json"))).contains("challenge"));
+
+        // A Tavern started afterwards still says it, from Tavern's own
+        // record (no game runs meanwhile).
+        {
+            auto restarted = world.backend();
+            QTRY_VERIFY_WITH_TIMEOUT(restarted->loginRefused(), 10000);
+            QTRY_COMPARE(restarted->primaryAction(), Backend::Action::LogIn);
+        }
+
+        // "Play anyway" starts the game with the saved login; this time the
+        // game takes it, and the notice goes.
+        QVERIFY(backend->settings()->change(Settings::Field::Environment, "FAKE_GAME=accepted").ok());
+        window->click("playButton");
+        QTRY_COMPARE_WITH_TIMEOUT(backend->gameState(), Backend::GameState::Running, 20000);
+        QTRY_COMPARE_WITH_TIMEOUT(backend->gameState(), Backend::GameState::Stopped, 20000);
+        QTRY_VERIFY_WITH_TIMEOUT(!backend->loginRefused(), 10000);
+        QTRY_COMPARE(window->text("primaryButton"), QString("Play"));
+
+        // Refused again, then a new login: the notice goes without the game.
+        QVERIFY(backend->settings()->change(Settings::Field::Environment, "FAKE_GAME=refused").ok());
+        QTest::qWait(1100); // a new second: another run directory
+        QVERIFY(backend->run(Backend::Action::Play));
+        QTRY_COMPARE_WITH_TIMEOUT(backend->gameState(), Backend::GameState::Running, 20000);
+        QTRY_COMPARE_WITH_TIMEOUT(backend->gameState(), Backend::GameState::Stopped, 20000);
+        QTRY_VERIFY_WITH_TIMEOUT(backend->loginRefused(), 10000);
+        QTest::qWait(20);
+        QVERIFY(world.logIn());
+        QTRY_VERIFY_WITH_TIMEOUT(!backend->loginRefused(), 10000);
+        QTRY_COMPARE(window->text("primaryButton"), QString("Play"));
+        // At most five copies of Player.log stay; three games so far.
+        QCOMPARE(QDir(world.home() + "/.local/state/tavern").entryList({QStringLiteral("player-*.log")}, QDir::Files).size(), 3);
+
+        // "Check files" with the logs and the switch's file there: nothing
+        // to repair, and Tavern's files stay as they are.
+        backend->setNetLog(true);
+        QTRY_COMPARE(backend->netLog(), Backend::NetLog::On);
+        QVERIFY(backend->run(Backend::Action::Verify));
+        QTRY_COMPARE_WITH_TIMEOUT(backend->installState(), Backend::InstallState::Installed, 20000);
+        QCOMPARE(backend->errorKind(), Backend::ErrorKind::NoError);
+        QCOMPARE(backend->netLog(), Backend::NetLog::On);
+        QCOMPARE(QDir(world.home() + "/.local/state/tavern").entryList({QStringLiteral("player-*.log")}, QDir::Files).size(), 3);
+    }
+
+    // The detailed network log switch: the game's log.config written and
+    // removed through the engine, the game's own setup left alone, and
+    // the folder of the logs opened.
+    void theNetworkLogSwitchThroughTheWindow()
+    {
+        World world;
+        BrowserRecorder files;
+        QDesktopServices::setUrlHandler(QStringLiteral("file"), &files, "open");
+        const auto unset = qScopeGuard([] { QDesktopServices::unsetUrlHandler(QStringLiteral("file")); });
+        auto backend = world.backend();
+        QTRY_COMPARE_WITH_TIMEOUT(backend->netLog(), Backend::NetLog::Off, 10000);
+        QCOMPARE(backend->logsFolder(), world.home() + QStringLiteral("/.local/state/tavern"));
+        const QString config = world.home() + QStringLiteral("/Library/Preferences/Blizzard/Hearthstone/log.config");
+        backend->setNetLog(true);
+        QTRY_COMPARE(backend->netLog(), Backend::NetLog::On);
+        QCOMPARE(readFile(config), game::netLogConfig());
+        backend->setNetLog(false);
+        QTRY_COMPARE(backend->netLog(), Backend::NetLog::Off);
+        QVERIFY(!QFileInfo::exists(config));
+        // The game's own setup: seen by the next look, never changed.
+        QVERIFY(writeFile(config, "[GameNetLogger]\nLogLevel=3\n"));
+        QTRY_COMPARE(backend->netLog(), Backend::NetLog::Foreign);
+        QVERIFY(!backend->netLogChangeable());
+        backend->setNetLog(true);
+        backend->setNetLog(false);
+        QTest::qWait(300);
+        QCOMPARE(readFile(config), QByteArray("[GameNetLogger]\nLogLevel=3\n"));
+        QVERIFY(QFile::remove(config));
+        QTRY_COMPARE(backend->netLog(), Backend::NetLog::Off);
+        // The folder, made when no game has run yet, in the file manager.
+        backend->openLogsFolder();
+        QTRY_COMPARE(files.urls.size(), 1);
+        QCOMPARE(files.urls.first(), QUrl::fromLocalFile(world.home() + QStringLiteral("/.local/state/tavern")));
+        QVERIFY(QFileInfo(world.home() + QStringLiteral("/.local/state/tavern")).isDir());
+    }
+
     void theLoginPlaceholderSaysSo()
     {
         World world;

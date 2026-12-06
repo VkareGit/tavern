@@ -375,6 +375,36 @@ def game_file_seeds():
     return seeds
 
 
+def game_log_seeds():
+    """The game's Login.log lines as the trials with a copy of the game wrote
+    them (a made-up token, no token, no network; nothing secret in them),
+    log.config texts and Tavern's login record; byte 0 picks the reader
+    (0 Login.log, 1 log.config, 2 the record)."""
+    line = lambda text, level="I": f"{level} 17:51:22.6982900 {text}\n".encode()
+    begin = line("Beginning processing login challenges")
+    asked = line("Processing challenge, previous login challenge attempts 0")
+    success = line("LoginService LoginService.UpdateStatus:Success")
+    failure = line("LoginService LoginService.UpdateStatus:Failure")
+    repeated = line("Multiple attempts likely failed with same auth token, clearing authentication data")
+    again = line("A repeated token was retrieved when disallowed. Setting to null token for failure")
+    gave_up = line("Failed to get token to respond to login challenge", "E")
+    logged_in = line("We are now logged in, stopping processing challenges")
+    config = b"[GameNetLogger]\nLogLevel=1\nFilePrinting=true\nConsolePrinting=false\nScreenPrinting=false\n"
+    return {
+        "login-refused": b"\x00" + begin + asked + success + asked + success + repeated + again + failure + gave_up,
+        "login-none": b"\x00" + begin + asked + failure * 5 + gave_up,
+        "login-offline": b"\x00" + begin,
+        "login-ok": b"\x00" + begin + asked + success + logged_in,
+        "login-crlf": b"\x00" + (begin + asked + success + repeated).replace(b"\n", b"\r\n"),
+        "config-tavern": b"\x01" + config,
+        "config-login": b"\x01" + config + b"[Login]\nLogLevel=1\n",
+        "config-spaced": b"\x01[ gamenetlogger ]\nLogLevel=1\n",
+        "record-refused": b"\x02" + json.dumps({"format": 1, "lastGame": "refused", "at": "2026-12-06T17:51:23Z",
+                                                 "login": {"modifiedNs": "1765043482123456789", "size": "48"}}).encode(),
+        "record-ok": b"\x02" + json.dumps({"format": 1, "lastGame": "logged-in", "at": "2026-12-06T17:51:23Z"}).encode(),
+    }
+
+
 def mono_config_seeds():
     """Mono's config from the Unity package, and the installed one with the block."""
     seeds = {}
@@ -551,7 +581,7 @@ def main():
         "blte": blte_seeds, "textparsers": text_seeds, "bytereader": dict,
         "contentrange": content_range_seeds, "callback": callback_seeds, "launchsettings": launch_settings_seeds,
         "settings": settings_seeds, "installstate": install_state_seeds, "statefiles": state_file_seeds,
-        "gamefiles": game_file_seeds, "monoconfig": mono_config_seeds, "unityversion": unity_version_seeds,
+        "gamefiles": game_file_seeds, "gamelogs": game_log_seeds, "monoconfig": mono_config_seeds, "unityversion": unity_version_seeds,
         "releaseapi": release_api_seeds, "releasecheck": release_check_seeds, "gzip": gzip_seeds, "managedimports": managed_seeds,
         "unity-xartoc": xar_toc_seeds, "unity-cpio": cpio_seeds,
         "elfexports": elf_seeds, "playericon": icns_seeds,

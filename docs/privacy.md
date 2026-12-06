@@ -74,6 +74,22 @@ example free disk space and memory, which the game reports to Blizzard).
   never what you type.
 - **The login's field names**, written once after the first login in the
   window, never the token, in `$XDG_STATE_HOME/tavern`.
+- **Whether Battle.net took the saved login.** After each game Tavern looks
+  through the game's own login log of that run only for a few fixed lines
+  the game writes (whether it handed a login over, was refused or logged
+  in) and keeps the answer, its time and the saved login file's time and
+  size in `$XDG_STATE_HOME/tavern/game-login.json`. No line of that log,
+  and nothing of the login, is copied, shown, logged or stored.
+- **The game's logs.** After each game Tavern keeps a copy of the game's
+  own log (Unity's `Player.log`, which the game writes anyway) beside what
+  the game printed, in `game-home/.local/state/tavern` in the Tavern folder,
+  readable only by you; only the last five stay. They stay on your
+  computer: Tavern sends them nowhere. The detailed network log (off by
+  default) makes the game write more about its connection to its own log
+  files; it never turns on the game's login logger, which at that level
+  writes login tokens in plain text. If you write your own `log.config`
+  with a `[Login]` section, the game may write tokens into its logs, and
+  Tavern's copies of them too: treat those files like the saved login.
 - **Settings**, and when Tavern last looked for a newer version.
   While an update downloads, the new AppImage is kept in
   `$XDG_CACHE_HOME/tavern/self-update` and removed when the update ends,

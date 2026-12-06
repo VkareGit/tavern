@@ -72,6 +72,8 @@ HARNESSES = [
     ("contentrange", "fuzz", "contentrange/fuzz_contentrange", "Content-Length and Content-Range (network)", []),
     ("elfexports", "fuzz", "elfexports/fuzz_elfexports", "exports of the stand-in libraries (game directory)", []),
     ("gamefiles", "fuzz", "gamefiles/fuzz_gamefiles", "client.config and the game's options.txt (game files)", []),
+    ("gamelogs", "fuzz", "gamelogs/fuzz_gamelogs",
+     "the game's Login.log, a log.config in its home, Tavern's login record (game files, state directory)", []),
     ("gzip", "fuzz", "gzip/fuzz_gzip", "the gzip stream of the Unity package (network)", ["-max_len=4097"]),
     ("installstate", "fuzz", "installstate/fuzz_installstate", "the install state file (game directory)", []),
     ("launchsettings", "fuzz", "launchsettings/fuzz_launchsettings",

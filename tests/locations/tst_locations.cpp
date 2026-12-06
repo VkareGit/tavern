@@ -261,6 +261,13 @@ void makeFolder(const QString &folder, bool sideDirectory = true)
     if (sideDirectory)
         QVERIFY(writeFile(folder + "/.hearthstone.tavern/next/Data/partial.bin", randomBytes(5000, 3)));
     QVERIFY(writeFile(folder + "/game-home/Library/Preferences/Blizzard/Hearthstone/options.txt", "graphicsquality=0\n"));
+    // The logs Tavern keeps and its detailed network log setting
+    // (src/game/gamelogs.h): Tavern's own files inside the game's home.
+    QVERIFY(writeFile(folder + "/game-home/Library/Preferences/Blizzard/Hearthstone/log.config",
+                      "[GameNetLogger]\nLogLevel=1\nFilePrinting=true\nConsolePrinting=false\nScreenPrinting=false\n"));
+    QVERIFY(writeFile(folder + "/game-home/.local/state/tavern/game-20261206-175117-000.log", "the game's output\n"));
+    QVERIFY(writeFile(folder + "/game-home/.local/state/tavern/player-20261206-175117-000.log", "the game's log\n",
+                      QFile::ReadOwner | QFile::WriteOwner));
     QVERIFY(writeFile(folder + "/store/tavern-store.json", R"({"format": 1})"));
     QVERIFY(writeFile(folder + "/store/config/ab/cd/abcd", randomBytes(900, 4)));
 }

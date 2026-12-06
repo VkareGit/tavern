@@ -32,6 +32,18 @@
 //       SelfTest). Status 0 passed, 1 failed (or refused: the lock is held,
 //       with "kind" in the JSON error), 2 inconclusive.
 //
+//   tavern net-log [--on | --off] [--home DIR] [--json]
+//       The detailed network log switch (src/game/gamelogs.h): without an
+//       option it says whether it is on, off, or the game has its own
+//       log.config (foreign); --on and --off switch it, and refuse with
+//       status 1 and kind "foreign" when the game has its own setup.
+//       Prints the log.config path and the folder where Tavern keeps the
+//       logs of each game.
+//
+//   After the game, `tavern launch` reads the run's login log and keeps a
+//   copy of its Player.log (gameend.h); its JSON says so under
+//   "afterGame".
+//
 // With --json an error is {"error": ..., "kind": ...}; kind is a
 // LaunchError name (launchresult.h), e.g. "game-running", "token-missing".
 
@@ -46,6 +58,7 @@ namespace tavern::launch {
 
 int runLaunchCommand(const QStringList &arguments, bool json, QTextStream &out, QTextStream &err);
 int runSelftestCommand(const QStringList &arguments, bool json, QTextStream &out, QTextStream &err);
+int runNetLogCommand(const QStringList &arguments, bool json, QTextStream &out, QTextStream &err);
 
 // Both, for runCommandLine (src/cli/main.cpp) and help.
 std::span<const ExtraCommand> launchCommands();

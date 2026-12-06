@@ -18,6 +18,8 @@ without the window, and `tavern folder` prints it.
 | `.hearthstone.tavern-token` | the saved login, readable only by you; `hearthstone/token` is a link to it, so an update can neither bring back an old login nor lose a new one |
 | `.hearthstone.tavern/` | only while an install runs: the next version being put together, and the lock that keeps two Tavern windows (or the game and an update) apart |
 | `game-home/` | the game's own home: its settings, caches and logs |
+| `game-home/.local/state/tavern/` | what the game printed in each run (`game-<time>.log`), and a copy of the game's own log (`player-<time>.log`, Unity's `Player.log`) of each of the last five games; older copies are removed, and each copy holds at most the last 16 MiB of its log. Settings, Game logs shows this folder and opens it |
+| `game-home/Library/Preferences/Blizzard/Hearthstone/log.config` | only while the detailed network log is on (Settings, Game logs, or `tavern net-log --on`): the game's logger settings, Tavern's one `[GameNetLogger]` section. A `log.config` you wrote yourself is never changed or removed |
 | `store/` | the download store: between installs only the build's metadata |
 | `.tavern-folder` | marks the folder as Tavern's |
 
@@ -80,6 +82,10 @@ Settings, Game folder, **Move…** moves the folder later (`tavern folder
   login. Leaving an empty folder that was there before, an undone move puts
   back that very folder.
 
+The logs Tavern keeps and its `log.config` are inside `game-home/`, so a
+move takes them along, removing the game's entries removes them, and
+**Check files** never looks at them (it checks only the game's own files).
+
 Your own files and folders in the Tavern folder stay where they are: Tavern
 moves only its own entries (the game, the installer's side folder, the
 saved login, the game's home, the store and its marker), says in one
@@ -123,6 +129,7 @@ places are used as they are.
 | --- | --- | --- |
 | Settings, and which folder is the Tavern folder | `$XDG_CONFIG_HOME/tavern/settings.json` (`~/.config/tavern`) | `--settings` |
 | The login's field names, written once after the first login in the window (never the token) | `$XDG_STATE_HOME/tavern/login-callback-shape.json` (`~/.local/state/tavern`) | |
+| Whether Battle.net took the saved login when the game last started: the answer, when, and the saved login file's time and size (never the login, never a line of the game's log) | `$XDG_STATE_HOME/tavern/game-login.json` | |
 | When Tavern last looked for a newer version (also by hand, with **Check for Tavern updates** or `tavern self-check`), what it found, and the version "Not now" was pressed for | `$XDG_STATE_HOME/tavern/release-check.json` | |
 | A newer Tavern while **Update Tavern** downloads and checks it; empty again when the update ends | `$XDG_CACHE_HOME/tavern/self-update` (`~/.cache/tavern`) | |
 | A Tavern installed from its AppImage: the copy, and the record of every file it wrote ([packaging.md](packaging.md#the-appimage)) | `~/.local/lib/tavern/Tavern.AppImage`, `$XDG_STATE_HOME/tavern/self-install.json` | |

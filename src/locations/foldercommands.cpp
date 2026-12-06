@@ -456,6 +456,7 @@ struct CommandNeeds {
 constexpr CommandNeeds commandNeeds[] = {
     {"install", NeedGame | NeedStore}, {"verify", NeedGame | NeedStore}, {"status", NeedGame}, {"launch", NeedGame | NeedHome},
     {"selftest", NeedGame},             {"logout", NeedGame},            {"store", NeedStore},
+    {"net-log", NeedHome},
 };
 
 } // namespace

@@ -211,6 +211,17 @@ work on yours, please
 **Why is the shop closed?** The game's shop calls Blizzard's commerce
 library, which exists only for macOS. Buy in the Battle.net shop instead.
 
+**The game says it cannot log me in.** When Battle.net does not accept
+the saved login, Tavern says so after the game closes and offers **Log in
+again**; **Play anyway** next to it tries the saved login once more. Tavern
+never deletes your login for this.
+
+**A match did not resume after my connection dropped. How do I find out
+why?** Turn on Settings, Game logs, **Detailed network log** before the
+next game: the game then writes how it loses and finds its match again.
+**Open folder** in the same place shows the logs Tavern keeps of your last
+five games ([docs/files.md](docs/files.md)).
+
 **Where is my login stored?** In `.hearthstone.tavern-token` in the Tavern
 folder, readable only by you. It is encrypted the way the game reads it,
 which keeps it from a glance, not from someone who can read your files:

@@ -34,6 +34,10 @@ GameStatusReport checkGameStatus(const StatusSettings &settings)
     // The token lives beside the directory (src/game/tokenplace.h), so a
     // login made before the first install counts too.
     report.tokenPresent = game::tokenFilePresent(report.gameDir);
+    if (!settings.loginRecord.isEmpty()) {
+        report.lastGameLogin = game::readLoginRecord(settings.loginRecord);
+        report.loginRefused = report.tokenPresent && game::savedLoginRefused(settings.loginRecord, report.gameDir);
+    }
     report.interruptedInstall = QFileInfo(sideDirectory(report.gameDir) + QStringLiteral("/next")).isDir();
     report.lock = launch::currentLockHolder(report.gameDir);
     report.region = !settings.region.isEmpty() ? settings.region : report.state ? report.state->region : QStringLiteral("eu");

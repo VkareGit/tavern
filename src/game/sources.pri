@@ -4,11 +4,13 @@ HEADERS += \
     $$PWD/atomicfile.h \
     $$PWD/clientconfig.h \
     $$PWD/gamehome.h \
+    $$PWD/gamelogs.h \
     $$PWD/gameoptions.h \
     $$PWD/gameprofile.h \
     $$PWD/gameresult.h \
     $$PWD/keyvaluelines.h \
     $$PWD/logincallback.h \
+    $$PWD/loginlog.h \
     $$PWD/secret.h \
     $$PWD/tokencipher.h \
     $$PWD/tokenfile.h \
@@ -18,10 +20,12 @@ SOURCES += \
     $$PWD/atomicfile.cpp \
     $$PWD/clientconfig.cpp \
     $$PWD/gamehome.cpp \
+    $$PWD/gamelogs.cpp \
     $$PWD/gameoptions.cpp \
     $$PWD/gameprofile.cpp \
     $$PWD/keyvaluelines.cpp \
     $$PWD/logincallback.cpp \
+    $$PWD/loginlog.cpp \
     $$PWD/secret.cpp \
     $$PWD/tokencipher.cpp \
     $$PWD/tokenfile.cpp \

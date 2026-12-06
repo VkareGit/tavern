@@ -17,8 +17,10 @@
 //   "set":   {"install": "Installing", "login": "LoggedIn", "game": "Running",
 //             "installedVersion": "...", "availableVersion": "...",
 //             "bytesDone": n, "bytesTotal": n, "filesDone": n, "filesTotal": n,
-//             "bytesPerSecond": n, "progressStage": "Checking"}
-//            (enum values by their C++ names)
+//             "bytesPerSecond": n, "progressStage": "Checking",
+//             "loginRefused": true}
+//            (enum values by their C++ names; loginRefused: the game
+//            refused the saved login when it last started)
 //   "ramp":  {"ms": n, "ticks": n, "bytesDone": n, "filesDone": n}
 //            moves the progress from where it is to these values in equal
 //            ticks over ms milliseconds; the next step follows the last tick
@@ -70,6 +72,14 @@
 //            the check by hand ("Check for Tavern updates", backend.h
 //            tavernCheck): its state ({} or no "state": Idle) and, for
 //            Newer, the version that is out
+//   "gameLogs": {"netLog": "Off", "folder": "~/..."}
+//            the detailed network log switch's state (backend.h netLog:
+//            Unknown, Off, On, Foreign) and where the logs are; each field
+//            not given at its default (Unknown, no folder)
+//
+// Switching the detailed network log runs the handler "netLogOn" or
+// "netLogOff" (and the switch follows at once, as the real one does);
+// opening the folder of the logs runs "openLogs".
 //
 // Installing or updating Tavern runs the handler "selfInstall", removing it
 // "selfRemove" (calls() then also lists "selfRemoveWithGame" when the game
@@ -157,6 +167,8 @@ protected:
     void openAddress(const QUrl &url) override;
     void tavernReleaseDismissed(const QString &version) override;
     void startTavernCheck() override;
+    void changeNetLog(bool on) override;
+    void showLogsFolder() override;
     void checkFolder(const QString &path, FolderState::Purpose purpose) override;
     void chooseFolder(const QString &path) override;
     void keepEarlierInstall() override;

@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "launchcommands.h"
 
+#include "gameend.h"
+#include "gamelogs.h"
 #include "gameprocess.h"
 #include "installlock.h"
 #include "gameprofile.h"
 #include "launchspec.h"
+#include "loginlog.h"
 #include "preflight.h"
 #include "selftest.h"
 
@@ -132,6 +135,33 @@ QJsonObject withKind(QJsonObject object, const QString &kind)
 {
     object.insert(QStringLiteral("kind"), kind);
     return object;
+}
+
+QJsonObject toJson(const AfterGame &after)
+{
+    QJsonObject json{{QStringLiteral("login"), game::nameOf(after.login)},
+                     {QStringLiteral("loginRefused"), after.loginRefused},
+                     {QStringLiteral("playerLogCopy"), after.playerLog.copy.isEmpty() ? QJsonValue() : QJsonValue(after.playerLog.copy)}};
+    if (after.playerLog.shortened)
+        json.insert(QStringLiteral("playerLogShortened"), true);
+    if (!after.playerLog.removed.isEmpty())
+        json.insert(QStringLiteral("removedCopies"), QJsonArray::fromStringList(after.playerLog.removed));
+    if (!after.problems.isEmpty())
+        json.insert(QStringLiteral("problems"), QJsonArray::fromStringList(after.problems));
+    return json;
+}
+
+QString afterGameText(const AfterGame &after)
+{
+    QString text;
+    if (after.loginRefused)
+        text += QStringLiteral("Battle.net did not accept the saved login; log in again in the window\n");
+    if (!after.playerLog.copy.isEmpty())
+        text += QStringLiteral("the game's log is kept as %1%2\n")
+                    .arg(after.playerLog.copy, after.playerLog.shortened ? QStringLiteral(" (its end only: it was too long)") : QString());
+    for (const QString &problem : after.problems)
+        text += QStringLiteral("after the game: %1\n").arg(problem);
+    return text;
 }
 
 QString describeProblems(const PreflightReport &report)
@@ -321,6 +351,10 @@ int runLaunchCommand(const QStringList &arguments, bool json, QTextStream &out, 
         return fail(json, err, QStringLiteral("launch: %1").arg(startFailure->message), withKind(result, nameOf(startFailure->kind)));
 
     result.insert(QStringLiteral("exit"), toJson(*exit));
+    // After the game: whether Battle.net took the saved login (only the
+    // verdict, nothing of the game's login log), and a copy of its log.
+    const AfterGame after = afterGame(*spec, *exit, game::defaultLoginRecordPath());
+    result.insert(QStringLiteral("afterGame"), toJson(after));
     const bool ok = (exit->outcome == ExitReport::Outcome::Exited && exit->exitCode == 0 && exit->signal == 0) ||
                     exit->outcome == ExitReport::Outcome::Stopped;
     if (json) {
@@ -344,6 +378,7 @@ int runLaunchCommand(const QStringList &arguments, bool json, QTextStream &out, 
                         .arg(exit->playerLog, exit->playerLogTail.isEmpty() ? QStringLiteral("(not written by this run)") : exit->playerLogTail,
                              exit->outputLog, exit->outputTail);
         }
+        text += afterGameText(after);
         (ok ? out : err) << text;
     }
     out.flush();
@@ -410,6 +445,53 @@ int runSelftestCommand(const QStringList &arguments, bool json, QTextStream &out
     return exitStatusOf(result.verdict);
 }
 
+int runNetLogCommand(const QStringList &arguments, bool json, QTextStream &out, QTextStream &err)
+{
+    QString error;
+    const auto parsed = parse(arguments, {QStringLiteral("--home")}, {QStringLiteral("--on"), QStringLiteral("--off")}, &error);
+    if (!parsed)
+        return fail(json, err, QStringLiteral("net-log: %1").arg(error), QJsonObject{{QStringLiteral("kind"), QStringLiteral("usage")}});
+    if (!parsed->environment.isEmpty())
+        return fail(json, err, QStringLiteral("net-log: unknown argument '--env'"), QJsonObject{{QStringLiteral("kind"), QStringLiteral("usage")}});
+    const bool on = parsed->flags.contains(QStringLiteral("--on"));
+    const bool off = parsed->flags.contains(QStringLiteral("--off"));
+    if (on && off)
+        return fail(json, err, QStringLiteral("net-log: --on and --off contradict each other"),
+                    QJsonObject{{QStringLiteral("kind"), QStringLiteral("usage")}});
+    const QString home = absolute(parsed->values.value(QStringLiteral("--home"), defaultGameHomeRoot()));
+    const auto state = on || off ? game::setNetLog(home, on) : game::readNetLog(home);
+    if (!state)
+        return fail(json, err, QStringLiteral("net-log: %1").arg(state.failure().message),
+                    QJsonObject{{QStringLiteral("kind"), game::nameOf(state.failure().kind)}});
+    const QJsonObject facts{{QStringLiteral("state"), game::nameOf(state.value())},
+                            {QStringLiteral("file"), game::logConfigPath(home)},
+                            {QStringLiteral("logs"), game::gameLogsFolder(home)}};
+    // Asked to change it, and the game has its own setup: nothing changed.
+    if ((on || off) && state.value() == game::NetLog::Foreign)
+        return fail(json, err,
+                    QStringLiteral("net-log: the game already has its own logging setup in %1; Tavern leaves it as it is")
+                        .arg(game::logConfigPath(home)),
+                    withKind(facts, QStringLiteral("foreign")));
+    if (json) {
+        out << QJsonDocument(facts).toJson(QJsonDocument::Compact) << '\n';
+    } else {
+        switch (state.value()) {
+        case game::NetLog::On:
+            out << "the detailed network log is on: the game writes more to its GameNetLogger.log from its next start\n";
+            break;
+        case game::NetLog::Off:
+            out << "the detailed network log is off\n";
+            break;
+        case game::NetLog::Foreign:
+            out << "the game has its own logging setup in " << game::logConfigPath(home) << "; Tavern leaves it as it is\n";
+            break;
+        }
+        out << "the logs Tavern keeps of each game: " << game::gameLogsFolder(home) << '\n';
+    }
+    out.flush();
+    return 0;
+}
+
 namespace {
 
 int launchCommand(const CommandContext &context)
@@ -420,6 +502,11 @@ int launchCommand(const CommandContext &context)
 int selftestCommand(const CommandContext &context)
 {
     return runSelftestCommand(context.arguments, context.json, context.out, context.err);
+}
+
+int netLogCommand(const CommandContext &context)
+{
+    return runNetLogCommand(context.arguments, context.json, context.out, context.err);
 }
 
 // --folder and --settings are taken out before the command runs, and the
@@ -450,12 +537,23 @@ constexpr CommandOption selftestOptions[] = {
     {QLatin1StringView("--env"), QLatin1StringView("NAME=VALUE"), QLatin1StringView("add to the game's environment (repeatable)")},
 };
 
+constexpr CommandOption netLogOptions[] = {
+    {QLatin1StringView("--on"), {}, QLatin1StringView("switch the game's detailed network log on (from the game's next start)")},
+    {QLatin1StringView("--off"), {}, QLatin1StringView("switch it off again")},
+    {QLatin1StringView("--home"), QLatin1StringView("DIR"), QLatin1StringView("the game's own home (default: the Tavern folder's)")},
+    {QLatin1StringView("--folder"), QLatin1StringView("DIR"), QLatin1StringView("this Tavern folder instead of the chosen one")},
+    {QLatin1StringView("--settings"), QLatin1StringView("FILE"), QLatin1StringView("the settings file that names the Tavern folder")},
+};
+
 constexpr ExtraCommand commands[] = {
     {QLatin1StringView("launch"), QLatin1StringView("Check the install and start the game; wait until it ends"), launchCommand,
      launchOptions},
     {QLatin1StringView("selftest"),
      QLatin1StringView("Start the game headless and check it reaches Battle.net (status 0 passed, 1 failed, 2 inconclusive)"),
      selftestCommand, selftestOptions},
+    {QLatin1StringView("net-log"),
+     QLatin1StringView("Whether the game writes its detailed network log (--on, --off), and where Tavern keeps the logs of each game"),
+     netLogCommand, netLogOptions},
 };
 
 } // namespace

@@ -567,6 +567,7 @@ int runStatus(const CommandContext &context)
     settings.region = options->value(QStringLiteral("--region"));
     settings.locale = options->value(QStringLiteral("--locale"));
     settings.offline = options->has(QStringLiteral("--offline"));
+    settings.loginRecord = game::defaultLoginRecordPath();
     if (options->has(QStringLiteral("--patch-url"))) {
         settings.network.patchService.clear();
         for (const QString &url : options->all(QStringLiteral("--patch-url")))
@@ -587,6 +588,7 @@ int runStatus(const CommandContext &context)
                      {QStringLiteral("region"), report.region},
                      {QStringLiteral("locale"), report.locale},
                      {QStringLiteral("tokenPresent"), report.tokenPresent},
+                     {QStringLiteral("loginRefused"), report.loginRefused},
                      {QStringLiteral("interruptedInstall"), report.interruptedInstall},
                      {QStringLiteral("updateAvailable"), report.updateAvailable()}};
     if (!settings.offline)
@@ -607,6 +609,17 @@ int runStatus(const CommandContext &context)
         out << (report.directoryExists ? "not a Tavern install" : "not installed");
     }
     out << ", token " << (report.tokenPresent ? "present" : "absent") << '\n';
+    if (report.lastGameLogin) {
+        // Only the verdict and its time: nothing of the game's login log.
+        QJsonObject last{{QStringLiteral("result"), game::nameOf(report.lastGameLogin->verdict)},
+                         {QStringLiteral("sameLogin"), report.lastGameLogin->login.has_value()
+                                                           && report.lastGameLogin->login == game::savedLoginStamp(report.gameDir)}};
+        if (report.lastGameLogin->at.isValid())
+            last.insert(QStringLiteral("at"), report.lastGameLogin->at.toUTC().toString(Qt::ISODate));
+        json.insert(QStringLiteral("lastGameLogin"), last);
+    }
+    if (report.loginRefused)
+        out << "  Battle.net did not accept the saved login when the game last started; log in again in the window\n";
     if (report.interruptedInstall)
         out << "  an interrupted install waits to be resumed\n";
     if (report.lock) {

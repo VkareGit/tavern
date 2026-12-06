@@ -12,6 +12,10 @@
 //   Play               launch::InstallLock, checkLaunchable, buildLaunchSpec,
 //                      prepareGame, GameProcess     (tavern launch)
 //   Log out            game::removeTokenFile
+//   game ended         launch::afterGame: the login's verdict, a copy
+//                      of Player.log (tavern launch)
+//   Detailed network   game::setNetLog, readNetLog (tavern net-log)
+//   log
 //   first run, folder  locations::resolve, checkFolder, chooseFolder,
 //                      moveFolder        (tavern folder)
 //   Check for Tavern   releasecheck::ReleaseWatch::checkByHand
@@ -156,6 +160,9 @@ public:
         std::optional<net::Settings> network;
         // The version checks: short, so a dead network costs seconds.
         net::Settings checkNetwork = quickCheck();
+        // Tavern's record of whether the game took the saved login
+        // (src/game/loginlog.h); empty: game::defaultLoginRecordPath().
+        QString loginRecord;
         // Where the game's environment starts from.
         QProcessEnvironment session = QProcessEnvironment::systemEnvironment();
         qint64 earlyExitMs = launch::earlyExitMs;
@@ -248,6 +255,8 @@ protected:
     void openAddress(const QUrl &url) override;
     void tavernReleaseDismissed(const QString &version) override;
     void startTavernCheck() override;
+    void changeNetLog(bool on) override;
+    void showLogsFolder() override;
 
 private:
     void startReleaseWatch();
@@ -301,7 +310,11 @@ private:
     void launchPrepared(const std::shared_ptr<Prepared> &prepared);
     void gameEnded(const launch::ExitReport &report);
     void poll();
-    void pollAnswered(bool tokenPresent, const std::optional<launch::LockHolder> &holder, quint64 seen);
+    void pollAnswered(bool tokenPresent, bool loginRefused, const std::optional<launch::LockHolder> &holder, quint64 seen);
+    // The detailed network log's state in the game's home now, read on the
+    // file thread.
+    void readGameLogs();
+    void gameLogsAnswered(int state, const QString &home, const QString &error);
     void forgetForeignGame();
     // The places the settings name now, when another Tavern moved the
     // folder since the window last looked.
@@ -311,6 +324,7 @@ private:
 
     Options m_options;
     QString m_settingsPath;
+    QString m_loginRecord;
     Locations m_locations;
     QJsonObject m_settingsRaw;
     bool m_settingsLoaded = false;

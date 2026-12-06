@@ -7,6 +7,7 @@
 #include <QJsonObject>
 #include <QFile>
 #include <QFileInfo>
+#include <QDir>
 #include <QProcess>
 #include <QTemporaryDir>
 #include <QtTest>
@@ -16,6 +17,8 @@
 
 #include <tuple>
 #include <utility>
+
+#include <sys/stat.h>
 
 namespace {
 
@@ -197,7 +200,8 @@ private slots:
         }
         QCOMPARE(names, (QStringList{QStringLiteral("help"), QStringLiteral("version"), QStringLiteral("plan"), QStringLiteral("store"),
                                      QStringLiteral("install"), QStringLiteral("verify"), QStringLiteral("status"), QStringLiteral("launch"),
-                                     QStringLiteral("selftest"), QStringLiteral("folder"), QStringLiteral("login"), QStringLiteral("logout"),
+                                     QStringLiteral("selftest"), QStringLiteral("net-log"), QStringLiteral("folder"), QStringLiteral("login"),
+                                     QStringLiteral("logout"),
                                      QStringLiteral("self-install"), QStringLiteral("self-uninstall"), QStringLiteral("self-status"),
                                      QStringLiteral("self-update"), QStringLiteral("self-check"), QStringLiteral("open")}));
     }
@@ -245,10 +249,124 @@ private slots:
         QCOMPARE(answer.value(QStringLiteral("tokenPresent")).toBool(true), false);
     }
 
+    // `tavern net-log`: the detailed network log switch from a terminal,
+    // the same as the window's (src/game/gamelogs.h).
+    void netLogSwitchesFromTheTerminal()
+    {
+        const auto netLog = [](const QStringList &arguments) {
+            QProcess tavern;
+            tavern.start(QStringLiteral(TAVERN_BINARY), QStringList{QStringLiteral("net-log")} + arguments + QStringList{QStringLiteral("--json")});
+            tavern.waitForFinished(10000);
+            return std::pair{tavern.exitCode(), parseObject(QString::fromUtf8(tavern.exitCode() == 0 ? tavern.readAllStandardOutput()
+                                                                                                    : tavern.readAllStandardError()))};
+        };
+        QTemporaryDir home;
+        const QString config = home.filePath(QStringLiteral("Library/Preferences/Blizzard/Hearthstone/log.config"));
+        const QStringList at{QStringLiteral("--home"), home.path()};
+        auto [status, answer] = netLog(at);
+        QCOMPARE(status, 0);
+        QCOMPARE(answer.value(QStringLiteral("state")).toString(), QStringLiteral("off"));
+        QCOMPARE(answer.value(QStringLiteral("file")).toString(), config);
+        QCOMPARE(answer.value(QStringLiteral("logs")).toString(), home.filePath(QStringLiteral(".local/state/tavern")));
+        std::tie(status, answer) = netLog(at + QStringList{QStringLiteral("--on")});
+        QCOMPARE(status, 0);
+        QCOMPARE(answer.value(QStringLiteral("state")).toString(), QStringLiteral("on"));
+        QFile written(config);
+        QVERIFY(written.open(QIODevice::ReadOnly));
+        const QByteArray bytes = written.readAll();
+        written.close();
+        QVERIFY(bytes.startsWith("[GameNetLogger]\n"));
+        QVERIFY(!bytes.contains("[Login]"));
+        std::tie(status, answer) = netLog(at);
+        QCOMPARE(answer.value(QStringLiteral("state")).toString(), QStringLiteral("on"));
+        std::tie(status, answer) = netLog(at + QStringList{QStringLiteral("--off")});
+        QCOMPARE(status, 0);
+        QCOMPARE(answer.value(QStringLiteral("state")).toString(), QStringLiteral("off"));
+        QVERIFY(!QFileInfo::exists(config));
+        // The game's own setup: said, and left as it is.
+        QFile theirs(config);
+        QVERIFY(theirs.open(QIODevice::WriteOnly));
+        theirs.write("[GameNetLogger]\nLogLevel=2\n");
+        theirs.close();
+        for (const char *option : {"--on", "--off"}) {
+            std::tie(status, answer) = netLog(at + QStringList{QString::fromLatin1(option)});
+            QCOMPARE(status, 1);
+            QCOMPARE(answer.value(QStringLiteral("kind")).toString(), QStringLiteral("foreign"));
+            QCOMPARE(answer.value(QStringLiteral("state")).toString(), QStringLiteral("foreign"));
+            QVERIFY(answer.value(QStringLiteral("error")).toString().contains(QStringLiteral("its own logging setup")));
+        }
+        std::tie(status, answer) = netLog(at);
+        QCOMPARE(status, 0);
+        QCOMPARE(answer.value(QStringLiteral("state")).toString(), QStringLiteral("foreign"));
+        QVERIFY(theirs.open(QIODevice::ReadOnly));
+        QCOMPARE(theirs.readAll(), QByteArray("[GameNetLogger]\nLogLevel=2\n"));
+        std::tie(status, answer) = netLog(at + QStringList{QStringLiteral("--on"), QStringLiteral("--off")});
+        QCOMPARE(status, 1);
+        QCOMPARE(answer.value(QStringLiteral("kind")).toString(), QStringLiteral("usage"));
+    }
+
+    // `tavern status` says when the game refused the saved login, from
+    // Tavern's own record (src/game/loginlog.h), and stops saying it once
+    // the saved login is another one; nothing of the game's log is in it.
+    void statusSaysWhenTheGameRefusedTheLogin()
+    {
+        QTemporaryDir folder;
+        const QString game = folder.filePath(QStringLiteral("hearthstone"));
+        QVERIFY(QDir().mkpath(game));
+        const QString token = folder.filePath(QStringLiteral(".hearthstone.tavern-token"));
+        const auto putToken = [&token](char fill) {
+            QFile file(token);
+            return file.open(QIODevice::WriteOnly | QIODevice::Truncate) && file.write(QByteArray(48, fill)) == 48;
+        };
+        const auto status = [&game] {
+            QProcess tavern;
+            tavern.start(QStringLiteral(TAVERN_BINARY), {QStringLiteral("status"), QStringLiteral("--offline"), QStringLiteral("--game-dir"),
+                                                         game, QStringLiteral("--json")});
+            tavern.waitForFinished(10000);
+            return parseObject(QString::fromUtf8(tavern.readAllStandardOutput()));
+        };
+        QVERIFY(putToken('x'));
+        QJsonObject answer = status();
+        QCOMPARE(answer.value(QStringLiteral("tokenPresent")).toBool(), true);
+        QCOMPARE(answer.value(QStringLiteral("loginRefused")).toBool(true), false);
+        QVERIFY(!answer.contains(QStringLiteral("lastGameLogin")));
+
+        // The record a game's end leaves when the game refused this login.
+        struct stat info {};
+        QCOMPARE(::stat(QFile::encodeName(token).constData(), &info), 0);
+        const QString record = m_home.filePath(QStringLiteral(".local/state/tavern/game-login.json"));
+        QVERIFY(QDir().mkpath(QFileInfo(record).absolutePath()));
+        QFile file(record);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write(QJsonDocument(QJsonObject{{QStringLiteral("format"), 1}, {QStringLiteral("lastGame"), QStringLiteral("refused")},
+                                             {QStringLiteral("at"), QStringLiteral("2026-12-06T17:51:23Z")},
+                                             {QStringLiteral("login"),
+                                              QJsonObject{{QStringLiteral("modifiedNs"),
+                                                           QString::number(qint64(info.st_mtim.tv_sec) * 1000000000 + info.st_mtim.tv_nsec)},
+                                                          {QStringLiteral("size"), QStringLiteral("48")}}}})
+                       .toJson());
+        file.close();
+        answer = status();
+        QCOMPARE(answer.value(QStringLiteral("loginRefused")).toBool(), true);
+        const QJsonObject last = answer.value(QStringLiteral("lastGameLogin")).toObject();
+        QCOMPARE(last.value(QStringLiteral("result")).toString(), QStringLiteral("refused"));
+        QCOMPARE(last.value(QStringLiteral("sameLogin")).toBool(), true);
+        QCOMPARE(last.value(QStringLiteral("at")).toString(), QStringLiteral("2026-12-06T17:51:23Z"));
+
+        // A new login: another file, so no longer refused (no game needed).
+        QTest::qWait(20);
+        QVERIFY(QFile::remove(token));
+        QVERIFY(putToken('y'));
+        answer = status();
+        QCOMPARE(answer.value(QStringLiteral("loginRefused")).toBool(true), false);
+        QCOMPARE(answer.value(QStringLiteral("lastGameLogin")).toObject().value(QStringLiteral("sameLogin")).toBool(true), false);
+        QVERIFY(QFile::remove(record));
+    }
+
     void everyCommandReportsErrorsAsJson_data()
     {
         QTest::addColumn<QStringList>("arguments");
-        for (const char *command : {"plan", "store", "install", "verify", "status", "launch", "selftest", "folder", "self-check"})
+        for (const char *command : {"plan", "store", "install", "verify", "status", "launch", "selftest", "net-log", "folder", "self-check"})
             QTest::newRow(command) << QStringList{QString::fromLatin1(command), QStringLiteral("--no-such-option"), QStringLiteral("--json")};
         QTest::newRow("version") << QStringList{QStringLiteral("version"), QStringLiteral("now"), QStringLiteral("--json")};
         QTest::newRow("launch without a game") << QStringList{QStringLiteral("launch"), QStringLiteral("--check"), QStringLiteral("--game-dir"),

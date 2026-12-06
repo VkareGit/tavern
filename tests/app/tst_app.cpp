@@ -40,6 +40,7 @@
 #include <QSet>
 #include <QSignalSpy>
 #include <QTemporaryDir>
+#include <QAccessible>
 #include <QtTest>
 
 #include <algorithm>
@@ -2429,14 +2430,17 @@ private slots:
         QCOMPARE(fixture.backend.newerTavernVersion(), QString("0.2.0"));
         QVERIFY(!fixture.settings().tavernReleaseNotice());
         QVERIFY(fixture.backend.writtenSettings().isEmpty());
-        reveal(fixture, "tavernUpdateRow");
-        QVERIFY(fixture.shown("tavernUpdateRow"));
+        // The row has only just appeared: let the page lay it out before
+        // scrolling to its button, or the press lands where it was not yet.
+        QTRY_VERIFY(fixture.shown("tavernUpdateRow"));
+        fixture.settle();
+        reveal(fixture, "tavernReleaseSettingsGetButton");
         QCOMPARE(fixture.text("tavernReleaseSettingsGetButton"), QString("Get Tavern 0.2.0"));
         // Nothing is fetched until that button is pressed; a package's
         // opens the release page.
         QVERIFY(fixture.backend.openedAddresses().isEmpty());
         fixture.click("tavernReleaseSettingsGetButton");
-        QCOMPARE(fixture.backend.openedAddresses(),
+        QTRY_COMPARE(fixture.backend.openedAddresses(),
                  QList<QUrl>{QUrl(tavern::releasecheck::builtInProject().page.toString() + "/releases/tag/v0.2.0")});
         QCOMPARE(fixture.backend.calls(), QStringList{"checkTavern"});
 
@@ -2551,6 +2555,104 @@ private slots:
         const char *sentence = "Opens the Battle.net shop in your browser. The in-game shop is closed in Tavern.";
         QCOMPARE(fixture.item("shopButton")->property("toolTipText").toString(), fixture.tr(sentence));
         QVERIFY(fixture.tr(sentence) != QString(sentence));
+    }
+
+    // The game refused the saved login: one plain sentence, "Log in
+    // again" as the main action and "Play anyway" beside it, by mouse and
+    // by keyboard; a new login takes it away.
+    void aRefusedLoginOffersToLogInAgainOrPlay()
+    {
+        Fixture fixture;
+        QCOMPARE(fixture.backend.apply({{"set", QJsonObject{{"install", "Installed"}, {"login", "LoggedIn"}, {"loginRefused", true}}}}),
+                 QString());
+        QVERIFY(fixture.load());
+        fixture.settle();
+        QCOMPARE(fixture.text("headline"), QString("Log in again to play"));
+        QCOMPARE(fixture.text("detail"), QString("Battle.net did not accept your saved login the last time the game started."));
+        QCOMPARE(fixture.text("primaryButton"), QString("Log in again"));
+        QVERIFY(fixture.shown("playButton"));
+        QCOMPARE(fixture.text("playButton"), QString("Play anyway"));
+        QCOMPARE(accessibleName(fixture.item("playButton")), QString("Play anyway"));
+        QCOMPARE(fixture.text("loginStatus"), QString("Login not accepted"));
+        // Log out stays where it was.
+        QVERIFY(fixture.shown("logOutButton"));
+        fixture.click("playButton");
+        QCOMPARE(fixture.backend.calls(), QStringList{"play"});
+        fixture.click("primaryButton");
+        QCOMPARE(fixture.backend.calls(), (QStringList{"play", "logIn"}));
+        // The keys: P plays, L logs in.
+        fixture.key(Qt::Key_P);
+        fixture.key(Qt::Key_L);
+        QCOMPARE(fixture.backend.calls(), (QStringList{"play", "logIn", "play", "logIn"}));
+        // In Polish too.
+        const QJsonObject polish = QJsonDocument::fromJson(readFile(":/tavern/app/i18n/pl.json")).object();
+        for (const char *english : {"Log in again", "Play anyway", "Log in again to play", "Login not accepted",
+                                    "Battle.net did not accept your saved login the last time the game started."})
+            QVERIFY2(!polish.value(QLatin1StringView(english)).toString().isEmpty(), english);
+
+        // Logged in anew: the usual page.
+        QCOMPARE(fixture.backend.apply({{"set", QJsonObject{{"loginRefused", false}}}}), QString());
+        QTRY_COMPARE(fixture.text("primaryButton"), QString("Play"));
+        QVERIFY(!fixture.shown("playButton"));
+        QCOMPARE(fixture.text("headline"), QString("Ready to play"));
+        QCOMPARE(fixture.text("loginStatus"), QString("Logged in"));
+        // Logged out: nothing about a refused login is left.
+        QCOMPARE(fixture.backend.apply({{"set", QJsonObject{{"login", "LoggedOut"}, {"loginRefused", true}}}}), QString());
+        QTRY_COMPARE(fixture.text("primaryButton"), QString("Log in"));
+        QVERIFY(!fixture.shown("playButton"));
+    }
+
+    // Settings, Game logs: the switch, the game's own setup, the folder.
+    void theGameLogsSectionSwitchesAndOpens()
+    {
+        Fixture fixture;
+        QCOMPARE(fixture.backend.apply({{"set", QJsonObject{{"install", "Installed"}, {"login", "LoggedIn"}}},
+                                        {"gameLogs", QJsonObject{{"netLog", "Off"}, {"folder", "~/Games/Tavern/game-home/.local/state/tavern"}}}}),
+                 QString());
+        QVERIFY(fixture.load());
+        fixture.key(Qt::Key_Comma, Qt::ControlModifier);
+        QTRY_VERIFY(fixture.shown("settingsPage"));
+        reveal(fixture, "netLogSwitch");
+        QQuickItem *toggle = fixture.item("netLogSwitch");
+        QCOMPARE(toggle->property("checked").toBool(), false);
+        QVERIFY(toggle->isEnabled());
+        QCOMPARE(accessibleName(toggle), QString("Detailed network log"));
+        fixture.click("netLogSwitch");
+        QCOMPARE(fixture.backend.calls(), QStringList{"netLogOn"});
+        QTRY_COMPARE(toggle->property("checked").toBool(), true);
+        QCOMPARE(fixture.backend.netLog(), Backend::NetLog::On);
+        // By keyboard: Space on the focused switch.
+        toggle->forceActiveFocus(Qt::TabFocusReason);
+        fixture.key(Qt::Key_Space);
+        QTRY_COMPARE(fixture.backend.calls(), (QStringList{"netLogOn", "netLogOff"}));
+        QTRY_COMPARE(toggle->property("checked").toBool(), false);
+        // Nothing went into the settings file: the state is the game's file.
+        QVERIFY(fixture.backend.writtenSettings().isEmpty());
+
+        reveal(fixture, "openLogsButton");
+        QCOMPARE(fixture.text("logsFolder"), QString("~/Games/Tavern/game-home/.local/state/tavern"));
+        fixture.click("openLogsButton");
+        QCOMPARE(fixture.backend.calls().last(), QString("openLogs"));
+
+        // The game's own setup: said, and the switch cannot change it.
+        QCOMPARE(fixture.backend.apply({{"gameLogs", QJsonObject{{"netLog", "Foreign"}, {"folder", "~/Games/Tavern/game-home/.local/state/tavern"}}}}),
+                 QString());
+        fixture.settle();
+        QVERIFY(!toggle->isEnabled());
+        QCOMPARE(toggle->property("checked").toBool(), false);
+        QString description;
+        for (QQuickItem *row = toggle; row && description.isEmpty(); row = row->parentItem())
+            description = row->property("description").toString();
+        QCOMPARE(description, QString("The game already has its own logging setup, so Tavern leaves it as it is."));
+        const qsizetype before = fixture.backend.calls().size();
+        fixture.backend.setNetLog(true);
+        QCOMPARE(fixture.backend.calls().size(), before);
+        // Not known yet (no folder): no switch, no folder to open.
+        QCOMPARE(fixture.backend.apply({{"gameLogs", QJsonObject()}}), QString());
+        fixture.settle();
+        QVERIFY(!toggle->isEnabled());
+        QVERIFY(!fixture.item("openLogsButton")->isEnabled());
+        QCOMPARE(fixture.text("logsFolder"), QString("Not known yet"));
     }
 
     void theSettingSaysWhatIsAsked()
@@ -2732,7 +2834,7 @@ private slots:
         QFETCH(bool, smallest);
         QFETCH(bool, save);
         const QJsonArray states = readJson(sourceRoot + "/tests/app/states.json").value("states").toArray();
-        QCOMPARE(states.size(), 100);
+        QCOMPARE(states.size(), 103);
 
         Fixture fixture(language, accent);
         QVERIFY(fixture.load());
@@ -2774,6 +2876,8 @@ private slots:
                     set.insert(key, 0);
             if (!set.contains("progressStage"))
                 set.insert("progressStage", "Transfer");
+            if (!set.contains("loginRefused"))
+                set.insert("loginRefused", false);
             // The folder's whole state every time: a chosen folder unless the
             // state says otherwise.
             // And no newer Tavern, in a Tavern that looks for one, unless
@@ -2787,7 +2891,8 @@ private slots:
                              {"tavernRelease", state.value("tavernRelease").toObject()},
                              {"thisTavern", state.value("thisTavern").toObject()},
                              {"tavernUpdate", update},
-                             {"tavernCheck", state.value("tavernCheck").toObject()}};
+                             {"tavernCheck", state.value("tavernCheck").toObject()},
+                             {"gameLogs", state.value("gameLogs").toObject()}};
             if (state.contains("error"))
                 step.insert("error", state.value("error"));
             if (state.contains("settings"))
@@ -3258,6 +3363,13 @@ private:
 
     // Scrolls the settings page until the item is in view, as the page does
     // for the keyboard focus.
+    // What a screen reader says for the item.
+    static QString accessibleName(QQuickItem *item)
+    {
+        QAccessibleInterface *accessible = item ? QAccessible::queryAccessibleInterface(item) : nullptr;
+        return accessible ? accessible->text(QAccessible::Name) : QString();
+    }
+
     static void reveal(Fixture &fixture, const char *name)
     {
         QQuickItem *item = fixture.item(name);

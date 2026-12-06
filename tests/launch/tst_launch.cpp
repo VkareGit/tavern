@@ -11,6 +11,7 @@
 // (TAVERN_STUBS_DIR); without them those tests are skipped and say so.
 
 #include "elfexports.h"
+#include "gameend.h"
 #include "gameprocess.h"
 #include "gameprofile.h"
 #include "installlock.h"
@@ -417,6 +418,53 @@ private slots:
         QCOMPARE(tail.last(), QStringLiteral("DllNotFoundException: OSXWindowManagement"));
         QCOMPARE(tail.first(), QStringLiteral("player line 7"));  // 46 lines, the last 40
         QVERIFY(run.exit->outputTail.contains(QStringLiteral("output before dying")));
+    }
+
+    // After the game (gameend.h): the run's login log says the saved login
+    // was refused, which is recorded; its Player.log is kept beside the
+    // game's output under the same time stamp. The "game" writes both as
+    // the real one does: Logs/Hearthstone_<local time>/Login.log in its
+    // working directory, Player.log where -logFile says.
+    void afterTheGameTheLoginIsReadAndItsLogKept()
+    {
+        QTemporaryDir root;
+        const QString playerLog = root.path() + QStringLiteral("/home/.config/unity3d/Blizzard Entertainment/Hearthstone/Player.log");
+        QDir().mkpath(QFileInfo(playerLog).absolutePath());
+        const LaunchSpec spec = fakeSpec(root.path(),
+                                         "d=\"Logs/Hearthstone_$(date +%Y_%m_%d_%H_%M_%S)\"\n"
+                                         "mkdir -p \"$d\"\n"
+                                         "printf 'I 17:51:21.6 Beginning processing login challenges\\n"
+                                         "I 17:51:22.6 Processing challenge, previous login challenge attempts 0\\n"
+                                         "I 17:51:22.6 LoginService LoginService.UpdateStatus:Success\\n"
+                                         "I 17:51:22.8 Multiple attempts likely failed with same auth token, clearing authentication data\\n"
+                                         "E 17:51:22.9 Failed to get token to respond to login challenge\\n' > \"$d/Login.log\"\n"
+                                         "echo 'the player log of this run' >> \"$2\"\n",
+                                         {QStringLiteral("-logFile"), playerLog});
+        // A made-up saved login beside the game directory (only its time
+        // and size are looked at).
+        writeFile(tavern::game::tokenStorePath(spec.workingDirectory), QByteArray(48, 'x'));
+        const Run run = runProcess(spec, -1, std::chrono::milliseconds(2000), 0);
+        QVERIFY(run.exit);
+        QVERIFY(run.exit->startedAtMs > 0);
+        const QString record = root.path() + QStringLiteral("/state/tavern/game-login.json");
+        const AfterGame after = afterGame(spec, *run.exit, record);
+        QVERIFY2(after.problems.isEmpty(), qPrintable(after.problems.join(u'\n')));
+        QCOMPARE(tavern::game::nameOf(after.login), QStringLiteral("refused"));
+        QVERIFY(after.loginRecorded);
+        QVERIFY(after.loginRefused);
+        QVERIFY(tavern::game::savedLoginRefused(record, spec.workingDirectory));
+        // The copy shares the output log's time stamp.
+        const QString stamp = QFileInfo(spec.outputLog).fileName().mid(5).chopped(4);
+        QCOMPARE(after.playerLog.copy, spec.homeRoot + QStringLiteral("/.local/state/tavern/player-") + stamp + QStringLiteral(".log"));
+        QCOMPARE(readAll(after.playerLog.copy), QByteArray("the player log of this run\n"));
+        // The record holds nothing of the log.
+        QVERIFY(!readAll(record).contains("challenge"));
+
+        // Without a record path the login is read, nothing is recorded.
+        QTemporaryDir other;
+        const AfterGame unrecorded = afterGame(spec, *run.exit, {});
+        QCOMPARE(tavern::game::nameOf(unrecorded.login), QStringLiteral("refused"));
+        QVERIFY(!unrecorded.loginRecorded && !unrecorded.loginRefused);
     }
 
     void anOldPlayerLogIsNotPassedOffAsThisRun()

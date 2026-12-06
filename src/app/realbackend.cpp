@@ -5,9 +5,13 @@
 #include "clientconfig.h"
 #include "foldercheck.h"
 #include "foldermove.h"
+#include "gameend.h"
+#include "gamehome.h"
+#include "gamelogs.h"
 #include "gameoptions.h"
 #include "gamestatus.h"
 #include "installer.h"
+#include "loginlog.h"
 #include "preflight.h"
 #include "places.h"
 #include "processref.h"
@@ -272,6 +276,7 @@ struct RealBackend::EngineSetup {
     std::optional<net::Settings> network;
     net::Settings checkNetwork;
     QProcessEnvironment session;
+    QString loginRecord;
 
     install::InstallSettings install() const
     {
@@ -306,6 +311,7 @@ struct RealBackend::EngineSetup {
             settings.network.patchService = patchService;
         settings.network.settings = checkNetwork;
         settings.offline = !online;
+        settings.loginRecord = loginRecord;
         return settings;
     }
 
@@ -365,6 +371,7 @@ RealBackend::RealBackend(Options options, QObject *parent)
     connect(m_login.get(), &LoginProvider::finished, this, &RealBackend::loginFinished);
 
     m_settingsPath = m_options.settingsPath.isEmpty() ? locations::defaultSettingsPath() : m_options.settingsPath;
+    m_loginRecord = m_options.loginRecord.isEmpty() ? game::defaultLoginRecordPath() : m_options.loginRecord;
     // Until the settings are read, only what the options name.
     m_locations = m_options.locations;
 
@@ -564,6 +571,7 @@ RealBackend::EngineSetup RealBackend::setup() const
     setup.network = m_options.network;
     setup.checkNetwork = m_options.checkNetwork;
     setup.session = m_options.session;
+    setup.loginRecord = m_loginRecord;
     return setup;
 }
 
@@ -987,6 +995,7 @@ void RealBackend::applyWhere(const Where &where)
         return;
     }
     startStatus(true, false);
+    readGameLogs();
     if (!wasLocated)
         m_poll.start();
 }
@@ -1048,7 +1057,7 @@ void RealBackend::applyDisk(const install::GameStatusReport &report, quint64 see
         m_diskStateError = report.stateError;
     }
     refreshInstallState(operationEnded);
-    pollAnswered(report.tokenPresent, report.lock, seen);
+    pollAnswered(report.tokenPresent, report.loginRefused, report.lock, seen);
 }
 
 void RealBackend::applyServer(const VersionAnswer &answer, quint64 asked, const QString &region, const QString &locale)
@@ -1357,6 +1366,29 @@ void RealBackend::gameEnded(const launch::ExitReport &report)
     const bool crashed = report.outcome == launch::ExitReport::Outcome::Exited && report.signal != 0;
     if (report.outcome == launch::ExitReport::Outcome::FailedStart || crashed)
         reportError(ErrorKind::Launch, exitText(report));
+    // Whether Battle.net took the saved login, and a copy of the game's
+    // log (launch::afterGame, as `tavern launch` does), on the file thread.
+    if (m_lastLaunch) {
+        postFile([this, spec = *m_lastLaunch, report, record = m_loginRecord] {
+            const launch::AfterGame after = launch::afterGame(spec, report, record);
+            const quint64 seen = observe();
+            const bool token = game::savedLogin(spec.workingDirectory).state == game::SavedLoginState::Saved;
+            const bool refused = token && game::savedLoginRefused(record, spec.workingDirectory);
+            toWindow([this, after, token, refused, seen] {
+                qInfo().noquote() << "play: the game's login:"
+                                  << game::nameOf(after.login)
+                                         + (after.playerLog.copy.isEmpty() ? QString() : QStringLiteral("; its log kept as ") + after.playerLog.copy);
+                for (const QString &problem : after.problems)
+                    qInfo().noquote() << "play: after the game:" << problem;
+                if (seen >= m_tokenSeen) {
+                    m_tokenSeen = seen;
+                    if (loginState() != LoginState::LoggingIn)
+                        setLoginState(token ? LoginState::LoggedIn : LoginState::LoggedOut);
+                    setLoginRefused(refused);
+                }
+            });
+        });
+    }
 }
 
 void RealBackend::stop()
@@ -1393,7 +1425,9 @@ void RealBackend::poll()
     const QString settingsPath = m_settingsPath;
     const locations::Overrides given = overrides();
     const bool waiting = m_layout.pendingMove.has_value() || m_layout.missing;
-    postFile([this, gameDir, followsSettings, shown, settingsPath, given, waiting] {
+    const QString record = m_loginRecord;
+    const QString home = m_locations.gameHome;
+    postFile([this, gameDir, followsSettings, shown, settingsPath, given, waiting, record, home] {
         // A folder another Tavern moved meanwhile (`tavern folder --move`):
         // the settings name it now, and the window follows.
         std::optional<Where> where;
@@ -1408,13 +1442,18 @@ void RealBackend::poll()
                 where = locate(given);
         }
         const quint64 seen = observe();
-        const bool token = game::savedLogin(where ? where->layout.places.gameDirectory : gameDir).state == game::SavedLoginState::Saved;
-        const auto holder = launch::currentLockHolder(where ? where->layout.places.gameDirectory : gameDir);
-        toWindow([this, token, holder, seen, where] {
+        const QString gameNow = where ? where->layout.places.gameDirectory : gameDir;
+        const bool token = game::savedLogin(gameNow).state == game::SavedLoginState::Saved;
+        const bool refused = token && game::savedLoginRefused(record, gameNow);
+        const auto holder = launch::currentLockHolder(gameNow);
+        const auto netLog = game::readNetLog(home);
+        toWindow([this, token, refused, holder, seen, where, netLog, home] {
             m_pollInFlight = false;
             if (where && !folder()->moving() && m_engineJobs.load() == 0)
                 applyWhere(*where);
-            pollAnswered(token, holder, seen);
+            pollAnswered(token, refused, holder, seen);
+            if (home == m_locations.gameHome)
+                gameLogsAnswered(netLog ? int(netLog.value()) : -1, home, {});
         });
     });
 }
@@ -1436,12 +1475,13 @@ void RealBackend::forgetForeignGame()
     m_foreignStop.reset();
 }
 
-void RealBackend::pollAnswered(bool tokenPresent, const std::optional<launch::LockHolder> &holder, quint64 seen)
+void RealBackend::pollAnswered(bool tokenPresent, bool loginRefused, const std::optional<launch::LockHolder> &holder, quint64 seen)
 {
     if (seen >= m_tokenSeen) {
         m_tokenSeen = seen;
         if (loginState() != LoginState::LoggingIn)
             setLoginState(tokenPresent ? LoginState::LoggedIn : LoginState::LoggedOut);
+        setLoginRefused(tokenPresent && loginRefused);
     }
     if (seen < m_lockSeen)
         return;
@@ -1516,12 +1556,15 @@ void RealBackend::loginFinished(const LoginOutcome &outcome)
     // Logged in means a saved login that decrypts for this user, whatever
     // the login says (the answer of `tavern login --status`).
     const QString gameDir = m_locations.gameDirectory;
-    postFile([this, gameDir, outcome] {
+    postFile([this, gameDir, outcome, record = m_loginRecord] {
         const quint64 seen = observe();
         const bool token = game::savedLogin(gameDir).state == game::SavedLoginState::Saved;
-        toWindow([this, token, seen, outcome] {
+        // A new login is another file: no longer the one the game refused.
+        const bool refused = token && game::savedLoginRefused(record, gameDir);
+        toWindow([this, token, refused, seen, outcome] {
             m_tokenSeen = std::max(m_tokenSeen, seen);
             setLoginState(token ? LoginState::LoggedIn : LoginState::LoggedOut);
+            setLoginRefused(refused);
             // A failure the login's own view explained is not repeated.
             if (outcome.end == LoginOutcome::End::Failed && !outcome.explained)
                 reportError(ErrorKind::Login, outcome.message);
@@ -1533,7 +1576,7 @@ void RealBackend::logOut()
 {
     followSettingsNow();
     const QString gameDir = m_locations.gameDirectory;
-    postFile([this, gameDir] {
+    postFile([this, gameDir, record = m_loginRecord] {
         // Only a login Tavern saved, in a directory it recognises.
         const auto user = game::currentGameUser();
         QString error = user ? QString() : user.failure().message;
@@ -1544,11 +1587,77 @@ void RealBackend::logOut()
         }
         const quint64 seen = observe();
         const bool token = game::savedLogin(gameDir).state == game::SavedLoginState::Saved;
-        toWindow([this, token, seen, error] {
+        const bool refused = token && game::savedLoginRefused(record, gameDir);
+        toWindow([this, token, refused, seen, error] {
             m_tokenSeen = std::max(m_tokenSeen, seen);
             setLoginState(token ? LoginState::LoggedIn : LoginState::LoggedOut);
+            setLoginRefused(refused);
             if (!error.isEmpty())
                 reportError(ErrorKind::FileAccess, error);
+        });
+    });
+}
+
+// ---- the game's logs -------------------------------------------------------------
+
+void RealBackend::readGameLogs()
+{
+    if (!m_located)
+        return;
+    const QString home = m_locations.gameHome;
+    postFile([this, home] {
+        const auto state = game::readNetLog(home);
+        toWindow([this, state, home] {
+            gameLogsAnswered(state ? int(state.value()) : -1, home, state ? QString() : state.failure().message);
+        });
+    });
+}
+
+void RealBackend::gameLogsAnswered(int state, const QString &home, const QString &error)
+{
+    // An answer about a game home the window no longer shows is dropped.
+    if (home != m_locations.gameHome || !m_located)
+        return;
+    NetLog shown = NetLog::Unknown;
+    switch (state) {
+    case int(game::NetLog::Off): shown = NetLog::Off; break;
+    case int(game::NetLog::On): shown = NetLog::On; break;
+    case int(game::NetLog::Foreign): shown = NetLog::Foreign; break;
+    default: break;
+    }
+    const QString folder = game::gameLogsFolder(QDir::cleanPath(QDir(home).absolutePath()));
+    setGameLogs(shown, folder, locations::shownPath(folder));
+    if (!error.isEmpty())
+        qInfo().noquote() << "the game's log settings:" << error;
+}
+
+void RealBackend::changeNetLog(bool on)
+{
+    const QString home = QDir::cleanPath(QDir(m_locations.gameHome).absolutePath());
+    postFile([this, home, on, shownHome = m_locations.gameHome] {
+        const auto state = game::setNetLog(home, on);
+        toWindow([this, state, shownHome] {
+            if (!state) {
+                reportError(ErrorKind::FileAccess, state.failure().message);
+                readGameLogs();
+                return;
+            }
+            gameLogsAnswered(int(state.value()), shownHome, {});
+        });
+    });
+}
+
+void RealBackend::showLogsFolder()
+{
+    const QString folder = logsFolder();
+    postFile([this, folder] {
+        // Made when no game has run yet, as the game's start makes it.
+        const auto made = game::makePrivateDirectories(folder);
+        toWindow([this, folder, made] {
+            if (!made)
+                reportError(ErrorKind::FileAccess, made.failure().message);
+            else
+                openAddress(QUrl::fromLocalFile(folder));
         });
     });
 }

@@ -23,6 +23,7 @@ tavern install              # install or update the game
 tavern verify [--deep]      # check the install and repair what is wrong
 tavern launch               # check the install and start the game; wait until it ends
 tavern selftest             # start the game headless and check it reaches Battle.net
+tavern net-log [--on|--off] # the game's detailed network log, and where the logs of each game are
 tavern login --status       # whether a login is saved and can be read for you
 tavern logout               # remove the saved Battle.net login
 tavern store status         # what the download store holds (also prune, verify)
@@ -70,6 +71,7 @@ places, as tests and test installs do.
 | `launch` | `--keep-graphics`, `--graphics Q`, `--frame-limit N`, `--vsync on\|off` | leave or set the game's graphics settings |
 | `launch` | `--check` | only check that the install can start; start nothing |
 | `selftest` | `--timeout SECONDS` | 10 to 3600 (default 90) |
+| `net-log` | `--on`, `--off` | switch the game's detailed network log on or off (from the game's next start) |
 | `folder` | `--allow-little-room` | with `--set`: choose the folder even if the download needs more room than is free |
 | `self-install` | `--force` | replace an installed Tavern that is newer than this one, or a file at its place Tavern did not write |
 | `self-uninstall` | `--remove-game` | also remove the Tavern folder's own entries (your other files in it stay) and Tavern's settings, state and cache |
@@ -96,6 +98,7 @@ Some commands say more through their status:
 | `tavern self-check` | the same: 0 this is the newest, 3 a newer one is out (its version and release page are printed), 1 the check failed (`"kind"`: `network`, or `usage`) |
 | `tavern self-update` | 0 updated, or already the newest; 3 a newer one is out that this Tavern does not put in place itself (a system package: install the new package; a build of the sources: build it), with the release page printed; 1 failed or refused, nothing changed (`"kind"`: `busy`, `network`, `release`, `address`, `too-large`, `no-space`, `checksum`, `not-appimage`, `io`, `install`, `usage`); 130 stopped, nothing changed |
 | `tavern selftest` | 0 passed, 1 failed, 2 inconclusive |
+| `tavern net-log --on` or `--off` | 0 switched (or already so); 1 when the game has its own `log.config`, which Tavern leaves as it is (`"kind": "foreign"`) |
 
 ## Stopping and slow downloads
 
@@ -139,6 +142,38 @@ last, whose `result` is `updated`, `up-to-date` or `manual`, with the
 `version` running, the `latest` release, its `page` and, after an update,
 the `program` to start from now on. `--api-url` and `--repository-url` are
 testing aids that point it at a local server instead of GitHub.
+
+## After a game
+
+When a game Tavern started ends (`tavern launch`, or Play in the window),
+Tavern looks at the game's login log of that run
+(`hearthstone/Logs/Hearthstone_*/Login.log` in the Tavern folder) for
+whether Battle.net took the saved login, and keeps a copy of the game's
+`Player.log` next to its output ([files.md](files.md#the-tavern-folder)).
+Only the answer is kept, never a line of the log. With `--json`, `launch`
+says it under `"afterGame"`: `"login"` is `logged-in`, `refused`,
+`no-login` (no saved login was there), `no-network` (Battle.net was never
+reached) or `unknown`, `"loginRefused"` whether the login saved now is the
+refused one, and `"playerLogCopy"` the copy.
+
+`tavern status --json` says the same without a game: `"loginRefused"` is
+true while the saved login is the one Battle.net refused when the game
+last started, and `"lastGameLogin"` gives that game's `"result"` (`refused`
+or `logged-in`), when (`"at"`) and whether the saved login is still the
+same file (`"sameLogin"`). A new login, in the window or any other way,
+makes it false again without starting the game; a later game that logs in
+does too. Tavern never removes or changes the saved login for it.
+
+`tavern net-log` says whether the game writes its detailed network log
+(`"state"`: `on`, `off`, or `foreign` when the game has a `log.config`
+Tavern did not write), with the file's place (`"file"`) and the folder of
+the logs Tavern keeps (`"logs"`). `--on` writes the game's `log.config`
+with one section, `[GameNetLogger]` at its most detailed level, which shows
+how the game loses and finds its match again; `--off` removes that file,
+and only when it is still exactly Tavern's. It never writes the login's
+section, which at that level would put fresh login tokens into the game's
+logs. The game reads the file when it starts, so a change counts from the
+next game.
 
 ## Progress
 

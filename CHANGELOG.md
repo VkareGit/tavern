@@ -20,6 +20,18 @@ cannot be made before its section exists.
   downloaded until you press it. The answer counts as the day's check, and
   a second press within a minute shows it again without asking. The same
   from a terminal: `tavern self-check`.
+- When Battle.net did not accept the saved login, the window says so in
+  one sentence after the game closes and offers **Log in again**, with
+  **Play anyway** beside it. Tavern reads only whether the game's login
+  log has the game's own lines for it, never copies any of it, and never
+  deletes the login; a new login, or a game that logs in, takes the notice
+  away. The same from a terminal: `tavern status --json` (`loginRefused`).
+- Settings, Game logs: **Detailed network log** (off by default) makes the
+  game write how it loses and finds a match again, to help find out why a
+  match did not resume. A logging setup of the game's own is left as it
+  is. After every game Tavern keeps a copy of the game's log; the last
+  five stay, and **Open folder** shows them. The same from a terminal:
+  `tavern net-log --on`.
 
 ## 0.1.3 - 2026-12-01
 

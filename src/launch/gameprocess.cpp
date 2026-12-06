@@ -157,6 +157,7 @@ void GameProcess::onFinished(int exitCode, QProcess::ExitStatus status)
         report.exitCode = exitCode;
     }
     report.killed = m_killed;
+    report.startedAtMs = m_startedAtMs;
     if (m_stopRequested) {
         report.outcome = ExitReport::Outcome::Stopped;
         // Children of a prefix may outlive the process Tavern started.

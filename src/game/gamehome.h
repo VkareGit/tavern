@@ -46,6 +46,10 @@ struct GameDirectories {
 
 GameDirectories gameDirectoriesUnder(const QString &homeRoot);
 
+// mkdir -p with mode 0700 for every directory it creates (an existing one is
+// used as it is); FileError if a part exists and is not a directory.
+GameStatus makePrivateDirectories(const QString &path);
+
 // Creates every directory of the layout that is missing (mode 0700); an
 // existing one is used as it is. FileError if a path exists and is not a
 // directory, or cannot be made.

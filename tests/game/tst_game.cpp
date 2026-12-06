@@ -10,13 +10,16 @@
 
 #include "clientconfig.h"
 #include "gamehome.h"
+#include "gamelogs.h"
 #include "gameprofile.h"
 #include "logincallback.h"
+#include "loginlog.h"
 #include "secret.h"
 #include "tokencipher.h"
 #include "tokenfile.h"
 #include "tokenplace.h"
 
+#include <QDateTime>
 #include <QDebug>
 #include <QDir>
 #include <QFile>
@@ -28,6 +31,7 @@
 #include <QScopeGuard>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QTimeZone>
 #include <QUrl>
 
 #include <openssl/evp.h>
@@ -36,6 +40,7 @@
 #include <concepts>
 #include <future>
 #include <memory>
+#include <string_view>
 #include <thread>
 #include <ostream>
 #include <type_traits>
@@ -48,6 +53,7 @@
 using namespace tavern::game;
 
 Q_DECLARE_METATYPE(tavern::game::GameError)
+Q_DECLARE_METATYPE(tavern::game::RunLogin)
 
 // --- The token cannot be printed or converted by accident ----------------
 
@@ -260,6 +266,21 @@ private slots:
     void graphicsQualityDefault_data();
     void graphicsQualityDefault();
     void graphicsQualityFile();
+
+    // Whether the game took the saved login (loginlog.h).
+    void loginLogVerdicts_data();
+    void loginLogVerdicts();
+    void loginLogMatchesTheGamesOwnLines();
+    void loginLogOfThisRun();
+    void loginLogIsReadBoundedAndWithoutLinks();
+    void loginRecordFollowsTheSavedLogin();
+    void loginRecordRefusesWhatItDidNotWrite();
+    // The detailed network log and the copies of Player.log (gamelogs.h).
+    void netLogNeverHasALoginSection();
+    void netLogSwitchesOnlyItsOwnFile();
+    void netLogLeavesTheGamesOwnSetup();
+    void playerLogCopiesAreKeptAndPruned();
+    void playerLogCopyIsBoundedAndFollowsNoLink();
 };
 
 void TestGame::initTestCase()
@@ -1588,6 +1609,438 @@ void TestGame::graphicsQualityFile()
     QVERIFY(second.ok());
     QVERIFY(second.value() == GraphicsQualityChange::Kept);
     QCOMPARE(readAll(options), chosen);
+}
+
+// --- Whether the game took the saved login -------------------------------
+
+namespace {
+
+// The lines of the game's Login.log as the game writes them
+// (Assembly-CSharp.dll; build/t94/gt-token and build/t96/gt-off, the
+// trials with a copy of the game): "I <time> <text>". No line carries a
+// token at this level; the made-up ones here carry nothing at all.
+QByteArray logLine(const char *text, char level = 'I')
+{
+    return QByteArray(1, level) + " 17:51:22.6982900 " + text + "\n";
+}
+
+const char beginLogin[] = "Beginning processing login challenges";
+const char challenge0[] = "Processing challenge, previous login challenge attempts 0";
+const char challenge1[] = "Processing challenge, previous login challenge attempts 1";
+const char handedOver[] = "LoginService LoginService.UpdateStatus:Success";
+const char notHanded[] = "LoginService LoginService.UpdateStatus:Failure";
+const char repeatedAttempts[] = "Multiple attempts likely failed with same auth token, clearing authentication data";
+const char repeatedToken[] = "A repeated token was retrieved when disallowed. Setting to null token for failure";
+const char gaveUp[] = "Failed to get token to respond to login challenge";
+const char loggedIn[] = "We are now logged in, stopping processing challenges";
+
+QByteArray lines(std::initializer_list<const char *> texts)
+{
+    QByteArray log;
+    for (const char *text : texts)
+        log += logLine(text, std::string_view(text) == gaveUp ? 'E' : 'I');
+    return log;
+}
+
+// A run directory of the game with this Login.log, written now.
+QString writeRun(const QString &gameDir, const QString &name, const QByteArray &log)
+{
+    const QString run = gameDir + QStringLiteral("/Logs/") + name;
+    QDir().mkpath(run);
+    writeRaw(run + QStringLiteral("/Login.log"), log);
+    return run;
+}
+
+void setModified(const QString &path, qint64 secondsSinceEpoch)
+{
+    const struct timespec times[2] = {{secondsSinceEpoch, 0}, {secondsSinceEpoch, 0}};
+    ::utimensat(AT_FDCWD, QFile::encodeName(path).constData(), times, AT_SYMLINK_NOFOLLOW);
+}
+
+// A made-up saved login: 48 bytes of nothing, as the token file's size.
+void writeMadeUpLogin(const GameDir &game, char fill = 'x')
+{
+    writeRaw(game.store(), QByteArray(48, fill));
+}
+
+} // namespace
+
+void TestGame::loginLogVerdicts_data()
+{
+    QTest::addColumn<QByteArray>("log");
+    QTest::addColumn<RunLogin>("verdict");
+
+    // The game took the token.
+    QTest::newRow("logged in") << lines({beginLogin, challenge0, handedOver, loggedIn}) << RunLogin::LoggedIn;
+    // A made-up token: the sequence the game wrote in build/t94/gt-token.
+    QTest::newRow("refused") << lines({beginLogin, challenge0, handedOver, challenge1, handedOver, repeatedAttempts, repeatedToken,
+                                       notHanded, repeatedToken, notHanded, gaveUp})
+                             << RunLogin::Refused;
+    QTest::newRow("refused, only the last line") << lines({beginLogin, challenge0, handedOver, gaveUp}) << RunLogin::Refused;
+    QTest::newRow("refused, cut before the end") << lines({beginLogin, challenge0, handedOver, challenge1, handedOver, repeatedAttempts})
+                                                 << RunLogin::Refused;
+    // No saved login: Failure five times, then the same last line.
+    QTest::newRow("no login") << lines({beginLogin, challenge0, notHanded, notHanded, notHanded, notHanded, notHanded, gaveUp})
+                              << RunLogin::NoLogin;
+    // No network (unshare -rn, build/t96/gt-off): the login starts, Battle.net never asks.
+    QTest::newRow("no network") << lines({beginLogin}) << RunLogin::NoNetwork;
+    // A false alarm undoes itself: a later login wins.
+    QTest::newRow("refused, then logged in") << lines({beginLogin, challenge0, handedOver, repeatedAttempts, challenge1, handedOver, loggedIn})
+                                             << RunLogin::LoggedIn;
+    QTest::newRow("ended while asked") << lines({beginLogin, challenge0}) << RunLogin::Unknown;
+    QTest::newRow("ended after handing over") << lines({beginLogin, challenge0, handedOver}) << RunLogin::Unknown;
+    QTest::newRow("empty") << QByteArray() << RunLogin::Unknown;
+    QTest::newRow("only a newline") << QByteArray("\n") << RunLogin::Unknown;
+    QTest::newRow("other lines") << QByteArray("hello\nworld\n") << RunLogin::Unknown;
+    QTest::newRow("carriage returns") << lines({beginLogin, challenge0, handedOver, repeatedAttempts}).replace("\n", "\r\n")
+                                      << RunLogin::Refused;
+    QByteArray garbage;
+    for (int i = 0; i < 70000; ++i)
+        garbage += char((i * 7919 + 13) % 256);
+    QTest::newRow("garbage") << garbage << RunLogin::Unknown;
+    QTest::newRow("garbage then refused") << garbage + "\n" + lines({beginLogin, challenge0, handedOver, gaveUp}) << RunLogin::Refused;
+    QTest::newRow("NUL bytes") << QByteArray("\0\0\0\n", 4) + lines({beginLogin}) << RunLogin::NoNetwork;
+    // A line longer than any the game writes never matches.
+    QTest::newRow("overlong line") << lines({beginLogin}) + QByteArray(maxLoginLogLine, 'a') + repeatedAttempts + "\n" << RunLogin::NoNetwork;
+    // The words alone, not the game's line: still the game's text.
+    QTest::newRow("lowercase is not the game's") << QByteArray("multiple attempts likely failed with same auth token\n")
+                                                  << RunLogin::Unknown;
+}
+
+void TestGame::loginLogVerdicts()
+{
+    QFETCH(QByteArray, log);
+    QFETCH(RunLogin, verdict);
+    QCOMPARE(nameOf(classifyLoginLog(log)), nameOf(verdict));
+}
+
+void TestGame::loginLogMatchesTheGamesOwnLines()
+{
+    // The texts are the game's own strings (UTF-16 in Assembly-CSharp.dll);
+    // checked against the game copy when it is there (not in git).
+    const QString dll = sourcePath("reference/current/Bin/Hearthstone_Data/Managed/Assembly-CSharp.dll");
+    QFile file(dll);
+    if (!file.open(QIODevice::ReadOnly))
+        QSKIP("no game copy in reference/current");
+    const QByteArray assembly = file.readAll();
+    for (const char *text : {beginLogin, "Processing challenge, previous login challenge attempts", "LoginService LoginService.UpdateStatus:",
+                             repeatedAttempts, repeatedToken, gaveUp, loggedIn}) {
+        const QString wanted = QString::fromLatin1(text);
+        const QByteArray utf16(reinterpret_cast<const char *>(wanted.utf16()), wanted.size() * 2);
+        QVERIFY2(assembly.contains(utf16), text);
+    }
+}
+
+void TestGame::loginLogOfThisRun()
+{
+    GameDir game;
+    const qint64 now = QDateTime::currentSecsSinceEpoch();
+    // No Logs/ at all.
+    QCOMPARE(nameOf(readRunLogin(game.path, now * 1000).verdict), nameOf(RunLogin::Unknown));
+
+    // An earlier run refused; this one has not written yet.
+    const QString earlier = writeRun(game.path, QStringLiteral("Hearthstone_2026_12_06_17_51_17"), lines({beginLogin, challenge0, handedOver, gaveUp}));
+    setModified(earlier + QStringLiteral("/Login.log"), now - 600);
+    QCOMPARE(nameOf(readRunLogin(game.path, now * 1000).verdict), nameOf(RunLogin::Unknown));
+    // Read for a start before it, it is that run.
+    const RunLoginLog old = readRunLogin(game.path, (now - 601) * 1000);
+    QCOMPARE(nameOf(old.verdict), nameOf(RunLogin::Refused));
+    QCOMPARE(old.run, QStringLiteral("Hearthstone_2026_12_06_17_51_17"));
+
+    // This run, and a directory whose name is not the game's.
+    writeRun(game.path, QStringLiteral("Hearthstone_2026_12_06_18_58_16"), lines({beginLogin, challenge0, handedOver, loggedIn}));
+    writeRun(game.path, QStringLiteral("Hearthstone_2099_12_31_23_59_59x"), lines({beginLogin, challenge0, handedOver, gaveUp}));
+    writeRun(game.path, QStringLiteral("Hearthstone_9999"), lines({beginLogin, challenge0, handedOver, gaveUp}));
+    const RunLoginLog current = readRunLogin(game.path, now * 1000);
+    QCOMPARE(current.run, QStringLiteral("Hearthstone_2026_12_06_18_58_16"));
+    QCOMPARE(nameOf(current.verdict), nameOf(RunLogin::LoggedIn));
+
+    // A newer run directory that is a link is not followed.
+    QTemporaryDir elsewhere;
+    writeRun(elsewhere.path(), QStringLiteral("Hearthstone_2026_12_06_20_00_00"), lines({beginLogin, challenge0, handedOver, gaveUp}));
+    QVERIFY(QFile::link(elsewhere.path() + QStringLiteral("/Logs/Hearthstone_2026_12_06_20_00_00"),
+                        game.path + QStringLiteral("/Logs/Hearthstone_2026_12_06_20_00_00")));
+    QCOMPARE(readRunLogin(game.path, now * 1000).run, QStringLiteral("Hearthstone_2026_12_06_18_58_16"));
+}
+
+void TestGame::loginLogIsReadBoundedAndWithoutLinks()
+{
+    GameDir game;
+    const qint64 start = QDateTime::currentMSecsSinceEpoch() - 5000;
+    // Login.log as a link to a refused log elsewhere: not followed.
+    QTemporaryDir elsewhere;
+    const QString target = elsewhere.filePath(QStringLiteral("Login.log"));
+    writeRaw(target, lines({beginLogin, challenge0, handedOver, gaveUp}));
+    QDir().mkpath(game.path + QStringLiteral("/Logs/Hearthstone_2026_12_06_18_00_00"));
+    QVERIFY(QFile::link(target, game.path + QStringLiteral("/Logs/Hearthstone_2026_12_06_18_00_00/Login.log")));
+    QCOMPARE(nameOf(readRunLogin(game.path, start).verdict), nameOf(RunLogin::Unknown));
+    // Login.log as a directory: no verdict.
+    QDir().mkpath(game.path + QStringLiteral("/Logs/Hearthstone_2026_12_06_18_00_01/Login.log"));
+    QCOMPARE(nameOf(readRunLogin(game.path, start).verdict), nameOf(RunLogin::Unknown));
+
+    // A huge log: only its last maxLoginLogBytes are read, so a refusal far
+    // before them does not count and one inside them does.
+    QByteArray huge = lines({beginLogin, challenge0, handedOver, repeatedAttempts});
+    const QByteArray filler = logLine("Some other line the game writes, again and again, while it waits");
+    while (huge.size() < maxLoginLogBytes + 1024 * 1024)
+        huge += filler;
+    writeRun(game.path, QStringLiteral("Hearthstone_2026_12_06_18_00_02"), huge);
+    QCOMPARE(nameOf(readRunLogin(game.path, start).verdict), nameOf(RunLogin::Unknown));
+    writeRun(game.path, QStringLiteral("Hearthstone_2026_12_06_18_00_03"), huge + lines({challenge1, handedOver, gaveUp}));
+    QCOMPARE(nameOf(readRunLogin(game.path, start).verdict), nameOf(RunLogin::Refused));
+    // An empty log of this run.
+    writeRun(game.path, QStringLiteral("Hearthstone_2026_12_06_18_00_04"), QByteArray());
+    QCOMPARE(nameOf(readRunLogin(game.path, start).verdict), nameOf(RunLogin::Unknown));
+}
+
+void TestGame::loginRecordFollowsTheSavedLogin()
+{
+    GameDir game;
+    QTemporaryDir state;
+    const QString record = state.filePath(QStringLiteral("tavern/game-login.json"));
+    // Nothing recorded: not refused, and nothing written for verdicts that
+    // say nothing about the saved login.
+    QVERIFY(!savedLoginRefused(record, game.path));
+    writeMadeUpLogin(game);
+    for (const RunLogin verdict : {RunLogin::Unknown, RunLogin::NoLogin, RunLogin::NoNetwork}) {
+        const auto written = recordRunLogin(record, game.path, verdict);
+        QVERIFY(written);
+        QVERIFY(!written.value());
+    }
+    QVERIFY(!QFile::exists(record));
+
+    // Refused: recorded with the saved login's time and size, 0600.
+    const auto refused = recordRunLogin(record, game.path, RunLogin::Refused);
+    QVERIFY(refused && refused.value());
+    QCOMPARE(modeOf(record), mode_t(0600));
+    QVERIFY(savedLoginRefused(record, game.path));
+    const QByteArray bytes = readAll(record);
+    // Only the verdict, its time and the file's time and size.
+    QVERIFY(!bytes.contains("xxxx"));
+    const auto parsed = parseLoginRecord(bytes);
+    QVERIFY(parsed && parsed->verdict == RunLogin::Refused && parsed->login == savedLoginStamp(game.path));
+
+    // The notice stays across restarts (a new reader of the same files)...
+    QVERIFY(savedLoginRefused(record, game.path));
+    // ...and a run that says nothing new does not clear it.
+    QVERIFY(!recordRunLogin(record, game.path, RunLogin::NoNetwork).value());
+    QVERIFY(savedLoginRefused(record, game.path));
+
+    // A new login replaces the file: no longer the refused one, without the game.
+    QTest::qWait(20);
+    QFile::remove(game.store());
+    writeMadeUpLogin(game, 'y');
+    QVERIFY(!savedLoginRefused(record, game.path));
+    // A logout: no saved login, nothing refused.
+    QVERIFY(recordRunLogin(record, game.path, RunLogin::Refused).value());
+    QVERIFY(savedLoginRefused(record, game.path));
+    QFile::remove(game.store());
+    QVERIFY(!savedLoginRefused(record, game.path));
+
+    // The game took the login after all: the false alarm undoes itself.
+    writeMadeUpLogin(game, 'z');
+    QVERIFY(recordRunLogin(record, game.path, RunLogin::Refused).value());
+    QVERIFY(savedLoginRefused(record, game.path));
+    QVERIFY(recordRunLogin(record, game.path, RunLogin::LoggedIn).value());
+    QVERIFY(!savedLoginRefused(record, game.path));
+    QCOMPARE(nameOf(readLoginRecord(record)->verdict), nameOf(RunLogin::LoggedIn));
+
+    // A folder moved to another disk keeps the file's time and size (the
+    // copy keeps times), so the record still matches it there.
+    QVERIFY(recordRunLogin(record, game.path, RunLogin::Refused).value());
+    GameDir moved;
+    const auto stamp = savedLoginStamp(game.path);
+    QVERIFY(QFile::copy(game.store(), moved.store()));
+    const struct timespec times[2] = {{0, UTIME_OMIT}, {stamp->modifiedNs / 1000000000, stamp->modifiedNs % 1000000000}};
+    QCOMPARE(::utimensat(AT_FDCWD, QFile::encodeName(moved.store()).constData(), times, 0), 0);
+    QVERIFY(savedLoginRefused(record, moved.path));
+}
+
+void TestGame::loginRecordRefusesWhatItDidNotWrite()
+{
+    // Anything but a record of this shape is no record.
+    for (const QByteArray &bytes : {QByteArray(), QByteArray("{}"), QByteArray("[1]"), QByteArray("garbage"),
+                                    QByteArray(R"({"format": 2, "lastGame": "refused"})"),
+                                    QByteArray(R"({"format": 1, "lastGame": "maybe"})"),
+                                    QByteArray(R"({"format": 1, "lastGame": "refused", "login": {"modifiedNs": 5}})"),
+                                    QByteArray(R"({"format": 1, "lastGame": "refused", "login": {"modifiedNs": "5", "size": "-1"}})"),
+                                    QByteArray(int(maxLoginRecordBytes) + 1, ' ')})
+        QVERIFY2(!parseLoginRecord(bytes), bytes.left(80).constData());
+    const LoginRecord record{RunLogin::Refused, QDateTime::fromSecsSinceEpoch(1765043482, QTimeZone::UTC),
+                             LoginStamp{1765043482123456789, 48}};
+    const auto back = parseLoginRecord(loginRecordBytes(record));
+    QVERIFY(back);
+    QCOMPARE(back->login->modifiedNs, qint64(1765043482123456789));
+    QCOMPARE(back->at, record.at);
+}
+
+// --- The detailed network log and the copies of Player.log ---------------
+
+void TestGame::netLogNeverHasALoginSection()
+{
+    // At Debug the game's login logger writes fresh login tokens in plain
+    // text: Tavern's file holds the network logger's section and nothing
+    // else, and nothing with another section can be written.
+    const QByteArray config = netLogConfig();
+    QVERIFY(config.startsWith("[GameNetLogger]\n"));
+    QCOMPARE(config.count('['), 1);
+    QVERIFY(!config.toLower().contains("login]"));
+    QVERIFY(onlyNetLogSections(config));
+    for (const QByteArray &other : {QByteArray("[Login]\nLogLevel=1\n"), QByteArray("[GameNetLogger]\nLogLevel=1\n[Login]\nLogLevel=1\n"),
+                                    QByteArray(" [ login ] \n"), QByteArray("[LOGIN]\n"), QByteArray("[GameNetLogger\n"),
+                                    QByteArray("[Downloader]\n")})
+        QVERIFY2(!onlyNetLogSections(other), other.constData());
+    QVERIFY(onlyNetLogSections(QByteArray("[ gamenetlogger ]\nLogLevel=1\n")));
+
+    // What the switch writes is that text, byte for byte.
+    QTemporaryDir home;
+    const auto on = setNetLog(home.path(), true);
+    QVERIFY(on && on.value() == NetLog::On);
+    QCOMPARE(readAll(logConfigPath(home.path())), config);
+    QVERIFY(!readAll(logConfigPath(home.path())).toLower().contains("[login"));
+}
+
+void TestGame::netLogSwitchesOnlyItsOwnFile()
+{
+    QTemporaryDir home;
+    const QString path = logConfigPath(home.path());
+    QCOMPARE(path, home.path() + QStringLiteral("/Library/Preferences/Blizzard/Hearthstone/log.config"));
+    QCOMPARE(readNetLog(home.path()).value(), NetLog::Off);
+    // Off when off changes nothing.
+    QCOMPARE(setNetLog(home.path(), false).value(), NetLog::Off);
+    QVERIFY(!QFile::exists(path));
+    QCOMPARE(setNetLog(home.path(), true).value(), NetLog::On);
+    QCOMPARE(modeOf(path), mode_t(0644));
+    QCOMPARE(modeOf(QFileInfo(path).absolutePath()), mode_t(0700));
+    QCOMPARE(readNetLog(home.path()).value(), NetLog::On);
+    // On twice: the same file.
+    QCOMPARE(setNetLog(home.path(), true).value(), NetLog::On);
+    // Off removes it, and leaves nothing else behind.
+    QCOMPARE(setNetLog(home.path(), false).value(), NetLog::Off);
+    QVERIFY(!QFile::exists(path));
+    QCOMPARE(QDir(QFileInfo(path).absolutePath()).entryList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot), QStringList());
+    // A relative home is refused.
+    QVERIFY(!setNetLog(QStringLiteral("relative/home"), true));
+}
+
+void TestGame::netLogLeavesTheGamesOwnSetup()
+{
+    const QByteArray theirs = "[GameNetLogger]\nLogLevel=1\nFilePrinting=true\n";
+    QTemporaryDir home;
+    const QString path = logConfigPath(home.path());
+    QDir().mkpath(QFileInfo(path).absolutePath());
+    // Someone else's file: neither overwritten nor removed.
+    for (const QByteArray &bytes : {theirs, netLogConfig() + "\n", QByteArray(), QByteArray(int(maxLogConfigBytes) + 1, 'a')}) {
+        QVERIFY(writeRaw(path, bytes));
+        QCOMPARE(readNetLog(home.path()).value(), NetLog::Foreign);
+        QCOMPARE(setNetLog(home.path(), true).value(), NetLog::Foreign);
+        QCOMPARE(setNetLog(home.path(), false).value(), NetLog::Foreign);
+        QCOMPARE(readAll(path), bytes);
+    }
+    // A link, even to Tavern's own text, is not Tavern's file.
+    QFile::remove(path);
+    const QString target = home.filePath(QStringLiteral("elsewhere.config"));
+    QVERIFY(writeRaw(target, netLogConfig()));
+    QVERIFY(QFile::link(target, path));
+    QCOMPARE(readNetLog(home.path()).value(), NetLog::Foreign);
+    QCOMPARE(setNetLog(home.path(), false).value(), NetLog::Foreign);
+    QVERIFY(isSymlink(path));
+    QCOMPARE(readAll(target), netLogConfig());
+    // A directory in its place.
+    QFile::remove(path);
+    QVERIFY(QDir().mkpath(path));
+    QCOMPARE(setNetLog(home.path(), true).value(), NetLog::Foreign);
+}
+
+void TestGame::playerLogCopiesAreKeptAndPruned()
+{
+    QTemporaryDir home;
+    const QString folder = gameLogsFolder(home.path());
+    QCOMPARE(folder, home.path() + QStringLiteral("/.local/state/tavern"));
+    const QString player = home.filePath(QStringLiteral(".config/unity3d/Blizzard Entertainment/Hearthstone/Player.log"));
+    QDir().mkpath(QFileInfo(player).absolutePath());
+    const qint64 start = QDateTime::currentMSecsSinceEpoch() - 2000;
+
+    // No Player.log: nothing kept, no failure.
+    const auto none = keepPlayerLog(player, folder, QStringLiteral("20261206-175117-000"), start);
+    QVERIFY(none && none->copy.isEmpty());
+
+    // The game's output of the same run, and a file of the user's, stay.
+    QDir().mkpath(folder);
+    writeRaw(folder + QStringLiteral("/game-20261206-175117-000.log"), "output");
+    writeRaw(folder + QStringLiteral("/notes.txt"), "mine");
+    for (int run = 0; run < 8; ++run) {
+        const QByteArray text = "Player.log of run " + QByteArray::number(run) + "\n";
+        writeRaw(player, text);
+        const QString stamp = QStringLiteral("20261206-1751%1-000").arg(run + 10);
+        const auto kept = keepPlayerLog(player, folder, stamp, start);
+        QVERIFY(kept);
+        QCOMPARE(kept->copy, folder + QStringLiteral("/player-") + stamp + QStringLiteral(".log"));
+        QVERIFY(!kept->shortened);
+        QCOMPARE(readAll(kept->copy), text);
+        QCOMPARE(modeOf(kept->copy), mode_t(0600));
+        QCOMPARE(kept->removed.size(), run >= keptPlayerLogs ? 1 : 0);
+    }
+    QStringList copies = QDir(folder).entryList({QStringLiteral("player-*.log")}, QDir::Files, QDir::Name);
+    QCOMPARE(copies.size(), keptPlayerLogs);
+    QCOMPARE(copies.first(), QStringLiteral("player-20261206-175113-000.log"));
+    QCOMPARE(copies.last(), QStringLiteral("player-20261206-175117-000.log"));
+    QVERIFY(QFile::exists(folder + QStringLiteral("/game-20261206-175117-000.log")));
+    QVERIFY(QFile::exists(folder + QStringLiteral("/notes.txt")));
+    // No temporary file is left.
+    QCOMPARE(QDir(folder).entryList({QStringLiteral(".*tmp")}, QDir::Files | QDir::Hidden), QStringList());
+
+    // An earlier run's Player.log (older than this start) is not copied.
+    setModified(player, start / 1000 - 600);
+    const auto old = keepPlayerLog(player, folder, QStringLiteral("20261206-190000-000"), start);
+    QVERIFY(old && old->copy.isEmpty());
+    // A stamp that is not one is refused.
+    QVERIFY(!keepPlayerLog(player, folder, QStringLiteral("../../x"), 0));
+}
+
+void TestGame::playerLogCopyIsBoundedAndFollowsNoLink()
+{
+    QTemporaryDir home;
+    const QString folder = gameLogsFolder(home.path());
+    const QString player = home.filePath(QStringLiteral("Player.log"));
+    const qint64 start = QDateTime::currentMSecsSinceEpoch() - 2000;
+
+    // Longer than the limit: its end, after one line that says so.
+    QByteArray big(int(maxPlayerLogCopy) + 4096, 'a');
+    big.append("the end of the game's log\n");
+    writeRaw(player, big);
+    const auto kept = keepPlayerLog(player, folder, QStringLiteral("20261206-175117-000"), start);
+    QVERIFY(kept && kept->shortened);
+    const QByteArray copy = readAll(kept->copy);
+    QVERIFY(copy.startsWith("[Tavern kept only the last 16 MiB of this log;"));
+    QVERIFY(copy.endsWith("the end of the game's log\n"));
+    QVERIFY(copy.size() <= maxPlayerLogCopy + 200);
+
+    // Player.log as a link: not followed, nothing copied.
+    QTemporaryDir elsewhere;
+    const QString secret = elsewhere.filePath(QStringLiteral("not-a-log"));
+    writeRaw(secret, "someone else's file\n");
+    QFile::remove(player);
+    QVERIFY(QFile::link(secret, player));
+    const auto linked = keepPlayerLog(player, folder, QStringLiteral("20261206-175118-000"), start);
+    QVERIFY(linked && linked->copy.isEmpty());
+
+    // The folder as a link: refused, nothing written there.
+    QFile::remove(player);
+    writeRaw(player, "log\n");
+    QTemporaryDir otherHome;
+    const QString linkedFolder = gameLogsFolder(otherHome.path());
+    QDir().mkpath(QFileInfo(linkedFolder).absolutePath());
+    QVERIFY(QFile::link(elsewhere.path(), linkedFolder));
+    QVERIFY(!keepPlayerLog(player, linkedFolder, QStringLiteral("20261206-175119-000"), start));
+    QCOMPARE(QDir(elsewhere.path()).entryList(QDir::Files), QStringList{QStringLiteral("not-a-log")});
+
+    // A link named like a copy is neither counted nor removed.
+    QVERIFY(QFile::link(secret, folder + QStringLiteral("/player-20200101-000000-000.log")));
+    for (int run = 0; run < keptPlayerLogs + 1; ++run)
+        QVERIFY(keepPlayerLog(player, folder, QStringLiteral("20261206-1752%1-000").arg(run + 10), start));
+    QVERIFY(isSymlink(folder + QStringLiteral("/player-20200101-000000-000.log")));
+    QCOMPARE(readAll(secret), QByteArray("someone else's file\n"));
 }
 
 QTEST_GUILESS_MAIN(TestGame)

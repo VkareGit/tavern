@@ -30,6 +30,7 @@
 
 #include "installlock.h"
 #include "installstate.h"
+#include "loginlog.h"
 #include "networksource.h"
 #include "result.h"
 #include "versionservice.h"
@@ -45,6 +46,9 @@ struct StatusSettings {
     NetworkSourceOptions network;
     // Only the local part: no request is made.
     bool offline = false;
+    // Tavern's record of whether the game took the saved login
+    // (src/game/loginlog.h); empty: not looked at.
+    QString loginRecord;
 };
 
 struct GameStatusReport {
@@ -58,6 +62,11 @@ struct GameStatusReport {
     // An interrupted install of some build waits in the side directory.
     bool interruptedInstall = false;
     bool tokenPresent = false;
+    // The game refused the login saved now when it last started
+    // (game::savedLoginRefused), and what the record says of the last game
+    // that told (nullopt: no record, or none was asked for).
+    bool loginRefused = false;
+    std::optional<game::LoginRecord> lastGameLogin;
     std::optional<launch::LockHolder> lock;
 
     // The region and language the check was for.

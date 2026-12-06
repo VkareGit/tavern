@@ -933,6 +933,66 @@ Item {
                 }
             }
 
+            // ---- The game's logs, for when something goes wrong in a match
+
+            SettingsSection {
+                objectName: "gameLogsSection"
+                Layout.fillWidth: true
+                title: qsTr("Game logs")
+
+                SettingRow {
+                    divider: false
+                    label: qsTr("Detailed network log")
+                    description: backend.netLog === Backend.Foreign
+                                 ? qsTr("The game already has its own logging setup, so Tavern leaves it as it is.")
+                                 : qsTr("Helps find out why a match did not resume after a lost connection. It takes effect the next time the game starts.")
+                    Toggle {
+                        objectName: "netLogSwitch"
+                        checked: backend.netLog === Backend.On
+                        enabled: backend.netLogChangeable
+                        // The backend says how it ended; the switch follows it.
+                        onToggled: {
+                            backend.setNetLog(checked)
+                            checked = Qt.binding(() => backend.netLog === Backend.On)
+                        }
+                        Accessible.name: qsTr("Detailed network log")
+                    }
+                }
+                SettingRow {
+                    stacked: true
+                    label: qsTr("Where the logs are")
+                    description: qsTr("Tavern keeps the game's log of each of your last five games here.")
+                    RowLayout {
+                        width: parent.width
+                        spacing: 10
+                        Icon {
+                            name: "folder"
+                            width: 20
+                            height: 20
+                            color: theme.accentInk
+                        }
+                        Label {
+                            objectName: "logsFolder"
+                            Layout.fillWidth: true
+                            horizontalAlignment: Text.AlignLeft
+                            text: backend.logsFolder !== "" ? backend.logsFolderShown : qsTr("Not known yet")
+                            color: Ink.text
+                            font.pixelSize: 14
+                            font.weight: Font.Medium
+                            wrapMode: Text.WrapAnywhere
+                        }
+                        ActionButton {
+                            objectName: "openLogsButton"
+                            enabled: backend.logsFolder !== "" && !page.folder.moving
+                            text: qsTr("Open folder")
+                            iconName: "folder"
+                            toolTipText: qsTr("Opens the folder in your file manager")
+                            onClicked: backend.openLogsFolder()
+                        }
+                    }
+                }
+            }
+
             // ---- Battle.net login
 
             SettingsSection {
